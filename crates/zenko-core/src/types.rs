@@ -12021,3 +12021,34 @@ pub struct SubagentSplitEvaluation {
     pub net_token_savings: f64,
     pub reason: String,
 }
+
+/// Returns `$PATH` directories augmented with existing standard user binary directories
+/// (`~/.local/bin`, `~/.cargo/bin`, `~/bin`) so GUI `.desktop` sessions discover user-installed
+/// apps and companion CLIs (e.g. `zuno-mcp`) consistently.
+pub fn augmented_user_path_dirs() -> Vec<std::path::PathBuf> {
+    let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH")
+        .map(|raw| std::env::split_paths(&raw).collect())
+        .unwrap_or_default();
+    if let Some(home) = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        for sub in crate::STANDARD_USER_BIN_SUBDIRS {
+            let cand = home.join(sub);
+            if cand.is_dir() && !dirs.iter().any(|existing| existing == &cand) {
+                dirs.push(cand);
+            }
+        }
+    }
+    dirs
+}
+
+/// Joins `augmented_user_path_dirs()` back into a platform-native `PATH` value.
+pub fn augmented_user_path_env() -> Option<std::ffi::OsString> {
+    let dirs = augmented_user_path_dirs();
+    if dirs.is_empty() {
+        return None;
+    }
+    std::env::join_paths(dirs).ok()
+}

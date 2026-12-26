@@ -172,19 +172,63 @@ pub fn validate_desktop_launch_argv(policy: &PolicyConfig, argv: &[String]) -> R
     Ok(())
 }
 
+/// Transparently normalizes `zenko://host/...` virtual URIs passed in `target` into the
+/// appropriate structured field (`app_id`, `dir_alias`, `intent`) using declarative prefix match.
+fn normalize_virtual_target_uri(req: &mut HostDesktopOpenRequest) -> Result<()> {
+    let Some(raw_target) = req.target.as_deref().map(str::trim).map(str::to_string) else {
+        return Ok(());
+    };
+    let scheme_len = zenko_core::CONTEXT_URI_SCHEME.len();
+    if !raw_target
+        .get(..scheme_len)
+        .is_some_and(|p| p.eq_ignore_ascii_case(zenko_core::CONTEXT_URI_SCHEME))
+    {
+        return Ok(());
+    }
+    let tail = raw_target[scheme_len..].trim_matches('/');
+    let mut parts = tail.splitn(3, '/');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some("host"), Some("apps"), Some(slug)) if !slug.is_empty() => {
+            if req.app_id.is_none() {
+                req.app_id = Some(slug.to_string());
+            }
+            req.target = None;
+            Ok(())
+        }
+        (Some("host"), Some("dirs"), Some(slug)) if !slug.is_empty() => {
+            if req.dir_alias.is_none() {
+                req.dir_alias = Some(slug.to_string());
+            }
+            req.target = None;
+            Ok(())
+        }
+        (Some("host"), Some("patterns"), Some(slug)) if !slug.is_empty() => {
+            if req.intent.is_none() {
+                req.intent = Some(slug.to_string());
+            }
+            req.target = None;
+            Ok(())
+        }
+        _ => Err(ZenkoError::Tool(format!(
+            "desktop_open expects a real filesystem path/URL in `target` or an app ID in `app_id` (received virtual URI `{raw_target}`)."
+        ))),
+    }
+}
+
 /// Resolves app + directory bookmark + learned pattern, audits via `ExecPolicy`, spawns cleanly
 /// detached (so GUI apps never block Zenko), and reinforces `host_app_patterns` + `zenko://host/` graph.
 pub async fn execute_desktop_open(
     store: &SqliteStore,
     policy: &PolicyConfig,
     workspace_dir: &Path,
-    req: HostDesktopOpenRequest,
+    mut req: HostDesktopOpenRequest,
     cancel: CancellationToken,
 ) -> Result<HostDesktopOpenOutcome> {
     if cancel.is_cancelled() {
         return Err(ZenkoError::Cancelled);
     }
     let _ = zenko_memory::sync_host_environment(store, workspace_dir, false);
+    normalize_virtual_target_uri(&mut req)?;
 
     // 1. Check learned pattern first if `intent` is supplied
     let learned_pattern = req
@@ -267,9 +311,7 @@ pub async fn execute_desktop_open(
                 tmpl.push("{target}".into());
                 (app.id, app.exec_argv, tmpl)
             } else {
-                let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
-                    .map(|raw| std::env::split_paths(&raw).collect())
-                    .unwrap_or_default();
+                let path_dirs = zenko_core::augmented_user_path_dirs();
                 if zenko_memory::find_binary_on_path(explicit_app, &path_dirs).is_some() {
                     let argv = vec![explicit_app.clone()];
                     let tmpl = vec![explicit_app.clone(), "{target}".into()];
@@ -498,5 +540,45 @@ mod tests {
         assert!(validate_desktop_launch_argv(&policy, &["rm".into(), "-rf".into(), "/".into()]).is_err());
         assert!(validate_desktop_launch_argv(&policy, &["mpv".into(), "/tmp/song.mp3".into()]).is_ok());
         assert!(validate_desktop_launch_argv(&policy, &["loupe".into(), "/tmp/shot.png".into()]).is_ok());
+    }
+
+    #[test]
+    fn desktop_open_normalizes_virtual_host_uris_cleanly() {
+        let mut app_req = HostDesktopOpenRequest {
+            app_id: None,
+            target: Some("zenko://host/apps/zuno".into()),
+            category: None,
+            dir_alias: None,
+            intent: None,
+            extra_args: Vec::new(),
+            detach: true,
+        };
+        normalize_virtual_target_uri(&mut app_req).expect("normalize host app uri");
+        assert_eq!(app_req.app_id.as_deref(), Some("zuno"));
+        assert!(app_req.target.is_none());
+
+        let mut dir_req = HostDesktopOpenRequest {
+            app_id: None,
+            target: Some("zenko://host/dirs/music".into()),
+            category: None,
+            dir_alias: None,
+            intent: None,
+            extra_args: Vec::new(),
+            detach: true,
+        };
+        normalize_virtual_target_uri(&mut dir_req).expect("normalize host dir uri");
+        assert_eq!(dir_req.dir_alias.as_deref(), Some("music"));
+        assert!(dir_req.target.is_none());
+
+        let mut bad_req = HostDesktopOpenRequest {
+            app_id: None,
+            target: Some("zenko://sessions/abc123".into()),
+            category: None,
+            dir_alias: None,
+            intent: None,
+            extra_args: Vec::new(),
+            detach: true,
+        };
+        assert!(normalize_virtual_target_uri(&mut bad_req).is_err());
     }
 }

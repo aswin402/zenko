@@ -15,6 +15,7 @@ import {
   desktopToggleMaximize,
   isZenkoDesktop,
   subscribeDesktopResized,
+  syncDesktopMaximizedAttr,
   type ResizeDirection,
 } from '@/lib/desktop'
 import type { ComponentSlots, UiCustomization } from '@/lib/types'
@@ -224,10 +225,10 @@ const RESIZE_EDGE_SPECS: ReadonlyArray<{ dir: ResizeDirection; className: string
   { dir: 'South', className: 'bottom-0 left-2 right-2 h-[4px] cursor-ns-resize' },
   { dir: 'West', className: 'top-2 bottom-2 left-0 w-[4px] cursor-ew-resize' },
   { dir: 'East', className: 'top-2 bottom-2 right-0 w-[4px] cursor-ew-resize' },
-  { dir: 'NorthWest', className: 'top-0 left-0 h-2.5 w-2.5 cursor-nwse-resize' },
-  { dir: 'NorthEast', className: 'top-0 right-0 h-2.5 w-2.5 cursor-nesw-resize' },
-  { dir: 'SouthWest', className: 'bottom-0 left-0 h-2.5 w-2.5 cursor-nesw-resize' },
-  { dir: 'SouthEast', className: 'bottom-0 right-0 h-2.5 w-2.5 cursor-nwse-resize' },
+  { dir: 'NorthWest', className: 'top-0 left-0 h-3.5 w-3.5 cursor-nwse-resize' },
+  { dir: 'NorthEast', className: 'top-0 right-0 h-3.5 w-3.5 cursor-nesw-resize' },
+  { dir: 'SouthWest', className: 'bottom-0 left-0 h-3.5 w-3.5 cursor-nesw-resize' },
+  { dir: 'SouthEast', className: 'bottom-0 right-0 h-3.5 w-3.5 cursor-nwse-resize' },
 ]
 
 const CONTROL_ORDER_BY_SIDE: Readonly<
@@ -243,7 +244,13 @@ function useDesktopMaximized(desktop: boolean) {
   const [maximized, setMaximized] = useState(false)
   useEffect(() => {
     if (!desktop) return
-    desktopIsMaximized().then(setMaximized).catch(() => {})
+    desktopIsMaximized()
+      .then((max) => {
+        const isMax = Boolean(max)
+        syncDesktopMaximizedAttr(isMax)
+        setMaximized(isMax)
+      })
+      .catch(() => {})
     return subscribeDesktopResized(setMaximized)
   }, [desktop])
   return [maximized, setMaximized] as const

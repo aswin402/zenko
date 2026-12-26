@@ -15,8 +15,9 @@ pub const DEFAULT_WINDOW_HEIGHT: f64 = 920.0;
 pub const MIN_WINDOW_WIDTH: f64 = 960.0;
 pub const MIN_WINDOW_HEIGHT: f64 = 640.0;
 
-/// Warm Terracotta dark matte background `#0e0c0a` applied before first paint (zero white flash).
-pub const WINDOW_BG_RGBA: (u8, u8, u8, u8) = (14, 12, 10, 255);
+/// Transparent RGBA surface `(0, 0, 0, 0)` so CSS rounded outer window corners composite cleanly
+/// against the desktop wallpaper without square corner bleed.
+pub const WINDOW_BG_RGBA: (u8, u8, u8, u8) = (0, 0, 0, 0);
 
 /// Fast TCP loopback probe timeout before attempting HTTP health check on an existing daemon.
 pub const DAEMON_TCP_PROBE_TIMEOUT_MS: u64 = 25;

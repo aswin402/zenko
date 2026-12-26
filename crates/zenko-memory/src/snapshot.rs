@@ -63,6 +63,9 @@ pub struct SnapshotPolicyFlags {
     pub zpowers_enabled: bool,
     pub ask_user_enabled: bool,
     pub web_search_enabled: bool,
+    /// Effective byte budget for workspace root instruction files (`AGENTS.md`, `ZENKO.md`, etc.),
+    /// scaled dynamically by active `ZMode` so large home/repo rule files never bloat base prompts.
+    pub max_repo_rules_bytes: usize,
 }
 
 impl Default for SnapshotPolicyFlags {
@@ -71,6 +74,7 @@ impl Default for SnapshotPolicyFlags {
             zpowers_enabled: true,
             ask_user_enabled: true,
             web_search_enabled: true,
+            max_repo_rules_bytes: MAX_REPO_RULES_BYTES,
         }
     }
 }
@@ -1391,13 +1395,17 @@ impl SnapshotManager {
 
     /// Discovers project instruction files strictly via the declarative `REPO_RULE_FILES` table
     /// (`ZENKO.md`, `AGENTS.md`, `CLAUDE.md`, `RULES.md`), deduplicating canonical paths and
-    /// capping total bytes to `MAX_REPO_RULES_BYTES` (prevents post-compaction thrashing).
-    fn discover_repo_rules(&self, auto_repo_rules: bool) -> (Vec<String>, String) {
+    /// capping total bytes to `max_bytes` (prevents post-compaction thrashing & base prompt bloat).
+    fn discover_repo_rules(&self, auto_repo_rules: bool, max_bytes: usize) -> (Vec<String>, String) {
         let ws = self.workspace_dir();
         let mut loaded_names: Vec<String> = Vec::new();
         let mut seen_canon: HashSet<PathBuf> = HashSet::new();
         let mut combined = String::new();
-        let mut remaining_bytes = MAX_REPO_RULES_BYTES;
+        let cap_bytes = match max_bytes {
+            0 => MAX_REPO_RULES_BYTES,
+            n => n,
+        };
+        let mut remaining_bytes = cap_bytes;
 
         let candidates: &[&str] = match auto_repo_rules {
             true => REPO_RULE_FILES,
@@ -1431,7 +1439,7 @@ impl SnapshotManager {
                     format!(
                         "{}\n... [truncated at {} KiB repo-rule cap]",
                         &trimmed[..cut],
-                        MAX_REPO_RULES_BYTES / 1024
+                        (cap_bytes / 1024).max(1)
                     )
                 }
             };
@@ -1449,12 +1457,14 @@ impl SnapshotManager {
     /// Walks the workspace up to `DOX_MAX_TREE_DEPTH` (respecting `.gitignore` and
     /// `DEFAULT_SEARCH_SKIP_DIRS`, strictly excluding root files already loaded in Tier 1)
     /// to build a compact `<repo_doc_tree>` index of nested `REPO_RULE_FILES` (`AGENTS.md`, `ZENKO.md`, etc.).
+    /// Skips walking when `workspace_dir` is the user's bare `$HOME` directory (not a git repo)
+    /// so unrelated projects under `~/...` never pollute the system prompt.
     fn discover_nested_repo_docs(&self, auto_repo_rules: bool) -> Vec<(String, String)> {
         if !auto_repo_rules {
             return Vec::new();
         }
         let ws = self.workspace_dir();
-        if !ws.is_dir() {
+        if !ws.is_dir() || is_non_repo_home_dir(&ws) {
             return Vec::new();
         }
 
@@ -1514,6 +1524,24 @@ impl SnapshotManager {
 
         docs.into_iter().collect()
     }
+}
+
+/// Returns `true` when `path` resolves to the user's bare `$HOME` directory and is not a git repo.
+/// Prevents `discover_nested_repo_docs` from walking unrelated projects under `~/...`.
+fn is_non_repo_home_dir(path: &Path) -> bool {
+    if path.join(".git").exists() {
+        return false;
+    }
+    let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) else {
+        return false;
+    };
+    let home_path = PathBuf::from(home);
+    let canon_home = std::fs::canonicalize(&home_path).unwrap_or(home_path);
+    let canon_path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    canon_path == canon_home
+}
+
+impl SnapshotManager {
 
     /// Assembles a 3-Tier KV-cache-optimal prompt snapshot (with repo-rule auto-discovery on by default).
     pub fn load_snapshot(&self) -> Result<WorkspaceSnapshot> {
@@ -1556,7 +1584,8 @@ impl SnapshotManager {
         let project_memory_md = self.read_doc(PROJECT_MEMORY_DOC_NAME)?;
         let zenko_md = self.read_doc("ZENKO.md")?;
         let skills = self.list_skills_with_config(skills_cfg)?;
-        let (repo_rules_loaded, repo_rules_body) = self.discover_repo_rules(auto_repo_rules);
+        let (repo_rules_loaded, repo_rules_body) =
+            self.discover_repo_rules(auto_repo_rules, policy_flags.max_repo_rules_bytes);
         let nested_docs = self.discover_nested_repo_docs(auto_repo_rules);
         let nested_repo_docs: Vec<String> = nested_docs.iter().map(|(p, _)| p.clone()).collect();
         let (project_brain_pages_count, brain_root_slots, brain_index_lines) =
@@ -3379,6 +3408,7 @@ mod tests {
                     zpowers_enabled: false,
                     ask_user_enabled: false,
                     web_search_enabled: false,
+                    ..SnapshotPolicyFlags::default()
                 },
             )
             .expect("subagent snap");
@@ -3402,6 +3432,24 @@ mod tests {
         assert!(
             estimate_tokens(&conv) * 2 < full.total_tokens_estimate,
             "conversational fast-path prompt must stay lean (<50% of full snapshot)"
+        );
+
+        // ZMode-scaled repo-rule byte cap truncates oversized AGENTS.md cleanly
+        let huge_rules = "# Massive Repo Rules\n".to_string() + &"Rule line for workspace.\n".repeat(600);
+        std::fs::write(ws.join("AGENTS.md"), &huge_rules).expect("write AGENTS.md");
+        let capped = mgr
+            .load_snapshot_with_policy_flags(
+                true,
+                &SkillsConfig::default(),
+                SnapshotPolicyFlags {
+                    max_repo_rules_bytes: zenko_core::MAX_REPO_RULES_BYTES_ULTRA,
+                    ..SnapshotPolicyFlags::default()
+                },
+            )
+            .expect("capped snap");
+        assert!(
+            capped.tier1_prompt.contains("truncated at 4 KiB repo-rule cap"),
+            "oversized AGENTS.md must truncate at ZMode cap"
         );
 
         let _ = std::fs::remove_dir_all(&base);

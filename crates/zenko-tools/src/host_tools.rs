@@ -222,9 +222,15 @@ impl Tool for HostEnvTool {
                 })
             }
             "find_app" => {
-                let query = parse_str_opt(&args, "query");
+                let raw_query = parse_str_opt(&args, "query")
+                    .or_else(|| parse_str_opt(&args, "app_id"))
+                    .or_else(|| {
+                        parse_str_opt(&args, "path")
+                            .and_then(|p| p.trim_end_matches('/').rsplit('/').next())
+                            .filter(|seg| !seg.is_empty())
+                    });
                 let category = parse_str_opt(&args, "category");
-                let apps = self.bridge.find_apps(query, category, limit)?;
+                let apps = self.bridge.find_apps(raw_query, category, limit)?;
                 let mut out = format!("Found {} matching host app(s):\n", apps.len());
                 for app in &apps {
                     let companions = match app.companion_clis.is_empty() {

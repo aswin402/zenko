@@ -8,17 +8,24 @@
     <script>
       (function () {
         try {
+          var root = document.documentElement;
+          var isDesktop = Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__);
+          if (isDesktop) {
+            root.dataset.zenkoDesktop = 'true';
+            root.style.backgroundColor = 'transparent';
+          }
           var raw = localStorage.getItem('zenko:boot:theme');
           if (!raw) return;
           var t = JSON.parse(raw);
-          var root = document.documentElement;
           if (t && t.mode === 'light') {
             root.classList.remove('dark');
             root.dataset.mode = 'light';
           }
           if (t && t.bg) {
             root.style.setProperty('--bg', t.bg);
-            root.style.backgroundColor = t.bg;
+            if (!isDesktop) {
+              root.style.backgroundColor = t.bg;
+            }
           }
           if (t && t.fg) {
             root.style.setProperty('--fg', t.fg);
@@ -27,7 +34,7 @@
       })();
     </script>
   </head>
-  <body style="background:var(--bg,#0e0c0a);color:var(--fg,#f8f4ef);margin:0;">
+  <body style="color:var(--fg,#f8f4ef);margin:0;">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

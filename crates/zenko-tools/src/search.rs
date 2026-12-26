@@ -10,10 +10,21 @@ use ignore::WalkBuilder;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
-    CODE_SEARCH_DEFAULT_MAX_RESULTS, CODE_SEARCH_MAX_CONTEXT_LINES, CODE_SEARCH_MAX_RESULTS_CAP,
+    CODE_SEARCH_DEFAULT_MAX_RESULTS, CODE_SEARCH_HOME_SKIP_DIRS, CODE_SEARCH_MAX_CONTEXT_LINES,
+    CODE_SEARCH_MAX_RESULTS_CAP, CODE_SEARCH_MAX_SCAN_FILES, CODE_SEARCH_MAX_SCAN_SECS,
     DEFAULT_SEARCH_MAX_FILE_BYTES, DEFAULT_SEARCH_SKIP_DIRS, Result, RiskLevel, TOOL_CODE_SEARCH,
     Tool, ToolConcurrency, ToolContext, ToolOutput, ToolSet, ToolSpec, ZenkoError,
 };
+
+fn is_home_directory(path: &std::path::Path) -> bool {
+    let Some(home) = std::env::var_os("HOME") else {
+        return false;
+    };
+    let home_path = std::path::PathBuf::from(home);
+    let canon_home = std::fs::canonicalize(&home_path).unwrap_or(home_path);
+    let canon_root = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    canon_root == canon_home
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SearchOutputMode {
@@ -144,17 +155,21 @@ impl Tool for CodeSearchTool {
                 .build();
             let mut rows = Vec::new();
             let mut match_lines_emitted = 0usize;
+            let scan_started = std::time::Instant::now();
+            let mut scanned_files = 0usize;
+            let mut scan_truncated_reason: Option<&'static str> = None;
 
-            let candidate_files: Vec<std::path::PathBuf> =
+            let candidate_iter: Box<dyn Iterator<Item = std::path::PathBuf>> =
                 match query_trigram_candidates(&root, &pattern, fixed_strings) {
-                    TrigramQueryPlan::Candidates(paths) => paths,
+                    TrigramQueryPlan::Candidates(paths) => Box::new(paths.into_iter()),
                     TrigramQueryPlan::FullScan => {
+                        let skip_home_heavy = is_home_directory(&root);
                         let mut walker = WalkBuilder::new(&root);
                         walker
                             .hidden(true)
                             .require_git(false)
                             .max_filesize(Some(DEFAULT_SEARCH_MAX_FILE_BYTES))
-                            .filter_entry(|dent| {
+                            .filter_entry(move |dent| {
                                 if dent.depth() == 0 {
                                     return true;
                                 }
@@ -163,22 +178,39 @@ impl Tool for CodeSearchTool {
                                     false => true,
                                     true => {
                                         let name = dent.file_name().to_str().unwrap_or("");
-                                        !DEFAULT_SEARCH_SKIP_DIRS.contains(&name)
+                                        if DEFAULT_SEARCH_SKIP_DIRS.contains(&name) {
+                                            return false;
+                                        }
+                                        !(skip_home_heavy
+                                            && dent.depth() == 1
+                                            && CODE_SEARCH_HOME_SKIP_DIRS.contains(&name))
                                     }
                                 }
                             });
-                        walker
-                            .build()
-                            .flatten()
-                            .filter(|d| d.file_type().map(|ft| ft.is_file()).unwrap_or(false))
-                            .map(|d| d.into_path())
-                            .collect()
+                        Box::new(
+                            walker
+                                .build()
+                                .flatten()
+                                .filter(|d| d.file_type().map(|ft| ft.is_file()).unwrap_or(false))
+                                .map(|d| d.into_path()),
+                        )
                     }
                 };
 
-            for file_path_buf in candidate_files {
+            for file_path_buf in candidate_iter {
                 if cancel.is_cancelled() {
                     return Err(ZenkoError::Cancelled);
+                }
+                scanned_files += 1;
+                if scanned_files > CODE_SEARCH_MAX_SCAN_FILES {
+                    scan_truncated_reason = Some("max scan file budget reached");
+                    break;
+                }
+                if scanned_files.is_multiple_of(256)
+                    && scan_started.elapsed().as_secs() >= CODE_SEARCH_MAX_SCAN_SECS
+                {
+                    scan_truncated_reason = Some("max scan time budget reached");
+                    break;
                 }
                 let file_path = file_path_buf.as_path();
                 let stripped = file_path
@@ -329,9 +361,18 @@ impl Tool for CodeSearchTool {
                 }
             }
 
-            match rows.is_empty() {
-                true => Ok("No matches found.".to_string()),
-                false => Ok(rows.join("\n")),
+            match (rows.is_empty(), scan_truncated_reason) {
+                (true, Some(reason)) => Ok(format!(
+                    "No matches found within bounded scan ({scanned_files} files, {reason}; pass a narrower `path` subdirectory or `file_glob`)."
+                )),
+                (true, None) => Ok("No matches found.".to_string()),
+                (false, Some(reason)) => {
+                    rows.push(format!(
+                        "[search bounded after {scanned_files} files ({reason}); pass a narrower `path` subdirectory or `file_glob` for exhaustive results]"
+                    ));
+                    Ok(rows.join("\n"))
+                }
+                (false, None) => Ok(rows.join("\n")),
             }
         })
         .await

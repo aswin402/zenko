@@ -709,7 +709,18 @@ pub fn match_relevant_skills_with_session_state<'a>(
                     .iter()
                     .filter(|st| q_terms.iter().any(|qt| skill_term_matches(qt, st)))
                     .count() as u32;
-                score = score.saturating_add(trig_hits.saturating_mul(SKILL_MATCH_WEIGHT_TRIGGER_TERM));
+                // Require at least 2 matching terms for multi-word triggers (e.g. "open website",
+                // "web app") so a single generic verb/noun ("open" or "app") never false-triggers
+                // an unrelated skill like browser automation on a native desktop app request.
+                let min_required = match t_terms.len() {
+                    0 => u32::MAX,
+                    1 => 1,
+                    _ => 2,
+                };
+                if trig_hits >= min_required {
+                    score = score
+                        .saturating_add(trig_hits.saturating_mul(SKILL_MATCH_WEIGHT_TRIGGER_TERM));
+                }
             }
         }
 
@@ -1094,6 +1105,56 @@ mod tests {
         assert!(
             turn2_hits.iter().any(|s| s.slug == "sqlite-wal-tuning"),
             "unloaded matching skill must still be recommended cleanly"
+        );
+    }
+
+    #[test]
+    fn multiword_browser_skill_triggers_do_not_false_trigger_on_native_desktop_app_requests() {
+        let browser_skill = SkillDoc {
+            slug: "browser-automation-core".into(),
+            name: "Browser Automation Core".into(),
+            description: "Drive headless Chromium sessions, inspect DOM snapshots, and fill forms."
+                .into(),
+            content: String::new(),
+            enabled: true,
+            status: SkillStatus::Active,
+            author: zenko_core::SkillAuthor::Builtin,
+            source: zenko_core::SkillSource::Builtin,
+            triggers: vec![
+                "open website".into(),
+                "web app".into(),
+                "fill form".into(),
+                "click button".into(),
+            ],
+            allowed_tools: Vec::new(),
+            token_estimate: 120,
+            subfiles: Vec::new(),
+            source_dir: None,
+            file_path: None,
+        };
+        let catalog = [browser_skill];
+
+        // Native desktop music app request shares only 1 word ("open", "app") with multi-word triggers.
+        let desktop_hits = match_relevant_skills(
+            "open zuno app and play music in my system",
+            &catalog,
+            3,
+        );
+        assert!(
+            desktop_hits.is_empty(),
+            "browser skill must NOT false-trigger on native desktop app launch: {:?}",
+            desktop_hits.iter().map(|s| &s.slug).collect::<Vec<_>>()
+        );
+
+        // Genuine browser request matches both words of "open website" / "web app".
+        let web_hits = match_relevant_skills(
+            "please open the company website and test the web app form",
+            &catalog,
+            3,
+        );
+        assert_eq!(
+            web_hits.first().map(|s| s.slug.as_str()),
+            Some("browser-automation-core")
         );
     }
 }

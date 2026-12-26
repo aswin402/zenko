@@ -139,6 +139,7 @@ fn measure_scope_budget(
         zpowers_enabled: scope.availability.zpowers_enabled && !scope.availability.is_subagent,
         ask_user_enabled: !scope.availability.is_subagent,
         web_search_enabled: scope.availability.web_search_enabled,
+        ..SnapshotPolicyFlags::default()
     };
     let snap = rt.snapshots.load_snapshot_with_policy_flags(
         cfg.context.auto_repo_rules,

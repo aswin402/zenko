@@ -63,9 +63,7 @@ const STANDARD_HOME_SUBDIRS: &[(&str, &str, &str, &str)] = &[
 ];
 
 fn path_dirs() -> Vec<PathBuf> {
-    std::env::var_os("PATH")
-        .map(|raw| std::env::split_paths(&raw).collect())
-        .unwrap_or_default()
+    zenko_core::augmented_user_path_dirs()
 }
 
 pub fn find_binary_on_path(bin: &str, dirs: &[PathBuf]) -> Option<PathBuf> {

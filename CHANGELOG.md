@@ -4,6 +4,23 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.315] - 2026-12-26
+
+Shipped **Unified Host-App Launch Reliability, Context & Search Hygiene, Accurate Failover Reporting & Rounded Zenko Desktop Window Border** (unified across all LLMs and local SLMs, zero hardcoding, zero regex, zero production `.unwrap()`).
+
+### Host Discovery, `PATH` Augmentation & `desktop_open` Ergonomics (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-memory/src/host_probe.rs`, `crates/zenko-tools/src/{shell,host_tools}.rs`, `crates/zenko-runtime/src/{jobs,host_launch,adaptive_loop}.rs`)
+- **User Binaries on `PATH` Under `.desktop` Launchers:** Added `augmented_user_path_dirs()` / `augmented_user_path_env()` appending existing `~/.local/bin`, `~/.cargo/bin`, and `~/bin` across `host_probe`, `desktop_open`, `shell_exec`, and background jobs so user-installed apps and companion CLIs (such as `zuno` and `zuno-mcp`) are always discovered and executable.
+- **Virtual `zenko://host/...` URI Normalization & Focused `find_app`:** `desktop_open` now transparently normalizes `zenko://host/apps/<id>`, `zenko://host/dirs/<alias>`, and `zenko://host/patterns/<intent>` passed in `target` into structured fields; `host_env(action="find_app")` falls back to `app_id` or the trailing URI segment of `path` instead of dumping all host apps.
+- **Landlock GUI Sandbox Redirect & Stricter Failure Recall:** `AdaptiveLoopState::on_tool_failure` detects Linux Landlock GUI denials (`dconf-CRITICAL`, `/run/user/.../dconf`, tray/display errors) in `shell_exec` and immediately emits a `sandbox_hint` directing to `desktop_open`, while tightening `verified_past_cases` term overlap (`>= 2` terms for multi-term diagnostics) to stop unrelated feedback memories from polluting error recovery.
+
+### Base Prompt Hygiene, Skill Trigger Precision, Bounded Search & Failover Reporting (`crates/zenko-memory/src/snapshot.rs`, `crates/zenko-runtime/src/{context_engine,runtime/mod,runtime/turn}.rs`, `crates/zenko-tools/src/search.rs`)
+- **ZMode Repo-Rule Caps & Home-Dir `<repo_doc_tree>` Guard:** Added `SnapshotPolicyFlags.max_repo_rules_bytes` scaled by active `ZMode` (`4 KiB` Ultra / `8 KiB` High / `12 KiB` Balanced / `24 KiB` Lite) and skipped nested repo-doc walks when `workspace_dir` is bare `$HOME` without `.git`, eliminating multi-thousand-token base prompt bloat.
+- **Monotone Pure-Chat Fast Path & Recall Hygiene:** Extended the zero-tool conversational fast path across consecutive pure-phatic turns (strictly when every prior assistant turn itself ran fast-path and zero tools were called, preserving warm KV caches), added `"r"` (`"who r u?"`) to `CHAT_FAST_PATH_PHATIC_WORDS`, required `>= 2` matching terms for multi-word skill triggers so `"open ... app"` never false-triggers browser skills, relevance-filtered `<dynamic_focus_profile>`, and deduplicated `<recalled_context>` sessions by normalized title (capped at 2 session hits).
+- **Bounded Lazy `code_search` & Accurate Failover Model Logging:** Streamed `CodeSearchTool` full scans lazily with `CODE_SEARCH_MAX_SCAN_FILES` (`15,000`), `CODE_SEARCH_MAX_SCAN_SECS` (`12s`), cancellation checks, and `CODE_SEARCH_HOME_SKIP_DIRS` when rooted at `$HOME`; updated `TurnResult` and budget/halt assistant events to report `last_served_model` after provider failover.
+
+### Zenko Desktop Rounded Outer Window Border (`crates/zenko-desktop/src/{constants,main}.rs`, `webui/{index.html,src/App.tsx,src/index.css,src/lib/desktop.ts,src/components/desktop/DesktopTitlebar.tsx}`)
+- **Theme-Matched Rounded Window Frame:** Enabled native transparent window compositing (`.transparent(true)` + RGBA `(0,0,0,0)`) in `zenko-desktop`, added `data-zenko-maximized` live state syncing, enlarged rounded-corner resize hit targets, and clipped the floating desktop shell to `14px` rounded outer corners with a crisp 1px theme-reactive `var(--border-strong)` border that automatically flushes to sharp `0px` edges when maximized.
+
 ## [0.1.314] - 2026-12-26
 
 Shipped **LATTICE Wave C — Polyglot Lexical FSM, `b4 -> b2` Cold-Tier Vector Compaction, Analytical Subagent Split Gate & Closed-Loop Mathematical Control** (100% pure Rust, zero new crates, zero regex, zero production `.unwrap()`).

@@ -607,10 +607,21 @@ impl AdaptiveLoopState {
         };
         let strategy = strategy_for_strikes(strikes);
 
+        let lower_out = output.to_ascii_lowercase();
+        let is_landlock_gui_block = tool_name == zenko_core::TOOL_SHELL_EXEC
+            && zenko_core::LANDLOCK_GUI_SANDBOX_MARKERS
+                .iter()
+                .any(|m| lower_out.contains(m));
+
         let mut matched_cases: Vec<MemoryEntry> = Vec::new();
         if !asi.query.trim().is_empty() {
             let proj_scope = project_scope_for_workspace(workspace_dir);
             let query_terms = filter_query_terms(&asi.diagnostic_line);
+            let min_overlap = match query_terms.len() {
+                0 => 0,
+                1 => 1,
+                _ => 2,
+            };
             if let Ok(hits) = store.search_memory_hybrid(
                 &asi.query,
                 Some(&proj_scope),
@@ -625,8 +636,11 @@ impl AdaptiveLoopState {
                     let kind = MemoryKind::from_str_loose(&h.entry.kind);
                     let is_fix_kind = matches!(kind, MemoryKind::Case | MemoryKind::Feedback);
                     let hay = format!("{} {}", h.entry.title, h.entry.content).to_ascii_lowercase();
-                    let has_diag_overlap = query_terms.is_empty()
-                        || query_terms.iter().any(|t| hay.contains(t.as_str()));
+                    let overlap_count = query_terms
+                        .iter()
+                        .filter(|t| hay.contains(t.as_str()))
+                        .count();
+                    let has_diag_overlap = min_overlap > 0 && overlap_count >= min_overlap;
                     if !is_fix_kind
                         || !has_diag_overlap
                         || h.score < ADAPTIVE_LOOP_CASE_MIN_SCORE
@@ -640,8 +654,10 @@ impl AdaptiveLoopState {
             }
         }
 
-        let should_emit =
-            !matched_cases.is_empty() || strategy != RecoveryStrategy::DirectFix || compact_model_rails;
+        let should_emit = is_landlock_gui_block
+            || !matched_cases.is_empty()
+            || strategy != RecoveryStrategy::DirectFix
+            || compact_model_rails;
         if !should_emit {
             return None;
         }
@@ -656,6 +672,11 @@ impl AdaptiveLoopState {
             asi.diagnostic_line,
             strategy.guidance(),
         );
+        if is_landlock_gui_block {
+            body.push_str(
+                "\nsandbox_hint: GUI desktop apps cannot write to `/run/user` or dconf/tray sockets inside Landlock-sandboxed `shell_exec`. Launch desktop GUI apps via `invoke_tool(tool=\"desktop_open\", args={\"app_id\":\"<id>\",\"target\":\"<real_disk_path>\",\"detach\":true})` instead of `shell_exec`.",
+            );
+        }
         if compact_model_rails {
             body.push_str("\nscaffolding_rail: Apply ONE targeted fix for the diagnostic line above, then immediately re-run the exact failing verification check before making unrelated edits.");
         }
@@ -989,5 +1010,45 @@ mod tests {
         );
         assert!(!demoted.contains("postgres_query"));
         assert!(demoted.contains("read_file_clone_a"));
+    }
+
+    #[test]
+    fn landlock_gui_sandbox_failure_emits_explicit_desktop_open_sandbox_hint() {
+        let dir = std::env::temp_dir().join(format!("zenko_sandbox_hint_{}", zenko_core::new_id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let store = SqliteStore::open(dir.join("test.db")).expect("open");
+        let scope = project_scope_for_workspace(&dir);
+        let _ = store
+            .upsert_memory_dedup_with_secrets(
+                &scope,
+                MemoryKind::Feedback.as_str(),
+                "ZData-only file policy",
+                "Only use zdata tools for CSV analytics files.",
+                1.4,
+                None,
+                None,
+                false,
+                &[],
+            )
+            .expect("seed unrelated feedback");
+        let mut loop_state = AdaptiveLoopState::new();
+        let args = json!({ "command": "/home/aswin/.local/bin/zuno" });
+        let out = "dconf-CRITICAL: unable to create file '/run/user/1000/dconf/user': Permission denied\nthread 'main' panicked at tray icon error";
+
+        let action = loop_state
+            .on_tool_failure(&store, &dir, zenko_core::TOOL_SHELL_EXEC, &args, out, false)
+            .expect("action");
+        assert!(
+            action.matched_cases.is_empty(),
+            "unrelated single-word feedback memory must not fire on GUI Landlock error: {:?}",
+            action.matched_cases
+        );
+        assert!(
+            action.hint_xml.contains("sandbox_hint:")
+                && action.hint_xml.contains(zenko_core::TOOL_DESKTOP_OPEN),
+            "GUI Landlock failure must redirect immediately to desktop_open: {}",
+            action.hint_xml
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

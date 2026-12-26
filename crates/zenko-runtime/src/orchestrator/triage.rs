@@ -317,7 +317,7 @@ mod tests {
 
         // Fresh Turn-1 pure-chat fast path: triggers only on Turn 1 pure greetings/Q&A,
         // never after Turn 1 (preserves KV tool prefix) and never on action/domain prompts.
-        for chat_prompt in ["hi", "hello!", "Do you know my name", "thanks a lot"] {
+        for chat_prompt in ["hi", "hello!", "who r u?", "Do you know my name", "thanks a lot"] {
             let rep = classify_turn(&TriageInput {
                 prompt: chat_prompt,
                 prior_turn_errors: 0,

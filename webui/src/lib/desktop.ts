@@ -138,11 +138,20 @@ export function applyAppZoom(percent?: number | null): number {
   return clamped
 }
 
+/** Syncs `data-zenko-maximized` on `<html>` so rounded outer corners flush cleanly when maximized. */
+export function syncDesktopMaximizedAttr(maximized: boolean): void {
+  if (typeof document === 'undefined') return
+  document.documentElement.dataset.zenkoMaximized = maximized ? 'true' : 'false'
+}
+
 /** Restores cached zoom and tags the desktop root attribute immediately on cold boot. */
 export function applyCachedAppZoomOnBoot() {
   if (typeof window === 'undefined') return
   if (isZenkoDesktop()) {
     document.documentElement.dataset.zenkoDesktop = 'true'
+    desktopIsMaximized()
+      .then((max) => syncDesktopMaximizedAttr(Boolean(max)))
+      .catch(() => {})
   }
   try {
     const raw = window.localStorage.getItem(STORAGE_ZOOM_KEY)
@@ -169,7 +178,9 @@ export async function desktopToggleMaximize(): Promise<boolean> {
     const win = currentWindow()
     if (!win?.toggleMaximize) return false
     await win.toggleMaximize()
-    return (await win.isMaximized?.()) ?? false
+    const next = (await win.isMaximized?.()) ?? false
+    syncDesktopMaximizedAttr(next)
+    return next
   } catch {
     return false
   }
@@ -217,7 +228,11 @@ export function subscribeDesktopResized(onState: (maximized: boolean) => void): 
     win
       .isMaximized?.()
       .then((max) => {
-        if (!disposed) onState(Boolean(max))
+        if (!disposed) {
+          const isMax = Boolean(max)
+          syncDesktopMaximizedAttr(isMax)
+          onState(isMax)
+        }
       })
       .catch(() => {})
   }

@@ -306,6 +306,40 @@ pub const ARTIFACT_MAX_PER_SESSION: usize = 64;
 pub const REPO_RULE_FILES: &[&str] = &["ZENKO.md", "AGENTS.md", "CLAUDE.md", "RULES.md"];
 pub const WORKSPACE_SKILL_DIRS: &[&str] = &[".zenko/skills", ".agents/skills"];
 pub const MAX_REPO_RULES_BYTES: usize = 24 * 1024;
+pub const MAX_REPO_RULES_BYTES_BALANCED: usize = 12 * 1024;
+pub const MAX_REPO_RULES_BYTES_HIGH: usize = 8 * 1024;
+pub const MAX_REPO_RULES_BYTES_ULTRA: usize = 4 * 1024;
+
+/// Standard user-local binary directories appended to `$PATH` when Zenko runs under a GUI
+/// `.desktop` session whose inherited `$PATH` omits `~/.local/bin` or `~/.cargo/bin`.
+pub const STANDARD_USER_BIN_SUBDIRS: &[&str] = &[".local/bin", ".cargo/bin", "bin"];
+
+/// Diagnostic signatures indicating a GUI app was invoked inside Landlock-sandboxed `shell_exec`
+/// instead of the unsandboxed detached `desktop_open` launcher.
+pub const LANDLOCK_GUI_SANDBOX_MARKERS: &[&str] = &[
+    "dconf-critical",
+    "unable to create file '/run/user/",
+    "tray icon error",
+    "cannot open display",
+    "failed to connect to wayland",
+];
+
+/// Upper bounds for `code_search` full-scan fallback so broad roots (e.g. `$HOME`) return promptly.
+pub const CODE_SEARCH_MAX_SCAN_FILES: usize = 15_000;
+pub const CODE_SEARCH_MAX_SCAN_SECS: u64 = 12;
+pub const CODE_SEARCH_HOME_SKIP_DIRS: &[&str] = &[
+    "Downloads",
+    "Music",
+    "Pictures",
+    "Videos",
+    "Desktop",
+    "llama.cpp",
+    "ik_llama.cpp",
+    "snap",
+    "VirtualBox VMs",
+    "Android",
+    "go",
+];
 pub const MAX_SKILL_SUBFILE_BYTES: u64 = 256 * 1024;
 pub const TOOL_SEARCH_DEFAULT_LIMIT: usize = 5;
 pub const TOOL_SEARCH_MAX_LIMIT: usize = 12;
@@ -4228,8 +4262,11 @@ pub const CHAT_FAST_PATH_STRUCTURAL_MARKERS: &[&str] = &[
 ];
 /// Maximum prompt length (characters) eligible for the zero-tool Turn-1 phatic greeting fast path.
 pub const CHAT_FAST_PATH_MAX_CHARS: usize = 48;
-/// Maximum word count eligible for the zero-tool Turn-1 phatic greeting fast path.
+/// Maximum word count eligible for the zero-tool phatic greeting fast path.
 pub const CHAT_FAST_PATH_MAX_WORDS: usize = 6;
+/// Maximum prior session branch events eligible to stay on the monotone zero-tool phatic fast path
+/// (strictly when every prior assistant turn itself used the fast path and zero tools were called).
+pub const CHAT_FAST_PATH_MAX_HISTORY_EVENTS: usize = 6;
 /// Strict closed positive allowlist of pure phatic greeting/pleasantry words for the zero-tool
 /// Turn-1 fast path. Using a positive allowlist (rather than an open-ended action denylist)
 /// guarantees that ANY imperative request, new tool name (`zstudio`, `zcraft`, MCP tools),
@@ -4238,7 +4275,7 @@ pub const CHAT_FAST_PATH_PHATIC_WORDS: &[&str] = &[
     "hi", "hii", "hiii", "hey", "heyy", "hello", "hola", "yo", "sup", "namaste", "vanakkam",
     "good", "morning", "afternoon", "evening", "night", "thanks", "thank", "you", "thx", "ty",
     "a", "lot", "so", "much", "ok", "okay", "kk", "cool", "nice", "great", "awesome", "bye",
-    "goodbye", "see", "ya", "later", "how", "are", "doing", "u", "whats", "what", "up", "zenko",
+    "goodbye", "see", "ya", "later", "how", "are", "r", "doing", "u", "whats", "what", "up", "zenko",
     "there", "please", "buddy", "bro", "friend", "who", "is", "your", "name", "do", "know", "my",
     "am", "i", "welcome", "cheers",
 ];

@@ -2296,16 +2296,23 @@ impl AgentRuntime {
                     return Ok(snap.clone());
                 }
         let scope = self.effective_session_scope(session_id);
-        let policy_flags = zenko_memory::SnapshotPolicyFlags {
-            zpowers_enabled: scope.availability.zpowers_enabled && !scope.availability.is_subagent,
-            ask_user_enabled: !scope.availability.is_subagent,
-            web_search_enabled: scope.availability.web_search_enabled,
-        };
         let active_zmode = self.effective_zmode(
             session_id,
             cfg,
             &self.store.get_active_branch(session_id).unwrap_or_default(),
         );
+        let max_repo_rules_bytes = match active_zmode {
+            zenko_core::ZMode::Ultra => zenko_core::MAX_REPO_RULES_BYTES_ULTRA,
+            zenko_core::ZMode::High => zenko_core::MAX_REPO_RULES_BYTES_HIGH,
+            zenko_core::ZMode::Balanced => zenko_core::MAX_REPO_RULES_BYTES_BALANCED,
+            zenko_core::ZMode::Lite => zenko_core::MAX_REPO_RULES_BYTES,
+        };
+        let policy_flags = zenko_memory::SnapshotPolicyFlags {
+            zpowers_enabled: scope.availability.zpowers_enabled && !scope.availability.is_subagent,
+            ask_user_enabled: !scope.availability.is_subagent,
+            web_search_enabled: scope.availability.web_search_enabled,
+            max_repo_rules_bytes,
+        };
         let zmode_skill_cap = zenko_core::find_zmode(active_zmode).skill_catalog_max_tokens;
         let mut effective_skills_cfg = cfg.skills.clone();
         effective_skills_cfg.catalog_max_tokens = match cfg.skills.catalog_max_tokens {

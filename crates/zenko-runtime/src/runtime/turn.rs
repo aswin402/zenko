@@ -892,12 +892,26 @@ impl AgentRuntime {
         let mut active_minimalism_mode =
             self.effective_minimalism_mode(&session_id, cfg, &initial_branch);
         let mut active_zmode = self.effective_zmode(&session_id, cfg, &initial_branch);
-        let is_fresh_session = parent_for_user.is_none()
-            && abandoned_branch_summary.is_none()
+        let is_fresh_or_fast_path_session = abandoned_branch_summary.is_none()
             && latest_rewind_summary.is_none()
-            && initial_branch
-                .iter()
-                .all(|ev| head_id.as_deref() == Some(ev.id.as_str()) || ev.role == EventRole::System);
+            && initial_branch.len() <= zenko_core::CHAT_FAST_PATH_MAX_HISTORY_EVENTS
+            && initial_branch.iter().all(|ev| {
+                if head_id.as_deref() == Some(ev.id.as_str()) || ev.role == EventRole::System {
+                    return true;
+                }
+                match ev.role {
+                    EventRole::User => ev.kind == EventKind::Message,
+                    EventRole::Assistant => {
+                        ev.kind == EventKind::Message
+                            && ev
+                                .content_json
+                                .get("fast_path")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false)
+                    }
+                    EventRole::Tool | EventRole::System => false,
+                }
+            });
         let fresh_chat_fast_path = active_role.is_none()
             && opts.output_schema.is_none()
             && !effective_custom_read_only
@@ -907,7 +921,7 @@ impl AgentRuntime {
                 user_text,
                 &orch.triage,
                 effective_permission,
-                is_fresh_session,
+                is_fresh_or_fast_path_session,
                 !opts.attachments.is_empty(),
                 has_open_tasks,
             );
@@ -1692,15 +1706,36 @@ impl AgentRuntime {
                         zenko_memory::build_static_dynamic_profile(&self.store, Some(&lift_scope))
                         && !prof.rendered_dynamic.is_empty()
                     {
-                        tail_builder.push(
-                            zenko_core::InstructionPrecedence::ScopedMemory,
-                            "dynamic_focus_profile",
-                            false,
-                            format!(
-                                "<dynamic_focus_profile>\n{}\n</dynamic_focus_profile>",
-                                prof.rendered_dynamic.trim()
-                            ),
-                        );
+                        // Relevance-filter dynamic focus lines against the active turn query so
+                        // unrelated domain feedback (e.g. ZData rules on a music/app request)
+                        // never pollutes small-context or off-topic turns.
+                        let q_terms = zenko_memory::filter_query_terms(recall_query);
+                        let relevant_lines: Vec<&str> = prof
+                            .rendered_dynamic
+                            .lines()
+                            .filter(|line| {
+                                let t = line.trim();
+                                if !t.starts_with("- ") {
+                                    return false;
+                                }
+                                if q_terms.is_empty() {
+                                    return false;
+                                }
+                                let lower = t.to_ascii_lowercase();
+                                q_terms.iter().any(|qt| lower.contains(qt.as_str()))
+                            })
+                            .collect();
+                        if !relevant_lines.is_empty() {
+                            tail_builder.push(
+                                zenko_core::InstructionPrecedence::ScopedMemory,
+                                "dynamic_focus_profile",
+                                false,
+                                format!(
+                                    "<dynamic_focus_profile>\n[DYNAMIC FOCUS]\n{}\n</dynamic_focus_profile>",
+                                    relevant_lines.join("\n")
+                                ),
+                            );
+                        }
                     }
 
                     // Automatic zero-LLM cross-store `zenko://` hierarchical recall (research,
@@ -1772,15 +1807,43 @@ impl AgentRuntime {
                                         }
                                     }
                                 })
-                                .take(zenko_core::CONTEXT_RECON_MAX_HITS)
                                 .collect();
                         filtered_hits.sort_by(|a, b| {
                             b.0.final_score
                                 .total_cmp(&a.0.final_score)
                                 .then_with(|| a.0.uri.cmp(&b.0.uri))
                         });
+                        // Deduplicate repeated past session titles & cap session hits to at most 2
+                        // so duplicate chats never crowd out `zenko://host/apps/*` & patterns!
+                        let mut seen_session_titles: HashSet<String> = HashSet::new();
+                        let mut session_hits_kept = 0usize;
+                        let deduped_hits: Vec<_> = filtered_hits
+                            .into_iter()
+                            .filter(|(h, _)| {
+                                if !matches!(h.root, zenko_core::ContextRoot::Sessions) {
+                                    return true;
+                                }
+                                if session_hits_kept >= 2 {
+                                    return false;
+                                }
+                                let norm_title = h
+                                    .snippet
+                                    .trim()
+                                    .to_ascii_lowercase()
+                                    .chars()
+                                    .take(48)
+                                    .collect::<String>();
+                                if seen_session_titles.insert(norm_title) {
+                                    session_hits_kept += 1;
+                                    true
+                                } else {
+                                    false
+                                }
+                            })
+                            .take(zenko_core::CONTEXT_RECON_MAX_HITS)
+                            .collect();
                         // Outer-edge LongContextReorder on volatile Tier-3 tail recall.
-                        let ordered_hits = zenko_memory::apply_long_context_reorder(filtered_hits);
+                        let ordered_hits = zenko_memory::apply_long_context_reorder(deduped_hits);
                         if !ordered_hits.is_empty() {
                             let recall_turn = self.next_session_recall_turn(&session_id);
                             let traj_line: Vec<String> = ctx_res
@@ -2735,6 +2798,11 @@ impl AgentRuntime {
                 "orchestrator_tier": orch.triage.tier,
                 "orchestrator_stage": last_orch_stage,
             });
+            if fresh_chat_fast_path
+                && let Some(obj) = assistant_payload.as_object_mut()
+            {
+                obj.insert("fast_path".into(), Value::Bool(true));
+            }
             if !reasoning_items.is_empty()
                 && let Some(obj) = assistant_payload.as_object_mut()
             {
@@ -2820,7 +2888,8 @@ impl AgentRuntime {
                         "text": msg,
                         "thinking": "",
                         "tool_calls": [],
-                        "model": model,
+                        "model": served_model,
+                        "provider": served_provider,
                         "orchestrator_tier": orch.triage.tier,
                         "orchestrator_stage": ORCH_STAGE_BUDGET_GUARD,
                     }),
@@ -4135,7 +4204,8 @@ impl AgentRuntime {
                             "text": msg,
                             "thinking": "",
                             "tool_calls": [],
-                            "model": model,
+                            "model": last_served_model,
+                            "provider": last_served_provider,
                         }),
                         &UsageStats::default(),
                     )?;
@@ -4692,7 +4762,7 @@ impl AgentRuntime {
         Ok(TurnResult {
             session_id,
             reply: final_assistant_text,
-            model,
+            model: last_served_model,
             usage: total_usage,
             tool_calls_count,
         })

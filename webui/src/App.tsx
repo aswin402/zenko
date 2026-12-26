@@ -2207,7 +2207,7 @@ export default function App() {
       override={{ chromeClass: resolveComponentChrome(ui.components.chat_page, 'hover_hints') }}
     >
     <GlobalPreviewProvider ui={ui}>
-    <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
+    <div className="zenko-desktop-window-frame flex h-full w-full flex-col overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
     <DesktopTitlebar
       ui={ui}
       contextLabel={activeTitlebarContext}

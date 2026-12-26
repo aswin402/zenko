@@ -490,6 +490,12 @@ impl JobSupervisor for LocalJobSupervisor {
 
         cmd.env_clear();
         for key in SAFE_SHELL_ENV_KEYS {
+            if *key == "PATH"
+                && let Some(aug_path) = zenko_core::augmented_user_path_env()
+            {
+                cmd.env("PATH", aug_path);
+                continue;
+            }
             if let Ok(val) = std::env::var(key) {
                 cmd.env(key, val);
             }
