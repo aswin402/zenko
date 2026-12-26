@@ -486,6 +486,25 @@ impl SqliteStore {
         })
     }
 
+    /// Clears `model_override` across sessions (optionally sparing `except_session_id`) so
+    /// switching providers or updating default models never leaves stale cross-provider overrides.
+    pub fn clear_session_model_overrides(&self, except_session_id: Option<&str>) -> Result<usize> {
+        let now = Utc::now().to_rfc3339();
+        self.with_conn(|conn| {
+            let changed = match except_session_id.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(keep_id) => conn.execute(
+                    "UPDATE sessions SET model_override = NULL, updated_at = ?1 WHERE model_override IS NOT NULL AND id != ?2",
+                    params![now, keep_id],
+                )?,
+                None => conn.execute(
+                    "UPDATE sessions SET model_override = NULL, updated_at = ?1 WHERE model_override IS NOT NULL",
+                    params![now],
+                )?,
+            };
+            Ok(changed)
+        })
+    }
+
     pub fn set_session_head(&self, session_id: &str, event_id: Option<&str>) -> Result<()> {
         let now = Utc::now().to_rfc3339();
         self.with_conn(|conn| {

@@ -639,13 +639,37 @@ impl AgentRuntime {
             })
             .count();
 
+        let cached_models = self.peek_cached_models();
+        let sanitized_session_override = orchestrator::router::sanitize_session_model_override(
+            cfg,
+            session.model_override.as_deref(),
+            cached_models.as_deref(),
+        );
+        if session
+            .model_override
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+            && sanitized_session_override.is_none()
+        {
+            let _ = self
+                .store
+                .update_session_meta(&session_id, None, Some(None), None);
+        }
+        let sanitized_opt_override = opts.model_override.as_deref().and_then(|m| {
+            match orchestrator::router::is_model_override_foreign_to_active_provider(cfg, m) {
+                true => None,
+                false => Some(m),
+            }
+        });
+
         let mut orch = orchestrator::prepare_turn(
             cfg,
             user_text,
             effective_permission,
             prior_turn_errors,
-            opts.model_override.as_deref(),
-            session.model_override.as_deref(),
+            sanitized_opt_override,
+            sanitized_session_override,
         );
 
         // Multi-turn plan continuity: hydrate durable SQLite `session_tasks` DAG first

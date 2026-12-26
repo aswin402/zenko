@@ -381,6 +381,26 @@ pub async fn api_bootstrap(
     {
         sessions.push(s);
     }
+    let cached_models = state.runtime.peek_cached_models();
+    for s in &mut sessions {
+        if s.model_override
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|m| !m.is_empty())
+            && zenko_runtime::orchestrator::router::sanitize_session_model_override(
+                &cfg,
+                s.model_override.as_deref(),
+                cached_models.as_deref(),
+            )
+            .is_none()
+        {
+            s.model_override = None;
+            let _ = state
+                .runtime
+                .store
+                .update_session_meta(&s.id, None, Some(None), None);
+        }
+    }
     let projects = state.runtime.store.list_chat_projects().unwrap_or_default();
 
     let telemetry = state.runtime.telemetry();

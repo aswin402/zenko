@@ -35,7 +35,9 @@ pub async fn api_save_setup(
     State(state): State<WebState>,
     Json(req): Json<SetupSaveReq>,
 ) -> Response {
-    let current_kind = state.runtime.config().provider.kind;
+    let prev_cfg = state.runtime.config();
+    let current_kind = prev_cfg.provider.kind;
+    let prev_lead_model = prev_cfg.provider.lead_model;
     let target_kind = req
         .provider_kind
         .as_deref()
@@ -115,30 +117,39 @@ pub async fn api_save_setup(
     state.telegram_reload.notify_one();
 
     match res {
-        Ok(_) => match state.runtime.sync_active_local_runtime().await {
-            Ok(local_runtime) => Json(json!({
-                "ok": true,
-                "config": state.runtime.config(),
-                "local_runtime": local_runtime,
-            }))
-            .into_response(),
-            Err(e) => {
-                let cfg = state.runtime.config();
-                let local_runtime = state
-                    .runtime
-                    .local_runtimes
-                    .snapshot(&cfg.provider.local_runtimes);
-                (
-                    StatusCode::BAD_GATEWAY,
-                    Json(json!({
-                        "error": e.to_string(),
-                        "config": cfg,
-                        "local_runtime": local_runtime,
-                    })),
-                )
-                    .into_response()
+        Ok(updated_cfg) => {
+            let provider_switched =
+                !updated_cfg.provider.kind.eq_ignore_ascii_case(&current_kind);
+            let lead_changed =
+                updated_cfg.provider.lead_model.trim() != prev_lead_model.trim();
+            if provider_switched || lead_changed {
+                let _ = state.runtime.store.clear_session_model_overrides(None);
             }
-        },
+            match state.runtime.sync_active_local_runtime().await {
+                Ok(local_runtime) => Json(json!({
+                    "ok": true,
+                    "config": state.runtime.config(),
+                    "local_runtime": local_runtime,
+                }))
+                .into_response(),
+                Err(e) => {
+                    let cfg = state.runtime.config();
+                    let local_runtime = state
+                        .runtime
+                        .local_runtimes
+                        .snapshot(&cfg.provider.local_runtimes);
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        Json(json!({
+                            "error": e.to_string(),
+                            "config": cfg,
+                            "local_runtime": local_runtime,
+                        })),
+                    )
+                        .into_response()
+                }
+            }
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error": e.to_string()})),

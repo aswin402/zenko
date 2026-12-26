@@ -251,6 +251,63 @@ function GpuGlideMain({
   )
 }
 
+/**
+ * Pure deterministic active-model resolver (zero hardcoded model/provider IDs).
+ * Rejects stale cross-provider `session.model_override` values (e.g. a local launcher model or
+ * foreign provider slug left over after switching to another provider) so the Chatbox UI and
+ * outgoing turns always stay in sync with the active provider & `lead_model`.
+ */
+function resolveEffectiveActiveModel(
+  sessionOverride: string | null | undefined,
+  leadModel: string | undefined,
+  providerModels: readonly ModelInfo[],
+  modelsMatchActiveProvider: boolean,
+  activeProviderId: string,
+  activeProviderIsLocalOrCustom: boolean,
+  localRuntimes: readonly { id?: string; provider?: string; model_id?: string }[],
+): string {
+  const cleanOverride = sessionOverride?.trim() || ''
+  const cleanLead = leadModel?.trim() || ''
+  if (cleanOverride) {
+    const lowerOverride = cleanOverride.toLowerCase()
+    const lowerProvider = activeProviderId.toLowerCase()
+    if (cleanLead && lowerOverride === cleanLead.toLowerCase()) {
+      return cleanLead
+    }
+    const belongsToActiveLocal = localRuntimes.some(
+      (rt) =>
+        (rt.provider || '').toLowerCase() === lowerProvider &&
+        ((rt.id || '').toLowerCase() === lowerOverride ||
+          (rt.model_id || '').toLowerCase() === lowerOverride),
+    )
+    const belongsToForeignLocal =
+      !belongsToActiveLocal &&
+      localRuntimes.some(
+        (rt) =>
+          (rt.provider || '').toLowerCase() !== lowerProvider &&
+          ((rt.id || '').toLowerCase() === lowerOverride ||
+            (rt.model_id || '').toLowerCase() === lowerOverride),
+      )
+    const looksLikeLocalArtifactOnCloud =
+      !activeProviderIsLocalOrCustom &&
+      (lowerOverride.endsWith('.gguf') ||
+        lowerOverride.endsWith('.ggml') ||
+        lowerOverride.startsWith('~/') ||
+        lowerOverride.startsWith('/'))
+    const inActiveCatalog =
+      !modelsMatchActiveProvider ||
+      providerModels.length === 0 ||
+      activeProviderIsLocalOrCustom ||
+      providerModels.some((m) => m.id.toLowerCase() === lowerOverride)
+    if (!belongsToForeignLocal && !looksLikeLocalArtifactOnCloud && inActiveCatalog) {
+      return cleanOverride
+    }
+  }
+  if (cleanLead) return cleanLead
+  if (modelsMatchActiveProvider && providerModels[0]?.id) return providerModels[0].id
+  return cleanOverride || ''
+}
+
 export default function App() {
   const initialBootCache = useMemo(() => {
     const cached = readBootCache()
@@ -292,6 +349,7 @@ export default function App() {
   const [pendingClarifications, setPendingClarifications] = useState<ClarificationRecord[]>([])
   const [liveOrchestrator, setLiveOrchestrator] = useState<OrchestratorStatus | null>(null)
   const [models, setModels] = useState<ModelInfo[]>([])
+  const [modelsProvider, setModelsProvider] = useState<string>('')
   const [logs, setLogs] = useState<LogEntry[]>([])
   const [jobs, setJobs] = useState<BackgroundJob[]>([])
   const [subagents, setSubagents] = useState<SubagentRecord[]>([])
@@ -606,7 +664,15 @@ export default function App() {
         setQueuedPrompts([])
         setIsRunning(false)
       }
-      api<ModelInfo[]>('/api/models').then(setModels).catch(() => {})
+      const bootProvider = data.config?.provider?.kind || ''
+      api<ModelInfo[]>(
+        bootProvider ? `/api/models?provider=${encodeURIComponent(bootProvider)}` : '/api/models',
+      )
+        .then((list) => {
+          setModels(list)
+          setModelsProvider(bootProvider)
+        })
+        .catch(() => {})
       api<LogEntry[]>('/api/logs').then(setLogs).catch(() => {})
       setLoaded(true)
     } catch (e: any) {
@@ -1675,8 +1741,30 @@ export default function App() {
     }
   }, [temporarySession, isTemporaryChat, activeSessionId, toast])
   const activeProvider = config?.provider?.kind || providers[0]?.id || 'openrouter'
-  const activeModel =
-    activeSession?.model_override || config?.provider?.lead_model || models[0]?.id || ''
+  const activeProviderDesc = providers.find((p) => p.id === activeProvider)
+  const activeProviderIsLocalOrCustom = Boolean(
+    activeProviderDesc?.is_local_free || activeProvider === 'custom',
+  )
+  const modelsMatchActiveProvider = Boolean(
+    modelsProvider && modelsProvider.toLowerCase() === activeProvider.toLowerCase(),
+  )
+  const activeProviderModels = useMemo(
+    () => (modelsMatchActiveProvider ? models : []),
+    [modelsMatchActiveProvider, models],
+  )
+  const activeModel = resolveEffectiveActiveModel(
+    activeSession?.model_override,
+    config?.provider?.lead_model,
+    models,
+    modelsMatchActiveProvider,
+    activeProvider,
+    activeProviderIsLocalOrCustom,
+    Array.isArray(config?.provider?.local_runtimes) ? config.provider.local_runtimes : [],
+  )
+  const explicitSessionModelOverride =
+    activeModel && activeModel !== (config?.provider?.lead_model || '').trim()
+      ? activeModel
+      : undefined
   const activePolicy: PermissionMode =
     activeSession?.permission_mode || draftPolicy || config?.policy?.mode || 'autonomous'
   const streamingEnabled = config?.provider?.enable_streaming ?? true
@@ -1814,7 +1902,7 @@ export default function App() {
           body: JSON.stringify({
             title: 'New Chat',
             project_id: projectId,
-            ...(activeModel ? { model_override: activeModel } : {}),
+            ...(explicitSessionModelOverride ? { model_override: explicitSessionModelOverride } : {}),
           }),
         })
         setSessions((prev) => [created, ...prev])
@@ -1840,7 +1928,7 @@ export default function App() {
         toast(e?.message || 'Failed to create chat in project', 'error')
       }
     },
-    [isTemporaryChat, cleanupEphemeralIfAny, activeModel, toast],
+    [isTemporaryChat, cleanupEphemeralIfAny, explicitSessionModelOverride, toast],
   )
 
   const sendMessage = async (overrideText?: string, overrideParentId?: string | null) => {
@@ -1865,7 +1953,7 @@ export default function App() {
             title: isTemporaryChat ? 'Temporary Chat' : 'New Chat',
             ephemeral: isTemporaryChat,
             ...(draftPolicy ? { permission_mode: draftPolicy } : {}),
-            ...(activeModel ? { model_override: activeModel } : {}),
+            ...(explicitSessionModelOverride ? { model_override: explicitSessionModelOverride } : {}),
           }),
         })
         setDraftPolicy(null)
@@ -2406,20 +2494,29 @@ export default function App() {
               thinkingEffort={activeThinkingEffort}
               onSelectThinkingEffort={applyThinkingEffort}
               configuredProviders={configuredProviders}
-              models={models}
+              models={activeProviderModels}
               onSelectProviderModel={async (providerId, modelId) => {
                 try {
                   let sid = activeSessionId
                   if (!sid) {
                     const created = await api<Session>('/api/sessions', {
                       method: 'POST',
-                      body: JSON.stringify({ title: 'New Chat' }),
+                      body: JSON.stringify({
+                        title: isTemporaryChat ? 'Temporary Chat' : 'New Chat',
+                        ephemeral: isTemporaryChat,
+                      }),
                     })
-                    setSessions((prev) => [created, ...prev])
+                    if (isTemporaryChat) {
+                      setTemporarySession(created)
+                    } else {
+                      setSessions((prev) => [created, ...prev])
+                    }
                     activeSidRef.current = created.id
                     setActiveSessionId(created.id)
                     sid = created.id
                   }
+                  const switchedProvider =
+                    providerId.toLowerCase() !== activeProvider.toLowerCase()
                   const targetProvider = providers.find((p) => p.id === providerId)
                   const isLocalTarget =
                     Boolean(targetProvider?.is_local_free) || providerId === 'custom'
@@ -2440,13 +2537,34 @@ export default function App() {
                   const resolvedModel =
                     res.session?.model_override || res.config?.provider?.lead_model || modelId
                   if (res.config) setConfig(res.config)
+                  if (switchedProvider) {
+                    setModelsProvider('')
+                  }
                   setSessions((prev) =>
-                    prev.map((s) => (s.id === sid ? { ...s, model_override: resolvedModel } : s)),
+                    prev.map((s) =>
+                      s.id === sid
+                        ? { ...s, model_override: resolvedModel }
+                        : switchedProvider
+                          ? { ...s, model_override: null }
+                          : s,
+                    ),
+                  )
+                  setTemporarySession((prev) =>
+                    prev
+                      ? prev.id === sid
+                        ? { ...prev, model_override: resolvedModel }
+                        : switchedProvider
+                          ? { ...prev, model_override: null }
+                          : prev
+                      : prev,
                   )
                   api<ModelInfo[]>(
                     `/api/models?provider=${encodeURIComponent(providerId)}&refresh=true`,
                   )
-                    .then(setModels)
+                    .then((list) => {
+                      setModels(list)
+                      setModelsProvider(providerId)
+                    })
                     .catch(() => {})
                   const label = targetProvider?.label || providerId
                   const displayModel = resolvedModel.includes('/')
@@ -2669,7 +2787,7 @@ export default function App() {
             providers={providers}
             zmodes={zmodes}
             configuredProviders={configuredProviders}
-            models={models}
+            models={activeProviderModels}
             activeProvider={activeProvider}
             activeModel={activeModel}
             initialTarget={studioJumpTarget}

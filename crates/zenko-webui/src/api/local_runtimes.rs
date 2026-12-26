@@ -333,7 +333,10 @@ pub async fn api_start_local_runtime(
                     true,
                 );
             }) {
-                Ok(c) => c,
+                Ok(c) => {
+                    let _ = state.runtime.store.clear_session_model_overrides(None);
+                    c
+                }
                 Err(e) => return ApiError::from(e).into_response(),
             }
         }

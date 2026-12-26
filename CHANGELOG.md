@@ -4,6 +4,18 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.311] - 2026-12-26
+
+Fixed a cross-provider model-sync bug where switching providers (for example from a local `llama_cpp` model to ChatGPT / `openai_codex` `gpt-6.2-sol`) left stale `session.model_override` values shadowing the active provider's model in the Chatbox UI and outgoing turns.
+
+### Backend & SQLite Provider/Model Reconciliation (`crates/zenko-memory/src/sqlite/sessions.rs`, `crates/zenko-runtime/src/{orchestrator/router,runtime/mod,runtime/turn}.rs`, `crates/zenko-webui/src/api/{auth,local_runtimes,sessions,setup_gateways}.rs`)
+- **Clear Stale Session Overrides on Provider/Default Switches:** Added `SqliteStore::clear_session_model_overrides` and invoked it whenever provider or default lead model changes via `POST /api/setup`, `PATCH /api/sessions/{id}` (on cross-provider switch), or `POST /api/local-runtimes/{id}/start`.
+- **Self-Healing Runtime & Bootstrap Sanitization:** Added zero-hardcoding `is_model_override_foreign_to_active_provider` and `sanitize_session_model_override` in `orchestrator/router.rs` so stale local launcher IDs, `.gguf` artifacts, or models absent from the active provider's live catalog are automatically rejected and self-healed in SQLite on `/api/bootstrap`, `/api/sessions/{id}`, and turn execution.
+
+### Chatbox UI Active-Model Resolution & Temporary Chat Sync (`webui/src/App.tsx`)
+- **Provider-Aware Active Model Resolver (`resolveEffectiveActiveModel`):** Rejects foreign local runtime IDs, `.gguf` paths on cloud providers, and stale overrides absent from the active provider's catalog while tracking `modelsProvider` so `ModelPicker`'s internal cache never caches models from a previous provider during transitions.
+- **Clean New-Session Inheritance & Temporary Chat Updates:** Stopped stamping redundant `model_override` onto brand-new chats when matching `config.provider.lead_model`, and fixed `onSelectProviderModel` to update `temporarySession` alongside `sessions` while clearing stale overrides on sibling sessions on provider switch.
+
 ## [0.1.310] - 2026-12-26
 
 Shipped **Tool-Lattice Wave 3 — Zero-Proxy Protocols, Speed & Observability** (100% pure Rust, zero new external crates, zero regex, zero production `.unwrap()`): native proxy-free UTCP discovery & direct execution with shared `TP1`–`TP4` poisoning/rug-pull pinning, dynamic ready-frontier `batch_tools` DAG scheduling with `.len()` projection, path-aware Markov speculative prefetch, and a zero-dependency OpenTelemetry OTLP/HTTP JSON trace exporter with W3C `traceparent` propagation.

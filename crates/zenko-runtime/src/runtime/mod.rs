@@ -1012,6 +1012,14 @@ impl AgentRuntime {
             .unwrap_or_default()
     }
 
+    /// Non-blocking snapshot of the currently cached model list for the active provider, if warm.
+    pub fn peek_cached_models(&self) -> Option<Vec<ModelInfo>> {
+        self.cached_models
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|(_, list)| list.clone()))
+    }
+
     /// Re-syncs the active provider's vault credentials and clears cached model listings
     /// after out-of-band credential updates (such as OAuth sign-in / sign-out).
     pub fn refresh_active_provider_credentials(&self) {

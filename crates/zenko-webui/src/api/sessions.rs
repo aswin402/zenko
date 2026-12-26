@@ -33,13 +33,33 @@ pub async fn api_get_session(
     State(state): State<WebState>,
     Path(id): Path<String>,
 ) -> Response {
-    let Some(session) = state.runtime.store.get_session(&id).ok().flatten() else {
+    let Some(mut session) = state.runtime.store.get_session(&id).ok().flatten() else {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({"error": "session not found"})),
         )
             .into_response();
     };
+    let active_cfg = state.runtime.config();
+    let cached_models = state.runtime.peek_cached_models();
+    if session
+        .model_override
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|m| !m.is_empty())
+        && zenko_runtime::orchestrator::router::sanitize_session_model_override(
+            &active_cfg,
+            session.model_override.as_deref(),
+            cached_models.as_deref(),
+        )
+        .is_none()
+    {
+        session.model_override = None;
+        let _ = state
+            .runtime
+            .store
+            .update_session_meta(&id, None, Some(None), None);
+    }
     let (mut events, siblings) = state
         .runtime
         .store
@@ -309,6 +329,7 @@ pub async fn api_update_session(
     }
 
     // Allow switching active provider / model / streaming / thinking effort directly from the Chat Composer!
+    let prev_provider_kind = state.runtime.config().provider.kind;
     let provider_or_model_changed =
         req.provider_kind.is_some() || req.model_override.is_some();
     if provider_or_model_changed
@@ -404,6 +425,14 @@ pub async fn api_update_session(
     }
 
     let synced_cfg = state.runtime.config();
+    if provider_or_model_changed
+        && !synced_cfg
+            .provider
+            .kind
+            .eq_ignore_ascii_case(&prev_provider_kind)
+    {
+        let _ = state.runtime.store.clear_session_model_overrides(Some(&id));
+    }
     let effective_session_model = match local_runtime_snap
         .as_ref()
         .and_then(|s| s.resolved_model_id.as_deref())

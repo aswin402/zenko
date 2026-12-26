@@ -13,6 +13,71 @@ fn non_empty(s: Option<&str>) -> Option<&str> {
     s.map(str::trim).filter(|v| !v.is_empty())
 }
 
+/// Returns `true` when `model_id` definitively belongs to a different provider than the currently
+/// active `cfg.provider.kind` (e.g., a local launcher model from `llama_cpp` or a `.gguf` file
+/// path left over on a session after switching to `openai_codex`). Zero hardcoded model names.
+pub fn is_model_override_foreign_to_active_provider(cfg: &ZenkoConfig, model_id: &str) -> bool {
+    let trimmed = model_id.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lead = cfg.provider.lead_model.trim();
+    if !lead.is_empty() && trimmed.eq_ignore_ascii_case(lead) {
+        return false;
+    }
+    let active_desc = zenko_core::find_provider(&cfg.provider.kind);
+    let matches_active_local = cfg.provider.local_runtimes.iter().any(|rt| {
+        rt.provider.eq_ignore_ascii_case(active_desc.id) && rt.matches_model_or_id(trimmed)
+    });
+    if matches_active_local {
+        return false;
+    }
+    let matches_foreign_local = cfg.provider.local_runtimes.iter().any(|rt| {
+        !rt.provider.eq_ignore_ascii_case(active_desc.id) && rt.matches_model_or_id(trimmed)
+    });
+    if matches_foreign_local {
+        return true;
+    }
+    // Non-local, non-custom cloud providers never accept local GGUF/GGML file artifacts.
+    let is_cloud = !active_desc.is_local_free && !active_desc.id.eq_ignore_ascii_case("custom");
+    if is_cloud {
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.ends_with(".gguf")
+            || lower.ends_with(".ggml")
+            || lower.starts_with("~/")
+            || lower.starts_with('/')
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Validates a persisted `session.model_override` against the active provider & optional live
+/// model catalog so stale cross-provider overrides cleanly yield to `cfg.provider.lead_model`.
+pub fn sanitize_session_model_override<'a>(
+    cfg: &ZenkoConfig,
+    session_override: Option<&'a str>,
+    active_catalog: Option<&[zenko_core::ModelInfo]>,
+) -> Option<&'a str> {
+    let m = non_empty(session_override)?;
+    if is_model_override_foreign_to_active_provider(cfg, m) {
+        return None;
+    }
+    if let Some(catalog) = active_catalog
+        && !catalog.is_empty()
+        && !cfg.provider.kind.eq_ignore_ascii_case("custom")
+    {
+        let lead = cfg.provider.lead_model.trim();
+        let in_catalog = (!lead.is_empty() && m.eq_ignore_ascii_case(lead))
+            || catalog.iter().any(|info| info.id.eq_ignore_ascii_case(m));
+        if !in_catalog {
+            return None;
+        }
+    }
+    Some(m)
+}
+
 /// Resolves the target model for a turn in strict precedence order:
 /// 1. Explicit per-call override (`--model` / API parameter)
 /// 2. Explicit per-session override (`session.model_override`)
@@ -265,5 +330,86 @@ mod tests {
             escalate_on_pivot(&cfg, "gpt-6.2-sol", Some(ReasoningEffort::Low), false);
         assert_eq!(same_prov, "gpt-6.3-astra");
         assert_eq!(same_src, "escalated_fallback");
+    }
+
+    #[test]
+    fn sanitize_session_model_override_rejects_foreign_local_and_stale_cross_provider_models() {
+        let mut cfg = ZenkoConfig::default();
+        cfg.provider.kind = zenko_core::PROVIDER_ID_OPENAI_CODEX.into();
+        cfg.provider.lead_model = "gpt-6.2-sol".into();
+        cfg.provider.local_runtimes.push(zenko_core::LocalModelRuntimeConfig {
+            id: "lfm3-1.7b".into(),
+            label: "LFM3 1.7B".into(),
+            provider: "llama_cpp".into(),
+            model_id: "LFM3-1.7B-Q4_K_M.gguf".into(),
+            base_url: "http://127.0.0.1:8080/v1".into(),
+            command: "lfm3 server 8080".into(),
+            working_dir: String::new(),
+            env: std::collections::BTreeMap::new(),
+            health_path: "/health".into(),
+            startup_timeout_secs: 60,
+            idle_unload_secs: 0,
+            stop_on_switch: true,
+        });
+
+        // Foreign local launcher ID & GGUF filename are rejected immediately even before catalog loads.
+        assert_eq!(
+            sanitize_session_model_override(&cfg, Some("lfm3-1.7b"), None),
+            None
+        );
+        assert_eq!(
+            sanitize_session_model_override(&cfg, Some("LFM3-1.7B-Q4_K_M.gguf"), None),
+            None
+        );
+        assert_eq!(
+            sanitize_session_model_override(&cfg, Some("random-local.gguf"), None),
+            None
+        );
+
+        let codex_catalog = vec![
+            zenko_core::ModelInfo {
+                id: "gpt-6.2-sol".into(),
+                name: "GPT 6.2 Sol".into(),
+                context_length: Some(256_000),
+                max_output_tokens: Some(32_768),
+                prompt_price_per_m: None,
+                completion_price_per_m: None,
+                is_free: false,
+                supports_tools: true,
+                supports_reasoning: true,
+                source: "openai_codex".into(),
+            },
+            zenko_core::ModelInfo {
+                id: "gpt-5.4".into(),
+                name: "GPT 5.4".into(),
+                context_length: Some(256_000),
+                max_output_tokens: Some(32_768),
+                prompt_price_per_m: None,
+                completion_price_per_m: None,
+                is_free: false,
+                supports_tools: true,
+                supports_reasoning: true,
+                source: "openai_codex".into(),
+            },
+        ];
+
+        // Stale foreign cloud model absent from active catalog is rejected.
+        assert_eq!(
+            sanitize_session_model_override(
+                &cfg,
+                Some("anthropic/claude-sonnet-4"),
+                Some(&codex_catalog)
+            ),
+            None
+        );
+        // Valid same-provider model override IS preserved.
+        assert_eq!(
+            sanitize_session_model_override(&cfg, Some("gpt-5.4"), Some(&codex_catalog)),
+            Some("gpt-5.4")
+        );
+        assert_eq!(
+            sanitize_session_model_override(&cfg, Some("gpt-6.2-sol"), Some(&codex_catalog)),
+            Some("gpt-6.2-sol")
+        );
     }
 }
