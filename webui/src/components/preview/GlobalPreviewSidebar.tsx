@@ -623,7 +623,9 @@ export function GlobalPreviewSidebar({
   const target = liveTarget ?? (!openPhase ? lastTargetRef.current : null)
 
   const [isDesktop, setIsDesktop] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
+    typeof window !== 'undefined'
+      ? window.matchMedia('(min-width: 1024px)').matches
+      : true,
   )
   const [expanded, setExpanded] = useState(false)
   const [viewMode, setViewMode] = useState<'preview' | 'source'>('preview')
@@ -673,9 +675,15 @@ export function GlobalPreviewSidebar({
 
   useEffect(() => {
     if (inlinePreview) return
-    const onResize = () => setIsDesktop(window.innerWidth >= 1024)
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
+    const mq = window.matchMedia('(min-width: 1024px)')
+    const sync = () => setIsDesktop(mq.matches)
+    sync()
+    mq.addEventListener('change', sync)
+    window.addEventListener('resize', sync)
+    return () => {
+      mq.removeEventListener('change', sync)
+      window.removeEventListener('resize', sync)
+    }
   }, [inlinePreview])
 
   // Close popovers on outside click
@@ -1892,6 +1900,12 @@ export function GlobalPreviewSidebar({
   const useSlideTransform = effectiveAnimStyle !== 'crisp_fade' && effectiveAnimStyle !== 'instant'
   const closedTransform = useSlideTransform ? 'translate3d(100%, 0, 0)' : 'translate3d(0, 0, 0)'
 
+  const placementClass = isDesktop
+    ? exiting
+      ? 'absolute inset-y-0 right-0 left-auto top-0 z-35 h-full'
+      : 'static z-auto h-full shrink-0'
+    : 'fixed right-0 left-auto bottom-0 top-[var(--zenko-topbar-offset,0px)] z-40 w-full max-w-[min(100vw,680px)]'
+
   return (
     <aside
       data-slot="global-preview-sidebar"
@@ -1903,15 +1917,12 @@ export function GlobalPreviewSidebar({
         opacity: openPhase ? 1 : effectiveAnimStyle === 'crisp_fade' ? 0 : 0.35,
       }}
       className={cn(
-        'zenko-desktop-panel fixed inset-x-0 bottom-0 top-[var(--zenko-topbar-offset,0px)] z-40 flex flex-col overflow-hidden text-[var(--fg)]',
-        isDesktop &&
-          (exiting
-            ? 'lg:absolute lg:inset-y-0 lg:right-0 lg:left-auto lg:top-0 lg:z-35 lg:h-full'
-            : 'lg:static lg:z-auto lg:h-full lg:shrink-0'),
+        'zenko-desktop-panel flex flex-col overflow-hidden text-[var(--fg)]',
+        placementClass,
         GPU_PANEL_TRANSITION_CLASS[effectiveAnimStyle],
         !openPhase && 'pointer-events-none',
         PREVIEW_SHELL_CLASSES[previewConfig.shellStyle],
-        isDesktop && !expanded && 'lg:max-w-[820px]',
+        isDesktop && !expanded && 'max-w-[820px]',
         sidebarChrome,
       )}
     >

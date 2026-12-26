@@ -2,8 +2,8 @@
 //! for the Zenko desktop shell.
 
 use crate::constants::{
-    MAIN_WINDOW_LABEL, TRAY_HIBERNATE_IDLE_SECS, TRAY_ICON_ID, TRAY_ICON_PNG, TRAY_MENU_LAYOUT,
-    TRAY_TOOLTIP, TrayAction,
+    DESKTOP_WINDOW_TITLE, MAIN_WINDOW_LABEL, TRAY_HIBERNATE_IDLE_SECS, TRAY_ICON_ID, TRAY_ICON_PNG,
+    TRAY_MENU_LAYOUT, TRAY_TOOLTIP, TrayAction,
 };
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -114,6 +114,10 @@ pub fn open_external_url(url: &str) {
     let _ = Command::new("cmd").args(["/C", "start", "", trimmed]).spawn();
 }
 
+/// Holds the native tray `Menu` in Tauri managed state for the entire lifetime of the process so
+/// platform menu handles / D-Bus snapshots are never dropped after `setup_tray` returns.
+struct TrayMenuGuard<R: Runtime>(#[allow(dead_code)] Menu<R>);
+
 /// Install the Kitsune system tray icon and declarative context menu.
 pub fn setup_tray<R: Runtime>(
     app: &AppHandle<R>,
@@ -141,6 +145,7 @@ pub fn setup_tray<R: Runtime>(
     let click_hibernate = hibernate;
 
     TrayIconBuilder::with_id(TRAY_ICON_ID)
+        .title(DESKTOP_WINDOW_TITLE)
         .icon(icon)
         .tooltip(TRAY_TOOLTIP)
         .menu(&menu)
@@ -176,6 +181,8 @@ pub fn setup_tray<R: Runtime>(
             }
         })
         .build(app)?;
+
+    app.manage(TrayMenuGuard(menu));
 
     Ok(())
 }

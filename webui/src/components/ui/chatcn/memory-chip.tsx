@@ -41,6 +41,8 @@ interface MemoryChipProps extends Omit<React.ComponentProps<"div">, "children"> 
   onRetry?: () => void
   /** Override the label. */
   label?: React.ReactNode
+  /** Optional pillar-specific icon overriding the default memory icon. */
+  icon?: React.ReactNode
 }
 
 /* -------------------------------------------------------------------------------------------------
@@ -73,6 +75,7 @@ function MemoryChip({
   onManage,
   onRetry,
   label,
+  icon,
   className,
   ...props
 }: MemoryChipProps) {
@@ -102,7 +105,7 @@ function MemoryChip({
           ) : status === "error" ? (
             <CircleAlertIcon aria-hidden="true" className="text-chatcn-red" />
           ) : (
-            <MemoryIcon aria-hidden="true" />
+            icon ?? <MemoryIcon aria-hidden="true" />
           )}
         </span>
       </span>

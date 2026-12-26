@@ -33,3 +33,6 @@ zenko-webui.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = { version = "2", features = ["v2_34"] }
+# Switch Tauri's Linux tray backend from legacy libayatana-appindicator3/GTK3 (which renders blank
+# menu labels with visible separators under Ubuntu GNOME Wayland) to pure-Rust D-Bus SNI (`ksni`).
+tray-icon = { version = "0.25", default-features = false, features = ["ksni"] }

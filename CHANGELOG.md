@@ -4,6 +4,22 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.324] - 2026-12-27
+
+Fixed live desktop UX regressions (right-side preview placement, activity badge icons, Linux Wayland blank tray menu) and all 4 runtime issues discovered in live session `01MASZZQJ643FRMXH4Y52JN9VD`.
+
+### Right-Side Preview Placement & Granular Activity Badge Icons (`webui/src/{components/{preview/GlobalPreviewSidebar.tsx,chat/{ZenkoActivityBadges.tsx,ChatElements.tsx},ui/chatcn/memory-chip.tsx,beui/ZenkoIcon.tsx},lib/{elements.ts,icon-packs.ts}}`)
+- **Fixed Preview Opening on Left Under App Zoom:** Synced `GlobalPreviewSidebar`'s `isDesktop` breakpoint directly to `window.matchMedia('(min-width: 1024px)')` and removed conflicting `fixed inset-x-0` + `lg:static` classes so desktop mode always sits as the right-side flex sibling and narrow/overlay mode always docks `right-0 left-auto`.
+- **Distinct Pillar-Accurate Activity Badge Icons:** Replaced the mistaken GitHub Octocat vector under `itshover.branch` with a clean git-branch glyph; added dedicated `Workflow`, `Play`, `RefreshCw`, `Layers`, `Gauge`, and `History` icon-pack slots; mapped all 12 Zenko cognitive pillars (`skill`, `workflow`, `workflow ran`, `loop`, `memory`, `graph`, `brain`, `wiki`, `okf`, `research_vault`, `host`, `sessions`, `context`, `subagent`) via declarative icon maps across every badge variant (including `chatcn` `MemoryChip`); and stripped redundant `zenko://<root>/` prefixes (`workflows/`, `skills/`, etc.) from badge labels for cleaner deduplication.
+
+### Native Pure-Rust Linux System Tray (`ksni`) (`crates/zenko-desktop/{Cargo.toml,src/tray.rs}`)
+- **Eliminated Blank Linux Tray Menus:** Enabled `tray-icon`'s pure-Rust D-Bus StatusNotifierItem + `com.canonical.dbusmenu` backend (`features = ["ksni"]`) on Linux — bypassing the `libayatana-appindicator3` / `libdbusmenu-gtk3` GTK bug that periodically rendered empty menu items with visible separators on Ubuntu GNOME Wayland — set non-empty tray title, and persisted `TrayMenuGuard` in Tauri managed state.
+
+### Workflow & Skill `$HOME` Same-Directory Guard, `evalkit` YAML Integrity & `workflow_tool` Fixes (`crates/zenko-memory/src/{workflows,snapshot}.rs`, `crates/zenko-runtime/src/skill_opt/evalkit.rs`, `crates/zenko-tools/src/workflow_tool.rs`)
+- **Prevented Workflow Self-Deletion & Skill Scope Collision Under `$HOME`:** Added `paths_refer_to_same_dir` in `workflows.rs` (and canonical dir deduplication in `snapshot.rs`) so when `workspace_dir == $HOME` (`$HOME/.zenko/workflows` == `<data_dir>/workflows`), `save_workflow` / `patch_workflow` / `rollback_workflow` never delete the just-saved file during cross-scope cleanup and `list_workflows_with_policy` / `list_skills_with_config` never misclassify Global items as untrusted Workspace drafts.
+- **Explicit Malformed YAML Frontmatter Rejection in `evalkit`:** Hardened `validate_candidate_frontmatter_integrity` with zero-regex balanced delimiter (`[...]`, `{...}`, quotes), key-colon, explicit non-empty `description:`, and non-empty body checks so candidates like `name: [broken` fail immediately with an explicit frontmatter error.
+- **Improved `workflow_tool` `validate` & `run`:** Allowed `workflow_tool(action="validate", slug="...")` to validate an existing saved/built-in workflow without requiring inline `stages`, and added optional `cwd` directory targeting across `run`, `validate`, `get`, and `list`.
+
 ## [0.1.323] - 2026-12-27
 
 Shipped **Phase 5: Unified Continual Self-Improvement Loop** — completing the 5-phase redesign of Zenko's Skills, Workflows, Knowledge Graph, ContextFS & Continual Self-Improvement (zero hardcoding, zero regex, zero `/commands`, zero production `.unwrap()`).

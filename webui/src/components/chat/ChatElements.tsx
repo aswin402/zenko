@@ -16,18 +16,23 @@ import {
   FileText,
   FolderIcon,
   FolderSearch,
+  Gauge,
   GitBranch,
   Globe,
   History,
   Layers,
+  Network,
+  Play,
   RefreshCw,
   RotateCcw,
   Search,
   Share2,
   ShieldAlert,
+  Sparkles,
   Square,
   SquareTerminal,
   Terminal,
+  Workflow,
   Wrench,
   Zap,
   type LucideIcon,
@@ -1182,9 +1187,9 @@ export function SmartToolElement({
 }
 
 const VAULT_BADGE_ICONS: Record<ZenkoVaultBadgeKind, LucideIcon> = {
-  skill: Zap,
-  workflow: GitBranch,
-  graph: Share2,
+  skill: Sparkles,
+  workflow: Workflow,
+  graph: Network,
   loop: RefreshCw,
   host: Cpu,
   research_vault: Globe,
@@ -1192,8 +1197,14 @@ const VAULT_BADGE_ICONS: Record<ZenkoVaultBadgeKind, LucideIcon> = {
   brain: Layers,
   okf: FileText,
   sessions: History,
-  context: Search,
+  context: Gauge,
   subagent: Bot,
+}
+
+function resolveVaultBadgeIcon(badge: ZenkoVaultBadge): LucideIcon {
+  if (badge.prefix === 'wiki') return BookOpen
+  if (badge.kind === 'workflow' && badge.actionLabel === 'ran') return Play
+  return VAULT_BADGE_ICONS[badge.kind]
 }
 
 const MAX_VISIBLE_VAULT_BADGES = 8
@@ -1409,7 +1420,7 @@ export function SkillAndMemoryBadges({
     return (
       <div className={containerClass}>
         {visible.map((badge) => {
-          const Icon = badge.prefix === 'wiki' ? BookOpen : VAULT_BADGE_ICONS[badge.kind]
+          const Icon = resolveVaultBadgeIcon(badge)
           const hint = formatBadgeTooltip(badge)
           const cue = formatBadgeActionCue(badge)
           const isUpdated = badge.change !== 'existing'

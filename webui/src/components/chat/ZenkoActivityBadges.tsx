@@ -7,17 +7,27 @@ import {
   Brain,
   ChevronDown,
   ChevronRight,
+  Cpu,
   Database,
   FileText,
-  GitBranch,
+  Gauge,
+  Globe,
+  History,
   Layers,
   Network,
+  Play,
+  RefreshCw,
   RotateCcw,
   Sparkles,
+  Workflow,
   Zap,
   type LucideIcon,
 } from 'lucide-react'
-import { extractMemoryAndSkillChips, extractJsonField } from '@/lib/elements'
+import {
+  extractMemoryAndSkillChips,
+  extractJsonField,
+  type ZenkoVaultBadgeKind,
+} from '@/lib/elements'
 import {
   collectChangedFilesFromTools,
   type ChangedFileEntry,
@@ -65,6 +75,7 @@ export type ActivityBadgeCategory = 'skill' | 'workflow' | 'memory' | 'graph' | 
 export interface ZenkoActivityBadgeItem {
   id: string
   category: ActivityBadgeCategory
+  kind?: ZenkoVaultBadgeKind
   prefix: string
   label: string
   action?: string
@@ -74,11 +85,42 @@ export interface ZenkoActivityBadgeItem {
 
 const CATEGORY_ICON_MAP: Readonly<Record<ActivityBadgeCategory, LucideIcon>> = {
   skill: Sparkles,
-  workflow: GitBranch,
+  workflow: Workflow,
   memory: Brain,
   graph: Network,
-  vault: BookOpen,
+  vault: Globe,
   subagent: Bot,
+}
+
+const BADGE_KIND_ICON_MAP: Readonly<Record<ZenkoVaultBadgeKind, LucideIcon>> = {
+  skill: Sparkles,
+  workflow: Workflow,
+  loop: RefreshCw,
+  memory: Brain,
+  graph: Network,
+  brain: Layers,
+  okf: FileText,
+  research_vault: Globe,
+  host: Cpu,
+  sessions: History,
+  context: Gauge,
+  subagent: Bot,
+}
+
+const PREFIX_ICON_OVERRIDE: Readonly<Record<string, LucideIcon>> = {
+  wiki: BookOpen,
+}
+
+function resolveActivityBadgeIcon(item: ZenkoActivityBadgeItem): LucideIcon {
+  const prefixOverride = PREFIX_ICON_OVERRIDE[item.prefix]
+  if (prefixOverride) return prefixOverride
+  if ((item.kind === 'workflow' || item.category === 'workflow') && item.action === 'ran') {
+    return Play
+  }
+  if (item.kind) {
+    return BADGE_KIND_ICON_MAP[item.kind] ?? CATEGORY_ICON_MAP[item.category] ?? Database
+  }
+  return CATEGORY_ICON_MAP[item.category] ?? Database
 }
 
 const KIND_TO_CATEGORY: Readonly<Record<string, ActivityBadgeCategory>> = {
@@ -92,6 +134,7 @@ const KIND_TO_CATEGORY: Readonly<Record<string, ActivityBadgeCategory>> = {
   research_vault: 'vault',
   host: 'vault',
   sessions: 'memory',
+  context: 'graph',
   subagent: 'subagent',
 }
 
@@ -139,6 +182,7 @@ export function buildTurnActivityBadges(
     pushUnique({
       id: `skill-crud-${crud.slug}-${act}-${items.length}`,
       category: 'skill',
+      kind: 'skill',
       prefix: 'skill',
       label,
       action: act,
@@ -152,6 +196,7 @@ export function buildTurnActivityBadges(
     pushUnique({
       id: b.id,
       category,
+      kind: b.kind,
       prefix: b.prefix,
       label: b.label,
       action: b.change !== 'existing' ? b.actionLabel || 'updated' : b.actionLabel,
@@ -167,6 +212,7 @@ export function buildTurnActivityBadges(
       pushUnique({
         id: `subagent-${role}-${items.length}`,
         category: 'subagent',
+        kind: 'subagent',
         prefix: 'agent',
         label: role,
         action: t.is_error ? 'failed' : 'ran',
@@ -208,7 +254,7 @@ export const ZenkoActivityBadgesBar = memo(function ZenkoActivityBadgesBar({
           className={cn('inline-flex flex-wrap items-center gap-1.5 [overflow-wrap:normal]', className)}
         >
           {items.map((it) => {
-            const Icon = CATEGORY_ICON_MAP[it.category] || Database
+            const Icon = resolveActivityBadgeIcon(it)
             return (
               <span
                 key={it.id}
@@ -253,7 +299,7 @@ export const ZenkoActivityBadgesBar = memo(function ZenkoActivityBadgesBar({
         )}
       >
         {items.map((it) => {
-          const Icon = CATEGORY_ICON_MAP[it.category] || Database
+          const Icon = resolveActivityBadgeIcon(it)
           return (
             <AnimatedBadge
               key={it.id}
@@ -287,7 +333,7 @@ export const ZenkoActivityBadgesBar = memo(function ZenkoActivityBadgesBar({
         )}
       >
         {items.map((it) => {
-          const Icon = CATEGORY_ICON_MAP[it.category] || Database
+          const Icon = resolveActivityBadgeIcon(it)
           if (variant === 'segmented_tag') {
             return (
               <span
@@ -360,6 +406,7 @@ export const ZenkoActivityBadgesBar = memo(function ZenkoActivityBadgesBar({
       )}
     >
       {items.map((it) => {
+        const Icon = resolveActivityBadgeIcon(it)
         const badgeText =
           it.mutated && it.action
             ? `${it.prefix}: ${it.label} · ${it.action}`
@@ -369,6 +416,7 @@ export const ZenkoActivityBadgesBar = memo(function ZenkoActivityBadgesBar({
             key={it.id}
             kind={it.change === 'deleted' ? 'forgotten' : it.mutated ? 'updated' : 'referenced'}
             label={badgeText}
+            icon={<Icon className="size-3 shrink-0 text-[var(--accent)]" />}
             className={cn(
               'max-w-full shrink-0 rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 text-[11px] leading-tight whitespace-nowrap [overflow-wrap:normal]',
               chrome,

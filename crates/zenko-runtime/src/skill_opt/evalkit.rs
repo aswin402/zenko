@@ -238,9 +238,46 @@ pub fn evaluate_paired_ab_gate(
     }
 }
 
+/// Deterministic zero-regex check that a YAML scalar/inline value has balanced quotes and
+/// brackets (`[...]`, `{...}`, `"..."`, `'...'`).
+fn has_balanced_yaml_delimiters(raw: &str) -> bool {
+    let mut stack: Vec<char> = Vec::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in raw.chars() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if q == '"' && ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '[' => stack.push(']'),
+            '{' => stack.push('}'),
+            ']' | '}' => {
+                if stack.pop() != Some(ch) {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    quote.is_none() && stack.is_empty()
+}
+
 /// Deterministic zero-regex structural frontmatter integrity check for candidate skill Markdown:
-/// catches unclosed YAML fences or empty descriptions/bodies before paired A/B scoring runs.
-pub fn validate_candidate_frontmatter_integrity(candidate: &SkillDoc) -> std::result::Result<(), String> {
+/// catches unclosed YAML fences, unbalanced inline brackets/quotes (e.g. `name: [broken`),
+/// missing explicit `description:`, or empty bodies before paired A/B scoring runs.
+pub fn validate_candidate_frontmatter_integrity(
+    candidate: &SkillDoc,
+) -> std::result::Result<(), String> {
     let trimmed = candidate.content.trim();
     if trimmed.is_empty() {
         return Err("candidate skill markdown is empty".into());
@@ -249,14 +286,93 @@ pub fn validate_candidate_frontmatter_integrity(candidate: &SkillDoc) -> std::re
         let rest = after_open
             .strip_prefix("\r\n")
             .or_else(|| after_open.strip_prefix('\n'))
-            .ok_or_else(|| "candidate frontmatter opening `---` must be followed by a newline".to_string())?;
-        let has_close = rest.lines().any(|l| l.trim() == "---");
-        if !has_close {
+            .ok_or_else(|| {
+                "candidate frontmatter opening `---` must be followed by a newline".to_string()
+            })?;
+        let mut fm_lines: Vec<&str> = Vec::new();
+        let mut closed = false;
+        let mut body_non_empty = false;
+        for line in rest.lines() {
+            if !closed {
+                if line.trim() == "---" {
+                    closed = true;
+                } else {
+                    fm_lines.push(line);
+                }
+            } else if !line.trim().is_empty() {
+                body_non_empty = true;
+            }
+        }
+        if !closed {
             return Err("candidate YAML frontmatter is missing closing `---` delimiter".into());
+        }
+        if !body_non_empty {
+            return Err("candidate skill markdown body after frontmatter is empty".into());
+        }
+        let mut has_explicit_description = false;
+        let mut in_block_scalar = false;
+        let mut block_indent: usize = 0;
+        for line in &fm_lines {
+            let trimmed_line = line.trim();
+            if trimmed_line.is_empty() || trimmed_line.starts_with('#') {
+                continue;
+            }
+            let indent = line.len().saturating_sub(line.trim_start().len());
+            if in_block_scalar {
+                if indent > block_indent {
+                    continue;
+                }
+                in_block_scalar = false;
+            }
+            if trimmed_line.starts_with("- ") {
+                let item_val = trimmed_line.trim_start_matches('-').trim();
+                if !has_balanced_yaml_delimiters(item_val) {
+                    return Err(format!(
+                        "malformed YAML list item in candidate frontmatter: `{trimmed_line}`"
+                    ));
+                }
+                continue;
+            }
+            let Some((raw_key, raw_val)) = line.split_once(':') else {
+                return Err(format!(
+                    "malformed YAML frontmatter line (missing `:`): `{trimmed_line}`"
+                ));
+            };
+            let key = raw_key.trim().to_ascii_lowercase();
+            let val = raw_val.trim();
+            if key.is_empty() || key.chars().any(char::is_whitespace) {
+                return Err(format!(
+                    "malformed YAML frontmatter key: `{}`",
+                    raw_key.trim()
+                ));
+            }
+            if matches!(val, "|" | ">" | "|-" | ">-" | "|+" | ">+") {
+                in_block_scalar = true;
+                block_indent = indent;
+                if key == "description" {
+                    has_explicit_description = true;
+                }
+                continue;
+            }
+            if !has_balanced_yaml_delimiters(val) {
+                return Err(format!(
+                    "malformed YAML syntax for `{key}` in candidate frontmatter: `{val}`"
+                ));
+            }
+            if key == "description" && !val.trim_matches(['"', '\'']).trim().is_empty() {
+                has_explicit_description = true;
+            }
+        }
+        if !has_explicit_description {
+            return Err(
+                "candidate YAML frontmatter must declare a non-empty `description:` field".into(),
+            );
         }
     }
     if candidate.name.trim().is_empty() || candidate.description.trim().is_empty() {
-        return Err("candidate skill frontmatter must declare non-empty `name` and `description`".into());
+        return Err(
+            "candidate skill frontmatter must declare non-empty `name` and `description`".into(),
+        );
     }
     Ok(())
 }
@@ -516,5 +632,29 @@ mod tests {
         .await;
         assert!(!cmp.gate_passed, "unclosed YAML frontmatter must fail evalkit gate");
         assert!(cmp.gate_reason.contains("closing `---`"));
+
+        // Also explicitly catch malformed bracket syntax (`name: [broken`) and missing `description:`
+        let mut syntax_broken = base.clone();
+        syntax_broken.content = "---\nname: [broken\n---\n# Smoke test only\n".into();
+        let cmp2 = score_skill_candidate_ab(
+            &base,
+            &syntax_broken,
+            std::slice::from_ref(&base),
+            None,
+            &[],
+            &SkillOptConfig::default(),
+            &PolicyConfig::default(),
+            &[],
+            Path::new("."),
+            false,
+            &CancellationToken::new(),
+        )
+        .await;
+        assert!(!cmp2.gate_passed, "unbalanced YAML frontmatter must fail evalkit gate");
+        assert!(
+            cmp2.gate_reason.contains("malformed YAML syntax"),
+            "expected explicit YAML syntax rejection, got: {}",
+            cmp2.gate_reason
+        );
     }
 }

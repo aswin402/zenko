@@ -629,13 +629,22 @@ impl SnapshotManager {
             WorkspaceSkillPolicy::Disabled => {}
             WorkspaceSkillPolicy::Sanitized | WorkspaceSkillPolicy::Draft => {
                 let ws = self.workspace_dir();
+                let global_dir = self.skills_dir();
+                let global_canon =
+                    std::fs::canonicalize(&global_dir).unwrap_or_else(|_| global_dir.clone());
                 let layer = match cfg.workspace_policy {
                     WorkspaceSkillPolicy::Draft => SkillScanLayer::WorkspaceDraft,
                     _ => SkillScanLayer::WorkspaceSanitized,
                 };
                 for rel in WORKSPACE_SKILL_DIRS {
+                    let candidate = ws.join(rel);
+                    let cand_canon =
+                        std::fs::canonicalize(&candidate).unwrap_or_else(|_| candidate.clone());
+                    if cand_canon == global_canon {
+                        continue;
+                    }
                     scan_skills_dir(
-                        &ws.join(rel),
+                        &candidate,
                         &mut by_slug,
                         layer,
                         cfg.allow_workspace_overrides,
@@ -1564,9 +1573,18 @@ impl SnapshotManager {
     fn find_workspace_skill(&self, safe_slug: &str) -> Option<SkillDoc> {
         let mut by_slug: BTreeMap<String, SkillDoc> = BTreeMap::new();
         let ws = self.workspace_dir();
+        let global_dir = self.skills_dir();
+        let global_canon =
+            std::fs::canonicalize(&global_dir).unwrap_or_else(|_| global_dir.clone());
         for rel in WORKSPACE_SKILL_DIRS {
+            let candidate = ws.join(rel);
+            let cand_canon =
+                std::fs::canonicalize(&candidate).unwrap_or_else(|_| candidate.clone());
+            if cand_canon == global_canon {
+                continue;
+            }
             scan_skills_dir(
-                &ws.join(rel),
+                &candidate,
                 &mut by_slug,
                 SkillScanLayer::WorkspaceSanitized,
                 true,

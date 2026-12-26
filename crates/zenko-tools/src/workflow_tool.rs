@@ -116,6 +116,7 @@ impl Tool for WorkflowTool {
                         "description": "Stage IDs to remove (for `patch`)"
                     },
                     "snapshot_id": { "type": "string", "description": "Snapshot ID from `snapshots` (for `rollback`)" },
+                    "cwd": { "type": "string", "description": "Optional target directory override (absolute or relative to session workspace) for `run`, `list`, `get`, or `validate`" },
                     "goal": { "type": "string", "description": "Task-specific objective passed into `agent_loop` stages (for `run`)" },
                     "resume_run_id": { "type": "string", "description": "Optional prior failed run ID (`wfr_...`) to skip already-succeeded stages and resume from failure (for `run`)" },
                     "limit": { "type": "integer", "description": "Max run records to return (for `history`)" }
@@ -144,7 +145,8 @@ impl Tool for WorkflowTool {
 
         match action {
             WorkflowAction::List => {
-                let items = self.bridge.list_workflows(&ctx.workspace_dir)?;
+                let effective_ws = resolve_optional_workflow_cwd(&ctx.workspace_dir, &args)?;
+                let items = self.bridge.list_workflows(&effective_ws)?;
                 let mut out = format!("Declarative Workflows ({}):\n", items.len());
                 for (wf, tel) in &items {
                     let tel_str = match tel.total_runs > 0 {
@@ -172,11 +174,12 @@ impl Tool for WorkflowTool {
                 })
             }
             WorkflowAction::Get => {
+                let effective_ws = resolve_optional_workflow_cwd(&ctx.workspace_dir, &args)?;
                 let slug = args
                     .get("slug")
                     .and_then(Value::as_str)
                     .ok_or_else(|| ZenkoError::Tool("`get` requires `slug`".into()))?;
-                let Some((wf, tel)) = self.bridge.get_workflow(&ctx.workspace_dir, slug)? else {
+                let Some((wf, tel)) = self.bridge.get_workflow(&effective_ws, slug)? else {
                     return Err(ZenkoError::NotFound(format!("workflow `{slug}` not found")));
                 };
                 let md = render_workflow_markdown(&wf, Some(&tel));
@@ -188,7 +191,24 @@ impl Tool for WorkflowTool {
                 })
             }
             WorkflowAction::Validate => {
-                let spec = parse_workflow_spec_arg(&args, WorkflowStatus::Active)?;
+                let effective_ws = resolve_optional_workflow_cwd(&ctx.workspace_dir, &args)?;
+                let has_inline_stages = args
+                    .get("stages")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty());
+                let spec = match has_inline_stages {
+                    true => parse_workflow_spec_arg(&args, WorkflowStatus::Active)?,
+                    false => match args.get("slug").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                        Some(slug) => self
+                            .bridge
+                            .get_workflow(&effective_ws, slug)?
+                            .map(|(wf, _)| wf)
+                            .ok_or_else(|| {
+                                ZenkoError::NotFound(format!("workflow `{slug}` not found"))
+                            })?,
+                        None => parse_workflow_spec_arg(&args, WorkflowStatus::Active)?,
+                    },
+                };
                 let waves = validate_and_partition_workflow_waves(&spec)?;
                 self.bridge.validate_workflow_policy(&spec)?;
                 let wave_ids: Vec<Vec<&str>> = waves
@@ -432,6 +452,7 @@ impl Tool for WorkflowTool {
                     .get("slug")
                     .and_then(Value::as_str)
                     .ok_or_else(|| ZenkoError::Tool("`run` requires `slug`".into()))?;
+                let effective_ws = resolve_optional_workflow_cwd(&ctx.workspace_dir, &args)?;
                 let goal = args
                     .get("goal")
                     .or_else(|| args.get("prompt"))
@@ -447,7 +468,7 @@ impl Tool for WorkflowTool {
                         slug,
                         goal,
                         Some(&ctx.session_id),
-                        &ctx.workspace_dir,
+                        &effective_ws,
                         resume_run_id,
                         cancel,
                     )
@@ -558,4 +579,40 @@ fn parse_workflow_spec_arg(args: &Value, default_status: WorkflowStatus) -> Resu
         stages,
         updated_at: None,
     })
+}
+
+fn resolve_optional_workflow_cwd(
+    default_workspace: &std::path::Path,
+    args: &Value,
+) -> Result<std::path::PathBuf> {
+    let raw = args
+        .get("cwd")
+        .or_else(|| args.get("working_dir"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let Some(raw) = raw else {
+        return Ok(default_workspace.to_path_buf());
+    };
+    let expanded = match raw.strip_prefix("~/") {
+        Some(rest) => match std::env::var_os("HOME") {
+            Some(home) => std::path::PathBuf::from(home).join(rest),
+            None => std::path::PathBuf::from(raw),
+        },
+        None if raw == "~" => std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(raw)),
+        None => std::path::PathBuf::from(raw),
+    };
+    let candidate = match expanded.is_absolute() {
+        true => expanded,
+        false => default_workspace.join(expanded),
+    };
+    if !candidate.is_dir() {
+        return Err(ZenkoError::Tool(format!(
+            "workflow `cwd` does not exist or is not a directory: {}",
+            candidate.display()
+        )));
+    }
+    Ok(std::fs::canonicalize(&candidate).unwrap_or(candidate))
 }

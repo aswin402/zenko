@@ -64,12 +64,16 @@ import FileTextRaw from 'lucide-react/dist/esm/icons/file-text.js'
 import FolderKanbanRaw from 'lucide-react/dist/esm/icons/folder-kanban.js'
 import FolderPlusRaw from 'lucide-react/dist/esm/icons/folder-plus.js'
 import FolderSearchRaw from 'lucide-react/dist/esm/icons/folder-search.js'
+import GaugeRaw from 'lucide-react/dist/esm/icons/gauge.js'
 import GitBranchRaw from 'lucide-react/dist/esm/icons/git-branch.js'
 import GlobeRaw from 'lucide-react/dist/esm/icons/globe.js'
+import HistoryRaw from 'lucide-react/dist/esm/icons/history.js'
 import KeyRoundRaw from 'lucide-react/dist/esm/icons/key-round.js'
+import LayersRaw from 'lucide-react/dist/esm/icons/layers.js'
 import LayoutGridRaw from 'lucide-react/dist/esm/icons/layout-grid.js'
 import MessageSquareRaw from 'lucide-react/dist/esm/icons/message-square.js'
 import MoonRaw from 'lucide-react/dist/esm/icons/moon.js'
+import NetworkRaw from 'lucide-react/dist/esm/icons/network.js'
 import PaletteRaw from 'lucide-react/dist/esm/icons/palette.js'
 import PanelLeftCloseRaw from 'lucide-react/dist/esm/icons/panel-left-close.js'
 import PanelLeftOpenRaw from 'lucide-react/dist/esm/icons/panel-left-open.js'
@@ -79,7 +83,9 @@ import PaperclipRaw from 'lucide-react/dist/esm/icons/paperclip.js'
 import PenLineRaw from 'lucide-react/dist/esm/icons/pen-line.js'
 import PinRaw from 'lucide-react/dist/esm/icons/pin.js'
 import PinOffRaw from 'lucide-react/dist/esm/icons/pin-off.js'
+import PlayRaw from 'lucide-react/dist/esm/icons/play.js'
 import PlusRaw from 'lucide-react/dist/esm/icons/plus.js'
+import RefreshCwRaw from 'lucide-react/dist/esm/icons/refresh-cw.js'
 import SearchRaw from 'lucide-react/dist/esm/icons/search.js'
 import SendRaw from 'lucide-react/dist/esm/icons/send.js'
 import SettingsRaw from 'lucide-react/dist/esm/icons/settings.js'
@@ -93,6 +99,7 @@ import TerminalRaw from 'lucide-react/dist/esm/icons/terminal.js'
 import Trash2Raw from 'lucide-react/dist/esm/icons/trash-2.js'
 import UploadRaw from 'lucide-react/dist/esm/icons/upload.js'
 import UserRaw from 'lucide-react/dist/esm/icons/user.js'
+import WorkflowRaw from 'lucide-react/dist/esm/icons/workflow.js'
 import WrenchRaw from 'lucide-react/dist/esm/icons/wrench.js'
 import XRaw from 'lucide-react/dist/esm/icons/x.js'
 import ZapRaw from 'lucide-react/dist/esm/icons/zap.js'
@@ -134,6 +141,13 @@ const LUCIDE_SLOT_FALLBACK: Readonly<Record<string, LucideIcon>> = {
   copy: CopyRaw,
   edit: PenLineRaw,
   branch: GitBranchRaw,
+  workflow: WorkflowRaw,
+  refreshCw: RefreshCwRaw,
+  history: HistoryRaw,
+  layers: LayersRaw,
+  gauge: GaugeRaw,
+  play: PlayRaw,
+  network: NetworkRaw,
   download: DownloadRaw,
   upload: UploadRaw,
   attach: PaperclipRaw,

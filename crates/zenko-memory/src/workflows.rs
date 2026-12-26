@@ -537,6 +537,16 @@ pub fn workspace_workflows_dir(workspace_dir: &Path) -> PathBuf {
     workspace_dir.join(".zenko").join(WORKFLOWS_DIR_NAME)
 }
 
+/// Returns true when two directory paths refer to the same underlying folder (for example when
+/// `workspace_dir == $HOME` and `data_dir == $HOME/.zenko`, making `.zenko/workflows` identical to
+/// `<data_dir>/workflows`). Uses canonicalization with lexical fallback so symlinks and non-existent
+/// paths are both handled cleanly without ever deleting a just-saved file.
+fn paths_refer_to_same_dir(a: &Path, b: &Path) -> bool {
+    let ca = std::fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
+    let cb = std::fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
+    ca == cb
+}
+
 fn parse_workflow_history_filename(stem: &str, path: &Path) -> Option<WorkflowVersionSnapshot> {
     let parts: Vec<&str> = stem.split("__").collect();
     if parts.len() < 3 {
@@ -733,23 +743,24 @@ pub fn list_workflows_with_policy(
         }
         by_slug.insert(wf.slug.clone(), wf);
     }
-    for wf in load_workflows_from_dir(&global_workflows_dir(data_dir), WorkflowSource::Global) {
+    let global_dir = global_workflows_dir(data_dir);
+    let workspace_dir_path = workspace_workflows_dir(workspace_dir);
+    for wf in load_workflows_from_dir(&global_dir, WorkflowSource::Global) {
         by_slug.insert(wf.slug.clone(), wf);
     }
-    for mut wf in load_workflows_from_dir(
-        &workspace_workflows_dir(workspace_dir),
-        WorkflowSource::Workspace,
-    ) {
-        if !allow_workspace_overrides && by_slug.contains_key(&wf.slug) {
-            continue;
+    if !paths_refer_to_same_dir(&global_dir, &workspace_dir_path) {
+        for mut wf in load_workflows_from_dir(&workspace_dir_path, WorkflowSource::Workspace) {
+            if !allow_workspace_overrides && by_slug.contains_key(&wf.slug) {
+                continue;
+            }
+            if !allow_workspace_overrides
+                && wf.status == WorkflowStatus::Active
+                && !overrides.approved_workspace_workflows.contains(&wf.slug)
+            {
+                wf.status = WorkflowStatus::Draft;
+            }
+            by_slug.insert(wf.slug.clone(), wf);
         }
-        if !allow_workspace_overrides
-            && wf.status == WorkflowStatus::Active
-            && !overrides.approved_workspace_workflows.contains(&wf.slug)
-        {
-            wf.status = WorkflowStatus::Draft;
-        }
-        by_slug.insert(wf.slug.clone(), wf);
     }
     by_slug.into_values().collect()
 }
@@ -806,22 +817,21 @@ pub fn save_workflow(
     }
     let _ = validate_and_order_workflow(&spec)?;
 
-    let (dir, other_dir, src) = match workspace_scope {
-        true => (
-            workspace_workflows_dir(workspace_dir),
-            global_workflows_dir(data_dir),
-            WorkflowSource::Workspace,
-        ),
-        false => (
-            global_workflows_dir(data_dir),
-            workspace_workflows_dir(workspace_dir),
-            WorkflowSource::Global,
-        ),
+    let global_dir = global_workflows_dir(data_dir);
+    let ws_dir = workspace_workflows_dir(workspace_dir);
+    let same_scope_dir = paths_refer_to_same_dir(&global_dir, &ws_dir);
+    let (dir, other_dir, src) = match (workspace_scope, same_scope_dir) {
+        (true, false) => (ws_dir, global_dir, WorkflowSource::Workspace),
+        (true, true) => (global_dir.clone(), global_dir, WorkflowSource::Global),
+        (false, _) => (global_dir, ws_dir, WorkflowSource::Global),
     };
     let target = dir.join(format!("{}.json", spec.slug));
     let other_target = other_dir.join(format!("{}.json", spec.slug));
     let preserved_sid = std::fs::read_to_string(&target)
-        .or_else(|_| std::fs::read_to_string(&other_target))
+        .or_else(|_| match same_scope_dir {
+            true => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+            false => std::fs::read_to_string(&other_target),
+        })
         .ok()
         .and_then(|raw| serde_json::from_str::<WorkflowSpec>(&raw).ok())
         .and_then(|old| old.stable_id)
@@ -839,8 +849,9 @@ pub fn save_workflow(
     let bytes = serde_json::to_vec_pretty(&spec)
         .map_err(|e| ZenkoError::Tool(format!("failed to serialize workflow: {e}")))?;
     write_owner_only_atomic(&target, &bytes)?;
-    // Clean up shadowed copy in the other scope when migrating Global <-> Workspace
-    if other_target.is_file() {
+    // Clean up shadowed copy in the other scope ONLY when Global and Workspace resolve to
+    // distinct directories (never delete the file just saved when `workspace_dir == $HOME`).
+    if !same_scope_dir && other_target.is_file() {
         let _ = snapshot_workflow_before_edit(data_dir, &other_target, &spec.slug, "scope_move");
         let _ = std::fs::remove_file(&other_target);
     }
@@ -936,10 +947,15 @@ pub fn set_workflow_status(
     status: WorkflowStatus,
 ) -> Result<WorkflowSpec> {
     let slug = sanitize_workflow_slug(raw_slug)?;
-    let ws_path = workspace_workflows_dir(workspace_dir).join(format!("{slug}.json"));
-    let gl_path = global_workflows_dir(data_dir).join(format!("{slug}.json"));
-    if ws_path.is_file() || gl_path.is_file() {
-        let (target, src) = match (ws_path.is_file(), gl_path.is_file()) {
+    let ws_dir = workspace_workflows_dir(workspace_dir);
+    let gl_dir = global_workflows_dir(data_dir);
+    let same_scope_dir = paths_refer_to_same_dir(&ws_dir, &gl_dir);
+    let ws_path = ws_dir.join(format!("{slug}.json"));
+    let gl_path = gl_dir.join(format!("{slug}.json"));
+    let has_ws = !same_scope_dir && ws_path.is_file();
+    let has_gl = gl_path.is_file();
+    if has_ws || has_gl {
+        let (target, src) = match (has_ws, has_gl) {
             (true, _) => (ws_path, WorkflowSource::Workspace),
             (false, true) => (gl_path, WorkflowSource::Global),
             (false, false) => unreachable!(),
@@ -1007,10 +1023,13 @@ pub fn approve_workflow(
 /// `.history/` backup (built-ins cannot be deleted; use `archive` instead).
 pub fn delete_workflow(data_dir: &Path, workspace_dir: &Path, raw_slug: &str) -> Result<bool> {
     let slug = sanitize_workflow_slug(raw_slug)?;
-    let ws_path = workspace_workflows_dir(workspace_dir).join(format!("{slug}.json"));
-    let gl_path = global_workflows_dir(data_dir).join(format!("{slug}.json"));
+    let ws_dir = workspace_workflows_dir(workspace_dir);
+    let gl_dir = global_workflows_dir(data_dir);
+    let same_scope_dir = paths_refer_to_same_dir(&ws_dir, &gl_dir);
+    let ws_path = ws_dir.join(format!("{slug}.json"));
+    let gl_path = gl_dir.join(format!("{slug}.json"));
     let mut deleted = false;
-    if ws_path.is_file() {
+    if !same_scope_dir && ws_path.is_file() {
         let _ = snapshot_workflow_before_edit(data_dir, &ws_path, &slug, "delete");
         std::fs::remove_file(&ws_path)?;
         deleted = true;
@@ -1638,5 +1657,82 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn home_workspace_same_dir_never_self_deletes_saved_or_rolled_back_workflow() {
+        // Reproduce `workspace_dir == $HOME` + `data_dir == $HOME/.zenko` where
+        // `workspace_workflows_dir(workspace_dir)` resolves to `<data_dir>/workflows`.
+        let home_dir = std::env::temp_dir().join(format!(
+            "zenko_wf_home_overlap_{}",
+            zenko_core::new_id()
+        ));
+        let data_dir = home_dir.join(".zenko");
+        std::fs::create_dir_all(&data_dir).expect("mkdir .zenko");
+
+        let make_spec = |slug: &str, desc: &str| WorkflowSpec {
+            slug: slug.into(),
+            stable_id: None,
+            name: "Home Smoke".into(),
+            description: desc.into(),
+            triggers: vec!["home smoke".into()],
+            status: WorkflowStatus::Active,
+            source: WorkflowSource::Global,
+            author: SkillAuthor::User,
+            auto_checkpoint: false,
+            rollback_on_failure: false,
+            stages: vec![WorkflowStage {
+                id: "check".into(),
+                title: "Check".into(),
+                kind: WorkflowStageKind::Deterministic,
+                depends_on: Vec::new(),
+                command: vec!["echo".into(), "ok".into()],
+                parallel_commands: Vec::new(),
+                prompt: None,
+                skill_slug: None,
+                allowed_tools: Vec::new(),
+                max_iterations: None,
+                model_tier: None,
+                on_fail_stage: None,
+                max_retries: 0,
+            }],
+            updated_at: None,
+        };
+
+        // Both global (`workspace_scope=false`) and workspace (`workspace_scope=true`) saves must
+        // keep the saved file on disk and remain immediately retrievable & Global-scoped.
+        let saved_global =
+            save_workflow(&data_dir, &home_dir, make_spec("home-global-wf", "v1"), false, &[])
+                .expect("save global wf under $HOME");
+        assert_eq!(saved_global.source, WorkflowSource::Global);
+        let fetched = get_workflow_with_policy(&data_dir, &home_dir, "home-global-wf", false)
+            .expect("saved workflow must remain retrievable immediately");
+        assert_eq!(fetched.status, WorkflowStatus::Active);
+        assert_eq!(fetched.source, WorkflowSource::Global);
+
+        let saved_ws =
+            save_workflow(&data_dir, &home_dir, make_spec("home-ws-wf", "v1"), true, &[])
+                .expect("save workspace wf under $HOME");
+        assert_eq!(saved_ws.source, WorkflowSource::Global);
+        assert!(
+            get_workflow_with_policy(&data_dir, &home_dir, "home-ws-wf", false).is_some(),
+            "workspace_scope save under $HOME must not self-delete"
+        );
+
+        // Saving v2 + rolling back to v1 snapshot must leave workflow intact on disk.
+        let _ = save_workflow(&data_dir, &home_dir, make_spec("home-global-wf", "v2"), false, &[])
+            .expect("save v2");
+        let snaps = list_workflow_snapshots(&data_dir, Some("home-global-wf"))
+            .expect("list snapshots");
+        assert!(!snaps.is_empty(), "v2 overwrite must create a rollback snapshot");
+        let restored = rollback_workflow(&data_dir, &home_dir, &snaps[0].id, &[])
+            .expect("rollback must succeed");
+        assert_eq!(restored.description, "v1");
+        assert!(
+            get_workflow_with_policy(&data_dir, &home_dir, "home-global-wf", false).is_some(),
+            "rolled-back workflow must remain on disk under $HOME"
+        );
+
+        let _ = std::fs::remove_dir_all(home_dir);
     }
 }

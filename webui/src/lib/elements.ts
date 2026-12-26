@@ -975,6 +975,33 @@ function trimSlashes(value: string): string {
   return value.slice(start, end)
 }
 
+const BADGE_URI_ROOT_PREFIXES: Readonly<Partial<Record<ZenkoVaultBadgeKind, readonly string[]>>> = {
+  workflow: ['workflows/'],
+  skill: ['skills/'],
+  memory: ['memories/', 'memory/'],
+  research_vault: ['research/', 'vault/'],
+  brain: ['brain/', 'wiki/'],
+  host: ['host/'],
+  sessions: ['sessions/'],
+}
+
+function normalizeBadgeLabel(kind: ZenkoVaultBadgeKind, rawLabel: string): string {
+  let clean = rawLabel.toLowerCase().startsWith('zenko://')
+    ? trimSlashes(rawLabel.slice('zenko://'.length)) || 'root'
+    : rawLabel.trim()
+  const prefixes = BADGE_URI_ROOT_PREFIXES[kind]
+  if (prefixes) {
+    const lower = clean.toLowerCase()
+    for (const rootPrefix of prefixes) {
+      if (lower.startsWith(rootPrefix) && clean.length > rootPrefix.length) {
+        clean = clean.slice(rootPrefix.length)
+        break
+      }
+    }
+  }
+  return clean
+}
+
 function compactBadgeLabel(raw: string, fallback: string): string {
   const clean = raw.trim().split('\n')[0].trim()
   if (!clean) return fallback
@@ -1009,9 +1036,7 @@ export function extractMemoryAndSkillChips(
     change: MemoryChip['change'],
     actionLabel?: string,
   ) => {
-    const stripped = rawLabel.toLowerCase().startsWith('zenko://')
-      ? trimSlashes(rawLabel.slice('zenko://'.length)) || 'root'
-      : rawLabel
+    const stripped = normalizeBadgeLabel(kind, rawLabel)
     const label = compactBadgeLabel(stripped, prefix)
     const dedupeKey = `${prefix}:${label.toLowerCase()}`
     const existingIdx = badgeIndexByKey.get(dedupeKey)
