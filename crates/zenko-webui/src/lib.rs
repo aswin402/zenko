@@ -530,6 +530,7 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/memory/history", get(api::api_list_memory_history))
         .route("/api/memory/rollback", post(api::api_rollback_memory_doc))
         .route("/api/memory/consolidate", post(api::api_consolidate_memories))
+        .route("/api/memory/forget", post(api::api_forget_semantic))
         .route("/api/context/browse", get(api::api_context_browse))
         .route("/api/context/retrieve", get(api::api_context_retrieve))
         .route("/api/context/manifest", get(api::api_context_manifest))

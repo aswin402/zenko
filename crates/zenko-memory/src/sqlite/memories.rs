@@ -2271,4 +2271,345 @@ impl SqliteStore {
         })
     }
 
+    /// Escapes SQL `LIKE` wildcards (`\`, `%`, `_`) deterministically without regex.
+    fn escape_like_pattern(raw: &str) -> String {
+        let mut out = String::with_capacity(raw.len() + 8);
+        for ch in raw.chars() {
+            match ch {
+                '\\' | '%' | '_' => {
+                    out.push('\\');
+                    out.push(ch);
+                }
+                other => out.push(other),
+            }
+        }
+        format!("%{out}%")
+    }
+
+    /// Multi-layer SQLite semantic erasure across 5 durable database layers:
+    /// 1. `sqlite_memory_entries` (`memory_entries` + `memory_fts` + `memory_vectors`, excluding tombstones)
+    /// 2. `sqlite_memory_faqs` (`memory_faqs`)
+    /// 3. `sqlite_session_vars` (`session_vars`)
+    /// 4. `sqlite_session_events` (in-place redaction preserving `parent_id` DAG + `session_events_fts` + `session_archives`)
+    /// 5. `sqlite_context_graph` (`context_relations` + `context_aliases` + `context_tier_cache` + `tool_jargon_aliases`)
+    ///
+    /// When `!dry_run`, also records a durable `SuppressionTombstone` so Dream consolidation
+    /// never resurrects the erased topic.
+    pub fn scrub_semantic_across_tables(
+        &self,
+        query: &str,
+        receipt_id: &str,
+        reason: &str,
+        dry_run: bool,
+    ) -> Result<(Vec<zenko_core::ErasureLayerSummary>, bool)> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Err(ZenkoError::Tool("erasure query must not be empty".into()));
+        }
+        let needle = trimmed.to_ascii_lowercase();
+        let pat = Self::escape_like_pattern(&needle);
+        let marker = format!("{} receipt={receipt_id}]", zenko_core::ERASURE_MARKER_PREFIX);
+        let redacted_event_json = serde_json::json!({
+            "text": marker,
+            "erased": true,
+            "receipt_id": receipt_id,
+        })
+        .to_string();
+
+        let (layers, tombstone_created) = self.with_conn(|conn| {
+            let tx = conn.unchecked_transaction()?;
+
+            // Layer 1: memory_entries (+ memory_fts + memory_vectors)
+            let mem_ids: Vec<String> = {
+                let mut stmt = tx.prepare(
+                    "SELECT id FROM memory_entries
+                     WHERE kind != ?1
+                       AND (LOWER(title) LIKE ?2 ESCAPE '\\' OR LOWER(content) LIKE ?2 ESCAPE '\\')",
+                )?;
+                let rows = stmt.query_map(
+                    params![MEMORY_KIND_SUPPRESSION_TOMBSTONE, &pat],
+                    |r| r.get::<_, String>(0),
+                )?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            let mut mem_scrubbed = 0usize;
+            if !dry_run {
+                for id in &mem_ids {
+                    let _ = tx.execute("DELETE FROM memory_fts WHERE entry_id = ?1", params![id]);
+                    let _ = tx.execute("DELETE FROM memory_vectors WHERE entry_id = ?1", params![id]);
+                    let n = tx.execute("DELETE FROM memory_entries WHERE id = ?1", params![id])?;
+                    mem_scrubbed = mem_scrubbed.saturating_add(n);
+                }
+            }
+
+            // Layer 2: memory_faqs
+            let faq_matched: usize = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM memory_faqs
+                     WHERE LOWER(question) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(variants_json) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(answer) LIKE ?1 ESCAPE '\\'",
+                    params![&pat],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                .max(0) as usize;
+            let faq_scrubbed = match dry_run || faq_matched == 0 {
+                true => 0,
+                false => tx.execute(
+                    "DELETE FROM memory_faqs
+                     WHERE LOWER(question) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(variants_json) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(answer) LIKE ?1 ESCAPE '\\'",
+                    params![&pat],
+                )?,
+            };
+
+            // Layer 3: session_vars
+            let var_matched: usize = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM session_vars
+                     WHERE LOWER(var_key) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(summary) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(value) LIKE ?1 ESCAPE '\\'",
+                    params![&pat],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                .max(0) as usize;
+            let var_scrubbed = match dry_run || var_matched == 0 {
+                true => 0,
+                false => tx.execute(
+                    "DELETE FROM session_vars
+                     WHERE LOWER(var_key) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(summary) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(value) LIKE ?1 ESCAPE '\\'",
+                    params![&pat],
+                )?,
+            };
+
+            // Layer 4: session_events (in-place preserving parent_id DAG) + session_events_fts + session_archives
+            let event_ids: Vec<String> = {
+                let mut stmt = tx.prepare(
+                    "SELECT id FROM session_events
+                     WHERE LOWER(content_json) LIKE ?1 ESCAPE '\\'",
+                )?;
+                let rows = stmt.query_map(params![&pat], |r| r.get::<_, String>(0))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            let archive_ids: Vec<String> = {
+                let mut stmt = tx.prepare(
+                    "SELECT id FROM session_archives
+                     WHERE LOWER(l0_abstract) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(l1_overview) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(body) LIKE ?1 ESCAPE '\\'",
+                )?;
+                let rows = stmt.query_map(params![&pat], |r| r.get::<_, String>(0))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            let ev_matched = event_ids.len().saturating_add(archive_ids.len());
+            let mut ev_scrubbed = 0usize;
+            if !dry_run {
+                for eid in &event_ids {
+                    let n = tx.execute(
+                        "UPDATE session_events SET content_json = ?1 WHERE id = ?2",
+                        params![&redacted_event_json, eid],
+                    )?;
+                    let _ = tx.execute(
+                        "DELETE FROM session_events_fts WHERE event_id = ?1",
+                        params![eid],
+                    );
+                    ev_scrubbed = ev_scrubbed.saturating_add(n);
+                }
+                for aid in &archive_ids {
+                    let n = tx.execute(
+                        "UPDATE session_archives
+                         SET l0_abstract = ?1, l1_overview = ?1, body = ?1
+                         WHERE id = ?2",
+                        params![&marker, aid],
+                    )?;
+                    ev_scrubbed = ev_scrubbed.saturating_add(n);
+                }
+            }
+
+            // Layer 5: context_relations, context_aliases, context_tier_cache, tool_jargon_aliases
+            let rel_matched: usize = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM context_relations
+                     WHERE LOWER(from_uri) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(to_uri) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(reason) LIKE ?1 ESCAPE '\\'",
+                    params![&pat],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                .max(0) as usize;
+            let alias_matched: usize = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM context_aliases
+                     WHERE LOWER(alias_uri) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(canonical_uri) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(reason) LIKE ?1 ESCAPE '\\'",
+                    params![&pat],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                .max(0) as usize;
+            let tier_matched: usize = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM context_tier_cache
+                     WHERE LOWER(uri) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(title) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(l0_abstract) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(l1_overview) LIKE ?1 ESCAPE '\\'",
+                    params![&pat],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                .max(0) as usize;
+            let jargon_matched: usize = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM tool_jargon_aliases
+                     WHERE LOWER(stem) LIKE ?1 ESCAPE '\\'",
+                    params![&pat],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                .max(0) as usize;
+            let graph_matched = rel_matched
+                .saturating_add(alias_matched)
+                .saturating_add(tier_matched)
+                .saturating_add(jargon_matched);
+            let mut graph_scrubbed = 0usize;
+            if !dry_run && graph_matched > 0 {
+                graph_scrubbed = graph_scrubbed.saturating_add(tx.execute(
+                    "DELETE FROM context_relations
+                     WHERE LOWER(from_uri) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(to_uri) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(reason) LIKE ?1 ESCAPE '\\'",
+                    params![&pat],
+                )?);
+                graph_scrubbed = graph_scrubbed.saturating_add(tx.execute(
+                    "DELETE FROM context_aliases
+                     WHERE LOWER(alias_uri) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(canonical_uri) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(reason) LIKE ?1 ESCAPE '\\'",
+                    params![&pat],
+                )?);
+                graph_scrubbed = graph_scrubbed.saturating_add(tx.execute(
+                    "DELETE FROM context_tier_cache
+                     WHERE LOWER(uri) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(title) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(l0_abstract) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(l1_overview) LIKE ?1 ESCAPE '\\'",
+                    params![&pat],
+                )?);
+                graph_scrubbed = graph_scrubbed.saturating_add(tx.execute(
+                    "DELETE FROM tool_jargon_aliases
+                     WHERE LOWER(stem) LIKE ?1 ESCAPE '\\'",
+                    params![&pat],
+                )?);
+            }
+
+            // Record durable SuppressionTombstone directly (skipping memory_fts so it never surfaces in search)
+            let mut tomb = false;
+            if !dry_run {
+                let now_str = Utc::now().to_rfc3339();
+                let tomb_id = zenko_core::new_id();
+                let clean_reason = match reason.trim().is_empty() {
+                    true => "semantic erasure".to_string(),
+                    false => zenko_core::compact_preview(reason.trim(), 96),
+                };
+                let title = format!("Suppressed erased topic ({receipt_id})");
+                let content = format!(
+                    "User/agent explicitly {}{trimmed}` (receipt `{receipt_id}`, reason: {clean_reason}). Do not re-extract or re-persist this topic during Dream consolidation.",
+                    zenko_core::TOMBSTONE_TOPIC_PREFIX
+                );
+                let inserted = tx.execute(
+                    "INSERT INTO memory_entries (id, scope, kind, title, content, salience, created_at, updated_at, category, owner_scope, immutable)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 0.1, ?6, ?6, 'policy', 'global', 1)",
+                    params![
+                        tomb_id,
+                        MEMORY_SCOPE_GLOBAL,
+                        MEMORY_KIND_SUPPRESSION_TOMBSTONE,
+                        title,
+                        content,
+                        now_str
+                    ],
+                )?;
+                tomb = inserted > 0;
+            }
+
+            tx.commit()?;
+            Ok((
+                vec![
+                    zenko_core::ErasureLayerSummary {
+                        layer: "sqlite_memory_entries".into(),
+                        matched: mem_ids.len(),
+                        scrubbed: mem_scrubbed,
+                    },
+                    zenko_core::ErasureLayerSummary {
+                        layer: "sqlite_memory_faqs".into(),
+                        matched: faq_matched,
+                        scrubbed: faq_scrubbed,
+                    },
+                    zenko_core::ErasureLayerSummary {
+                        layer: "sqlite_session_vars".into(),
+                        matched: var_matched,
+                        scrubbed: var_scrubbed,
+                    },
+                    zenko_core::ErasureLayerSummary {
+                        layer: "sqlite_session_events".into(),
+                        matched: ev_matched,
+                        scrubbed: ev_scrubbed,
+                    },
+                    zenko_core::ErasureLayerSummary {
+                        layer: "sqlite_context_graph".into(),
+                        matched: graph_matched,
+                        scrubbed: graph_scrubbed,
+                    },
+                ],
+                tomb,
+            ))
+        })?;
+
+        Ok((layers, tombstone_created))
+    }
+
+    /// Post-scrub zero-residue verification across all durable SQLite tables (excluding tombstones).
+    pub fn count_semantic_residue(&self, query: &str) -> Result<usize> {
+        let needle = query.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return Ok(0);
+        }
+        let pat = Self::escape_like_pattern(&needle);
+        self.with_conn(|conn| {
+            let mut total = 0usize;
+            let q_mem: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM memory_entries
+                     WHERE kind != ?1
+                       AND (LOWER(title) LIKE ?2 ESCAPE '\\' OR LOWER(content) LIKE ?2 ESCAPE '\\')",
+                    params![MEMORY_KIND_SUPPRESSION_TOMBSTONE, &pat],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            total = total.saturating_add(q_mem.max(0) as usize);
+
+            for sql in [
+                "SELECT COUNT(*) FROM memory_faqs WHERE LOWER(question) LIKE ?1 ESCAPE '\\' OR LOWER(variants_json) LIKE ?1 ESCAPE '\\' OR LOWER(answer) LIKE ?1 ESCAPE '\\'",
+                "SELECT COUNT(*) FROM session_vars WHERE LOWER(var_key) LIKE ?1 ESCAPE '\\' OR LOWER(summary) LIKE ?1 ESCAPE '\\' OR LOWER(value) LIKE ?1 ESCAPE '\\'",
+                "SELECT COUNT(*) FROM session_events WHERE LOWER(content_json) LIKE ?1 ESCAPE '\\'",
+                "SELECT COUNT(*) FROM session_archives WHERE LOWER(l0_abstract) LIKE ?1 ESCAPE '\\' OR LOWER(l1_overview) LIKE ?1 ESCAPE '\\' OR LOWER(body) LIKE ?1 ESCAPE '\\'",
+                "SELECT COUNT(*) FROM context_relations WHERE LOWER(from_uri) LIKE ?1 ESCAPE '\\' OR LOWER(to_uri) LIKE ?1 ESCAPE '\\' OR LOWER(reason) LIKE ?1 ESCAPE '\\'",
+                "SELECT COUNT(*) FROM context_aliases WHERE LOWER(alias_uri) LIKE ?1 ESCAPE '\\' OR LOWER(canonical_uri) LIKE ?1 ESCAPE '\\' OR LOWER(reason) LIKE ?1 ESCAPE '\\'",
+                "SELECT COUNT(*) FROM context_tier_cache WHERE LOWER(uri) LIKE ?1 ESCAPE '\\' OR LOWER(title) LIKE ?1 ESCAPE '\\' OR LOWER(l0_abstract) LIKE ?1 ESCAPE '\\' OR LOWER(l1_overview) LIKE ?1 ESCAPE '\\'",
+                "SELECT COUNT(*) FROM tool_jargon_aliases WHERE LOWER(stem) LIKE ?1 ESCAPE '\\'",
+            ] {
+                let c: i64 = conn.query_row(sql, params![&pat], |r| r.get(0)).unwrap_or(0);
+                total = total.saturating_add(c.max(0) as usize);
+            }
+            Ok(total)
+        })
+    }
 }

@@ -59,7 +59,12 @@ impl ContextBridge for RuntimeContextBridge {
         let scope = rt.effective_session_scope(session_id);
         let demoted = rt.economy_demoted_tools_for_session(session_id);
         let health_multipliers = rt.tool_health.ranking_multipliers();
-        let jargon_boosts = match query {
+        let expanded_query = query
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+            .map(|q| rt.expand_query_with_glossary(q));
+        let effective_query = expanded_query.as_deref();
+        let jargon_boosts = match effective_query {
             Some(q) if !q.trim().is_empty() => {
                 let vocab = rt.tools.known_vocabulary();
                 rt.jargon_aligner.compute_boosts(q, &vocab)
@@ -80,7 +85,7 @@ impl ContextBridge for RuntimeContextBridge {
             toolset,
             activate_all,
             names,
-            query,
+            effective_query,
             limit,
             &demoted,
             &scope.availability,
@@ -209,6 +214,41 @@ impl ContextBridge for RuntimeContextBridge {
             ));
         };
         rt.export_universal_handoff_packet(session_id).await
+    }
+
+    async fn forget_semantic(
+        &self,
+        session_id: &str,
+        query: &str,
+        reason: &str,
+        dry_run: bool,
+    ) -> Result<zenko_core::ErasureReceipt> {
+        let Some(rt) = self.upgrade() else {
+            return Err(ZenkoError::Config(
+                "runtime context bridge unavailable".into(),
+            ));
+        };
+        rt.forget_semantic(session_id, query, reason, dry_run).await
+    }
+
+    fn register_glossary_link(
+        &self,
+        source: &str,
+        target: &str,
+        kind: zenko_core::GlossaryLinkKind,
+    ) -> Result<zenko_core::GlossaryLink> {
+        let Some(rt) = self.upgrade() else {
+            return Err(ZenkoError::Config(
+                "runtime context bridge unavailable".into(),
+            ));
+        };
+        rt.register_glossary_link(source, target, kind)
+    }
+
+    fn list_glossary_links(&self) -> Vec<zenko_core::GlossaryLink> {
+        self.upgrade()
+            .map(|rt| rt.list_glossary_links())
+            .unwrap_or_default()
     }
 
     async fn retrieve_ranked_context(

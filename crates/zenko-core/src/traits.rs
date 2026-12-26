@@ -436,6 +436,48 @@ pub trait ContextBridge: Send + Sync {
         })
     }
 
+    /// Executes 10-layer semantic erasure (`dry_run` preview or live scrub) returning a signed receipt.
+    async fn forget_semantic(
+        &self,
+        _session_id: &str,
+        query: &str,
+        reason: &str,
+        dry_run: bool,
+    ) -> Result<crate::ErasureReceipt> {
+        Ok(crate::ErasureReceipt {
+            receipt_id: crate::new_id(),
+            query: query.to_string(),
+            reason: reason.to_string(),
+            dry_run,
+            layers: Vec::new(),
+            total_matched: 0,
+            total_scrubbed: 0,
+            tombstone_created: false,
+            zero_residue_verified: true,
+            hmac_sha256: String::new(),
+            timestamp: chrono::Utc::now(),
+        })
+    }
+
+    /// Registers a zero-embedding domain synonym/definition/relation edge in `GlossaryGraph`.
+    fn register_glossary_link(
+        &self,
+        source: &str,
+        target: &str,
+        kind: crate::GlossaryLinkKind,
+    ) -> Result<crate::GlossaryLink> {
+        Ok(crate::GlossaryLink {
+            source: source.trim().to_ascii_lowercase(),
+            target: target.trim().to_ascii_lowercase(),
+            kind,
+        })
+    }
+
+    /// Lists active domain links stored in `GlossaryGraph`.
+    fn list_glossary_links(&self) -> Vec<crate::GlossaryLink> {
+        Vec::new()
+    }
+
     /// Runs unified multi-source context retrieval across SQLite memories, repo Project Brain,
     /// personal Hub Wiki, OKF Knowledge Catalog, and Skills with explicit precedence + relevance scoring.
     async fn retrieve_ranked_context(

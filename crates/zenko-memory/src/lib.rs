@@ -8,6 +8,7 @@ pub mod context_fs;
 pub mod context_tiers;
 pub mod datalog;
 pub mod episode;
+pub mod glossary;
 pub mod greeting;
 pub mod host_probe;
 pub mod knowledge_graph;
@@ -75,6 +76,7 @@ pub use episode::{
     format_episodes_overview, segment_turns_by_surprise, trace_failure_root_cause,
 };
 pub use greeting::{PersonaGreetingSnapshot, clean_greeting_line, derive_persona_greeting};
+pub use glossary::GlossaryGraph;
 pub use host_probe::{
     find_binary_on_path, format_compact_machine_fingerprint, parse_desktop_exec_argv,
     parse_mimeapps_defaults, parse_xdg_user_dirs, probe_host_apps, probe_host_dirs,

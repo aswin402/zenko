@@ -15,15 +15,18 @@
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use similar::{DiffOp, TextDiff};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 use zenko_core::{
     ChatMessage, EventRole, FAILURE_DIAGNOSTIC_PRIORITY_MARKERS, FAILURE_FIX_MAX_LESSONS,
-    PREFIX_CACHE_CHUNK_REF_MAX_ENTRIES, PREFIX_CACHE_CHUNK_REF_MIN_BYTES,
-    PREFIX_CACHE_KEY_HEX_LEN, PREFIX_CACHE_KEY_PREFIX, PREFIX_CACHE_MAX_SESSIONS,
-    PREFIX_DELTA_REF_MARKER, PREFIX_DELTA_REF_MAX_CHANGED_PCT, PREFIX_DELTA_REF_MAX_FILES,
+    FASTCDC_AVG_CHUNK_BYTES, FASTCDC_MAX_CHUNK_BYTES, FASTCDC_MIN_CHUNK_BYTES,
+    FASTCDC_MIN_FILE_BYTES, PREFIX_CACHE_CHUNK_REF_MAX_ENTRIES,
+    PREFIX_CACHE_CHUNK_REF_MIN_BYTES, PREFIX_CACHE_KEY_HEX_LEN, PREFIX_CACHE_KEY_PREFIX,
+    PREFIX_CACHE_MAX_SESSIONS, PREFIX_CDC_DELTA_REF_MARKER, PREFIX_DELTA_REF_MARKER,
+    PREFIX_DELTA_REF_MAX_CHANGED_PCT, PREFIX_DELTA_REF_MAX_FILES,
     PREFIX_DELTA_REF_MAX_STORED_BYTES, PREFIX_DELTA_REF_MIN_BYTES, PrefixCacheEvaluation,
     PrefixDriftReason, PromptChunkKind, TOOL_KNOWLEDGE_CATALOG, TOOL_READ_FILE, ToolSpec,
     compact_preview,
@@ -82,9 +85,10 @@ struct SessionPrefixState {
     protected_working_set: BTreeSet<String>,
     ssa_page_faults: u64,
     ssa_external_refreshes: u64,
-    /// Turn >= 2 Cross-Turn Token-Diff volatility hoister state.
+    /// Turn >= 2 Cross-Turn Sequence-Aligned Token-Diff volatility hoister state.
     prev_raw_system_tokens: Vec<String>,
-    diff_volatile_indices: BTreeSet<usize>,
+    /// Shift-proof `(left_neighbor, right_neighbor)` context anchors framing detected volatile spans.
+    diff_volatile_anchors: BTreeSet<(Option<String>, Option<String>)>,
     hoisted_volatile_count: u64,
     /// Live intra-turn Causal `Failure -> Edit -> Verify Pass` distillation state.
     active_failures: HashMap<String, ActiveFailureTrace>,
@@ -113,7 +117,7 @@ impl Default for SessionPrefixState {
             ssa_page_faults: 0,
             ssa_external_refreshes: 0,
             prev_raw_system_tokens: Vec::new(),
-            diff_volatile_indices: BTreeSet::new(),
+            diff_volatile_anchors: BTreeSet::new(),
             hoisted_volatile_count: 0,
             active_failures: HashMap::new(),
             verified_fix_lessons: Vec::new(),
@@ -658,22 +662,36 @@ impl SessionPrefixTracker {
             return None;
         }
 
-        // Automatic Edited-File Delta-Aliasing (`[zenko_delta_ref]`):
-        // When a file previously read verbatim into the live prefix is slightly edited and re-read,
-        // emit compact lossless unified line hunks instead of re-stuffing the whole file.
+        // Automatic Edited-File Delta-Aliasing (`[zenko_delta_ref]` or FastCDC-2020 `[zenko_cdc_delta_ref]`):
+        // When a file previously read verbatim into the live prefix is edited and re-read,
+        // emit compact lossless line hunks (small edits) or FastCDC-2020 chunk aliases (larger edits).
         if raw_output.len() >= PREFIX_DELTA_REF_MIN_BYTES
             && let Some(prev_snap) = state.live_prefix_snapshots.get(&key).cloned()
             && prev_snap.content_sha256 != content_sha256
             && iter_idx > prev_snap.seen_iter
-            && let Some((hunks, changed_lines, total_lines)) =
-                compute_compact_line_delta(&prev_snap.content, raw_output)
         {
             let seen_step = prev_snap.seen_iter + 1;
-            let stub = format!(
-                "{PREFIX_DELTA_REF_MARKER}: `{display_path}` edited since step {seen_step} (sha256 #{} -> #{content_sha256}, {changed_lines}L/{total_lines}L changed; unchanged lines remain verbatim in active prefix):\n{hunks}\n]",
-                prev_snap.content_sha256
-            );
-            if stub.len().saturating_mul(2) <= raw_output.len() {
+            let alias_stub = match compute_compact_line_delta(&prev_snap.content, raw_output) {
+                Some((hunks, changed_lines, total_lines)) => Some(format!(
+                    "{PREFIX_DELTA_REF_MARKER}: `{display_path}` edited since step {seen_step} (sha256 #{} -> #{content_sha256}, {changed_lines}L/{total_lines}L changed; unchanged lines remain verbatim in active prefix):\n{hunks}\n]",
+                    prev_snap.content_sha256
+                )),
+                None if raw_output.len() >= FASTCDC_MIN_FILE_BYTES => {
+                    render_fastcdc_partial_alias(
+                        &prev_snap.content,
+                        raw_output,
+                        &display_path,
+                        &prev_snap.content_sha256,
+                        &content_sha256,
+                        seen_step,
+                    )
+                    .map(|(stub, _, _)| stub)
+                }
+                None => None,
+            };
+            if let Some(stub) = alias_stub
+                && stub.len().saturating_mul(2) <= raw_output.len()
+            {
                 let saved_bytes = raw_output.len().saturating_sub(stub.len());
                 let saved_tokens = saved_bytes / 4;
                 state.delta_ref_hits = state.delta_ref_hits.saturating_add(1);
@@ -934,10 +952,12 @@ impl SessionPrefixTracker {
     }
 
     /// Automatic zero-regex Cross-Turn Volatile-Token Hoisting (`PrefixCacheAligner`):
-    /// - Turn 1 Byte DFA hoists exact RFC-3339 timestamps & RFC-4122 UUIDs into stable slots
-    ///   while strictly preserving static Git SHAs and plain dates.
-    /// - Turn >= 2 Cross-Turn Token-Diff hoists any whitespace-token slot whose value mutated
-    ///   across turns so rotating build counters or dynamic headers never bust Zone-0 KV cache!
+    /// - Turn 1 Byte DFA hoists exact RFC-3339 timestamps, RFC-4122 UUIDs, 3-part JWTs (`eyJ...`),
+    ///   context-keyed 10/13-digit Unix epochs, and high-entropy hex nonces (`H/4 > 0.775`) while
+    ///   strictly preserving static Git SHAs, Merkle digests, and plain dates.
+    /// - Turn >= 2 Sequence-Aligned `similar::TextDiff` detects mutated spans even across
+    ///   length-changing insertions and records shift-proof `(left_neighbor, right_neighbor)`
+    ///   anchors so dynamic headers/counters never bust Zone-0 KV cache!
     /// Returns `(stabilized_system_prompt, hoisted_slot_bindings_for_tier3_tail)`.
     pub fn stabilize_system_prompt(
         &self,
@@ -952,51 +972,117 @@ impl SessionPrefixTracker {
         let state = guard.sessions.entry(session_id.to_string()).or_default();
 
         let curr_tokens: Vec<String> = dfa_text.split_whitespace().map(String::from).collect();
-        if !state.prev_raw_system_tokens.is_empty()
-            && state.prev_raw_system_tokens.len() == curr_tokens.len()
-        {
-            for (idx, (prev_tok, curr_tok)) in state
-                .prev_raw_system_tokens
-                .iter()
-                .zip(curr_tokens.iter())
-                .enumerate()
-            {
-                if prev_tok != curr_tok {
-                    state.diff_volatile_indices.insert(idx);
+        let mut volatile_spans: Vec<(usize, usize)> = Vec::new();
+
+        if !state.prev_raw_system_tokens.is_empty() && !curr_tokens.is_empty() {
+            let prev_refs: Vec<&str> = state.prev_raw_system_tokens.iter().map(String::as_str).collect();
+            let curr_refs: Vec<&str> = curr_tokens.iter().map(String::as_str).collect();
+            let diff = TextDiff::from_slices(&prev_refs, &curr_refs);
+            for op in diff.ops() {
+                let new_range = match *op {
+                    DiffOp::Replace { new_index, new_len, .. } if new_len > 0 && new_len <= 4 => {
+                        Some(new_index..new_index + new_len)
+                    }
+                    DiffOp::Insert { new_index, new_len, .. } if new_len > 0 && new_len <= 4 => {
+                        Some(new_index..new_index + new_len)
+                    }
+                    _ => None,
+                };
+                if let Some(range) = new_range {
+                    let left = range
+                        .start
+                        .checked_sub(1)
+                        .and_then(|k| curr_tokens.get(k))
+                        .cloned();
+                    let right = curr_tokens.get(range.end).cloned();
+                    if left.is_some() || right.is_some() {
+                        state.diff_volatile_anchors.insert((left, right));
+                        volatile_spans.push((range.start, range.end));
+                    }
                 }
             }
         }
-        state.prev_raw_system_tokens = curr_tokens;
+        state.prev_raw_system_tokens = curr_tokens.clone();
 
-        let final_text = match state.diff_volatile_indices.is_empty() {
+        // Also match any previously learned shift-proof `(left, right)` volatile anchors
+        for (left, right) in &state.diff_volatile_anchors {
+            for start in 0..curr_tokens.len() {
+                let left_ok = match left {
+                    Some(l) => start > 0 && curr_tokens[start - 1] == *l,
+                    None => start == 0,
+                };
+                if !left_ok {
+                    continue;
+                }
+                for span_len in 1..=4 {
+                    let end = start + span_len;
+                    if end > curr_tokens.len() {
+                        break;
+                    }
+                    let right_ok = match right {
+                        Some(r) => end < curr_tokens.len() && curr_tokens[end] == *r,
+                        None => end == curr_tokens.len(),
+                    };
+                    if right_ok {
+                        volatile_spans.push((start, end));
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Merge & deduplicate monotonic non-overlapping token spans `(start, end)`
+        volatile_spans.sort_unstable();
+        let mut merged_spans: Vec<(usize, usize)> = Vec::new();
+        for (s, e) in volatile_spans {
+            if let Some(last) = merged_spans.last_mut()
+                && s <= last.1
+            {
+                last.1 = last.1.max(e);
+            } else {
+                merged_spans.push((s, e));
+            }
+        }
+
+        let final_text = match merged_spans.is_empty() {
             true => dfa_text,
             false => {
-                let mut rebuilt = String::with_capacity(dfa_text.len());
+                // Collect `(byte_start, byte_end)` for every whitespace-delimited token
                 let bytes = dfa_text.as_bytes();
+                let mut token_ranges: Vec<(usize, usize)> = Vec::with_capacity(curr_tokens.len());
                 let mut pos = 0usize;
-                let mut tok_idx = 0usize;
-                let mut diff_slot = 0usize;
                 while pos < bytes.len() {
-                    if bytes[pos].is_ascii_whitespace() {
-                        rebuilt.push(bytes[pos] as char);
+                    while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
                         pos += 1;
-                        continue;
+                    }
+                    if pos >= bytes.len() {
+                        break;
                     }
                     let start = pos;
                     while pos < bytes.len() && !bytes[pos].is_ascii_whitespace() {
                         pos += 1;
                     }
-                    let tok = &dfa_text[start..pos];
-                    if state.diff_volatile_indices.contains(&tok_idx) {
-                        let slot = format!("<ZENKO_VOLATILE_DIFF_{diff_slot}>");
-                        diff_slot += 1;
-                        hoisted.push((slot.clone(), tok.to_string()));
-                        rebuilt.push_str(&slot);
-                    } else {
-                        rebuilt.push_str(tok);
-                    }
-                    tok_idx += 1;
+                    token_ranges.push((start, pos));
                 }
+
+                let mut rebuilt = String::with_capacity(dfa_text.len());
+                let mut cursor = 0usize;
+                for (diff_slot, &(tok_start, tok_end)) in merged_spans.iter().enumerate() {
+                    if tok_start >= token_ranges.len() || tok_end == 0 || tok_end > token_ranges.len() {
+                        continue;
+                    }
+                    let b_start = token_ranges[tok_start].0;
+                    let b_end = token_ranges[tok_end - 1].1;
+                    if b_start < cursor || b_end > dfa_text.len() {
+                        continue;
+                    }
+                    rebuilt.push_str(&dfa_text[cursor..b_start]);
+                    let slot = format!("<ZENKO_VOLATILE_DIFF_{diff_slot}>");
+                    hoisted.push((slot.clone(), dfa_text[b_start..b_end].to_string()));
+                    rebuilt.push_str(&slot);
+                    cursor = b_end;
+                }
+                rebuilt.push_str(&dfa_text[cursor..]);
                 rebuilt
             }
         };
@@ -1037,6 +1123,164 @@ impl SessionPrefixTracker {
             }
         }
     }
+
+    /// Clears every session's prefix/chunk/snapshot state (used by 10-layer `ErasureCoordinator`).
+    pub fn clear_all_sessions(&self) -> usize {
+        match self.inner.lock() {
+            Ok(mut guard) => {
+                let count = guard.sessions.len();
+                guard.sessions.clear();
+                guard.lru.clear();
+                count
+            }
+            Err(_) => 0,
+        }
+    }
+}
+
+/// Compile-time deterministic 256-entry Gear hash table via SplitMix64 (zero RNG dep, zero magic array).
+const fn build_fastcdc_gear_table() -> [u64; 256] {
+    let mut table = [0u64; 256];
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut idx = 0usize;
+    while idx < 256 {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        table[idx] = z ^ (z >> 31);
+        idx += 1;
+    }
+    table
+}
+
+const FASTCDC_GEAR_TABLE: [u64; 256] = build_fastcdc_gear_table();
+/// Normalized 2-stage FastCDC-2020 bitmasks in upper rolling bits (32+ bytes of Gear context):
+/// - strict (10 bits, ~1/1024 B) below `FASTCDC_AVG_CHUNK_BYTES`
+/// - loose  (8 bits,  ~1/256 B)  at/above `FASTCDC_AVG_CHUNK_BYTES`
+const FASTCDC_MASK_STRICT: u64 = 0x0000_03ff_0000_0000;
+const FASTCDC_MASK_LOOSE: u64 = 0x0000_00ff_0000_0000;
+
+#[derive(Debug, Clone)]
+struct FastCdcChunk<'a> {
+    start_line: usize,
+    end_line: usize,
+    hash: String,
+    text: &'a str,
+}
+
+/// Pure-Rust zero-dep FastCDC-2020 content-defined line-aligned chunker.
+/// Evaluates the rolling Gear mask per byte and snaps cuts cleanly to `\n` line boundaries
+/// inside `[FASTCDC_MIN_CHUNK_BYTES, FASTCDC_MAX_CHUNK_BYTES]` so insertions/deletions at
+/// the top of a large file resynchronize within one chunk and preserve downstream chunk hashes.
+fn fastcdc_chunk_lines(content: &str) -> Vec<FastCdcChunk<'_>> {
+    if content.is_empty() {
+        return Vec::new();
+    }
+    let mut chunks = Vec::new();
+    let mut line_starts: Vec<(usize, usize)> = Vec::new();
+    let mut offset = 0usize;
+    for seg in content.split_inclusive('\n') {
+        line_starts.push((offset, offset + seg.len()));
+        offset += seg.len();
+    }
+    if line_starts.is_empty() {
+        return Vec::new();
+    }
+
+    let bytes = content.as_bytes();
+    let mut chunk_line_start = 0usize;
+    let mut chunk_byte_start = 0usize;
+    let mut fp: u64 = 0;
+
+    for (line_idx, &(l_start, l_end)) in line_starts.iter().enumerate() {
+        let mut hit_cdc_cut = false;
+        for (rel_off, &b) in bytes[l_start..l_end].iter().enumerate() {
+            fp = (fp << 1).wrapping_add(FASTCDC_GEAR_TABLE[b as usize]);
+            if !hit_cdc_cut {
+                let b_len = (l_start + rel_off + 1).saturating_sub(chunk_byte_start);
+                if b_len >= FASTCDC_MIN_CHUNK_BYTES {
+                    let mask = match b_len < FASTCDC_AVG_CHUNK_BYTES {
+                        true => FASTCDC_MASK_STRICT,
+                        false => FASTCDC_MASK_LOOSE,
+                    };
+                    if (fp & mask) == 0 {
+                        hit_cdc_cut = true;
+                    }
+                }
+            }
+        }
+        let chunk_bytes = l_end.saturating_sub(chunk_byte_start);
+        let is_last = line_idx + 1 == line_starts.len();
+        let should_cut = is_last || chunk_bytes >= FASTCDC_MAX_CHUNK_BYTES || hit_cdc_cut;
+
+        if should_cut {
+            let slice = &content[chunk_byte_start..l_end];
+            chunks.push(FastCdcChunk {
+                start_line: chunk_line_start + 1,
+                end_line: line_idx + 1,
+                hash: sha256_short_hex(slice),
+                text: slice,
+            });
+            chunk_line_start = line_idx + 1;
+            chunk_byte_start = l_end;
+            fp = 0;
+        }
+    }
+    chunks
+}
+
+/// Renders a lossless FastCDC-2020 partial-edit alias referencing unchanged chunks already in the
+/// active prompt prefix while emitting only modified CDC chunks verbatim.
+fn render_fastcdc_partial_alias(
+    old: &str,
+    new: &str,
+    display_path: &str,
+    prev_sha: &str,
+    new_sha: &str,
+    seen_step: usize,
+) -> Option<(String, usize, usize)> {
+    let old_chunks = fastcdc_chunk_lines(old);
+    let new_chunks = fastcdc_chunk_lines(new);
+    if old_chunks.len() < 2 || new_chunks.len() < 2 {
+        return None;
+    }
+    let mut old_index: HashMap<&str, (usize, usize)> = HashMap::with_capacity(old_chunks.len());
+    for ch in &old_chunks {
+        old_index
+            .entry(ch.hash.as_str())
+            .or_insert((ch.start_line, ch.end_line));
+    }
+
+    let mut unchanged = 0usize;
+    let mut body = String::new();
+    for ch in &new_chunks {
+        if let Some(&(old_s, old_e)) = old_index.get(ch.hash.as_str()) {
+            unchanged += 1;
+            body.push_str(&format!(
+                "[unchanged CDC chunk #{} L{}..L{} == prev L{}..L{}]\n",
+                ch.hash, ch.start_line, ch.end_line, old_s, old_e
+            ));
+        } else {
+            body.push_str(&format!(
+                "@@ CDC changed L{}..L{} (#{}) @@\n",
+                ch.start_line, ch.end_line, ch.hash
+            ));
+            body.push_str(ch.text);
+            if !ch.text.ends_with('\n') {
+                body.push('\n');
+            }
+        }
+    }
+
+    if unchanged == 0 || unchanged == new_chunks.len() {
+        return None;
+    }
+    let stub = format!(
+        "{PREFIX_CDC_DELTA_REF_MARKER}: `{display_path}` FastCDC partial alias since step {seen_step} (sha256 #{prev_sha} -> #{new_sha}, {unchanged}/{} chunks reused from active prefix):\n{body}]",
+        new_chunks.len()
+    );
+    Some((stub, unchanged, new_chunks.len()))
 }
 
 /// Zero-dep `O(N log N)` Patience-style unique-anchor line differ emitting compact unified hunks
@@ -1245,9 +1489,13 @@ fn extract_compact_diagnostic(output: &str) -> Option<String> {
     fallback.map(|l| compact_preview(l, 140))
 }
 
-/// Pure single-pass zero-regex Byte DFA hoisting exact RFC-3339 timestamps (`YYYY-MM-DDTHH:MM:SS...`)
-/// and RFC-4122 UUIDs (`8-4-4-4-12` hex with hyphens) out of static prefixes into stable slots
-/// `<ZENKO_VOLATILE_k>` without ever touching static Git SHAs or plain dates (`2026-12-19`).
+/// Pure single-pass zero-regex Byte DFA hoisting volatile tokens out of static Zone-0 prefixes:
+/// - RFC-3339 timestamps (`YYYY-MM-DDTHH:MM:SS...`)
+/// - RFC-4122 UUIDs (`8-4-4-4-12` hex with hyphens)
+/// - 3-part base64url JWTs (`eyJ...`)
+/// - Context-keyed 10/13-digit Unix epochs (`ts=`, `timestamp=`, `epoch=`, `now=`)
+/// - High-entropy 24..=64-char hex nonces (`H/4 > 0.775`), strictly sparing static Git SHAs,
+///   Merkle digests, and plain dates (`2026-12-19`).
 fn hoist_volatile_dfa_tokens(raw: &str) -> (String, Vec<(String, String)>) {
     let bytes = raw.as_bytes();
     let n = bytes.len();
@@ -1257,16 +1505,12 @@ fn hoist_volatile_dfa_tokens(raw: &str) -> (String, Vec<(String, String)>) {
     let mut slot_seq = 0usize;
 
     while i < n {
-        if let Some(len) = match_rfc3339_timestamp(bytes, i) {
-            let val = &raw[i..i + len];
-            let slot = format!("<ZENKO_VOLATILE_{slot_seq}>");
-            slot_seq += 1;
-            hoisted.push((slot.clone(), val.to_string()));
-            out.push_str(&slot);
-            i += len;
-            continue;
-        }
-        if let Some(len) = match_rfc4122_uuid(bytes, i) {
+        let matched_len = match_rfc3339_timestamp(bytes, i)
+            .or_else(|| match_rfc4122_uuid(bytes, i))
+            .or_else(|| match_jwt_token(bytes, i))
+            .or_else(|| match_context_unix_epoch(bytes, i))
+            .or_else(|| match_high_entropy_hex_nonce(bytes, i));
+        if let Some(len) = matched_len {
             let val = &raw[i..i + len];
             let slot = format!("<ZENKO_VOLATILE_{slot_seq}>");
             slot_seq += 1;
@@ -1281,6 +1525,144 @@ fn hoist_volatile_dfa_tokens(raw: &str) -> (String, Vec<(String, String)>) {
     }
 
     (out, hoisted)
+}
+
+fn is_b64url_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')
+}
+
+fn match_jwt_token(b: &[u8], i: usize) -> Option<usize> {
+    if i + 36 > b.len() || &b[i..i + 3] != b"eyJ" {
+        return None;
+    }
+    if i > 0 && (is_b64url_byte(b[i - 1]) || b[i - 1] == b'.') {
+        return None;
+    }
+    let mut pos = i;
+    let mut seg_lens = [0usize; 3];
+    for seg in 0..3 {
+        let start = pos;
+        while pos < b.len() && is_b64url_byte(b[pos]) {
+            pos += 1;
+        }
+        seg_lens[seg] = pos - start;
+        if seg_lens[seg] < 4 {
+            return None;
+        }
+        if seg < 2 {
+            if pos >= b.len() || b[pos] != b'.' {
+                return None;
+            }
+            pos += 1;
+        }
+    }
+    if pos < b.len() && (is_b64url_byte(b[pos]) || b[pos] == b'.') {
+        return None;
+    }
+    let total = pos - i;
+    match total >= 36 {
+        true => Some(total),
+        false => None,
+    }
+}
+
+fn match_context_unix_epoch(b: &[u8], i: usize) -> Option<usize> {
+    if i == 0 || !b[i].is_ascii_digit() || b[i - 1].is_ascii_alphanumeric() {
+        return None;
+    }
+    let mut end = i;
+    while end < b.len() && b[end].is_ascii_digit() && end - i <= 14 {
+        end += 1;
+    }
+    let len = end - i;
+    if len != 10 && len != 13 {
+        return None;
+    }
+    if end < b.len() && b[end].is_ascii_alphanumeric() {
+        return None;
+    }
+    // Validate realistic Unix epoch range (2001..2049)
+    let first = b[i];
+    if first != b'1' && first != b'2' {
+        return None;
+    }
+    // Check immediate preceding context key (`timestamp=`, `ts=`, `epoch=`, `now=` with `=` or `:`)
+    let mut k_end = i;
+    while k_end > 0 && b[k_end - 1] == b' ' {
+        k_end -= 1;
+    }
+    if k_end == 0 || !matches!(b[k_end - 1], b'=' | b':') {
+        return None;
+    }
+    let label_end = k_end - 1;
+    let lookback_start = label_end.saturating_sub(16);
+    let prefix_lower = String::from_utf8_lossy(&b[lookback_start..label_end]).to_ascii_lowercase();
+    let has_epoch_key = ["timestamp", "epoch", "unix_ts", "ts", "now"]
+        .iter()
+        .any(|k| prefix_lower.ends_with(k));
+    match has_epoch_key {
+        true => Some(len),
+        false => None,
+    }
+}
+
+fn hex_shannon_normalized_entropy(slice: &[u8]) -> f64 {
+    if slice.is_empty() {
+        return 0.0;
+    }
+    let mut counts = [0u32; 16];
+    for &ch in slice {
+        let idx = match ch {
+            b'0'..=b'9' => (ch - b'0') as usize,
+            b'a'..=b'f' => (ch - b'a' + 10) as usize,
+            b'A'..=b'F' => (ch - b'A' + 10) as usize,
+            _ => return 0.0,
+        };
+        counts[idx] += 1;
+    }
+    let n = slice.len() as f64;
+    let mut h = 0.0f64;
+    for &c in &counts {
+        if c > 0 {
+            let p = (c as f64) / n;
+            h -= p * p.log2();
+        }
+    }
+    h / 4.0
+}
+
+fn match_high_entropy_hex_nonce(b: &[u8], i: usize) -> Option<usize> {
+    if i + 24 > b.len() || !b[i].is_ascii_hexdigit() {
+        return None;
+    }
+    if i > 0 && b[i - 1].is_ascii_alphanumeric() {
+        return None;
+    }
+    let mut end = i;
+    while end < b.len() && b[end].is_ascii_hexdigit() && end - i <= 65 {
+        end += 1;
+    }
+    let len = end - i;
+    if !(24..=64).contains(&len) {
+        return None;
+    }
+    if end < b.len() && b[end].is_ascii_alphanumeric() {
+        return None;
+    }
+    // Preserve static Git SHAs, SHA-256 digests, Merkle roots & content hashes
+    let lookback_start = i.saturating_sub(20);
+    let left_ctx = String::from_utf8_lossy(&b[lookback_start..i]).to_ascii_lowercase();
+    const STATIC_HASH_ANCHORS: &[&str] = &[
+        "commit", "sha256", "sha1", "sha512", "merkle", "hash", "digest", "git", "rev", "blake",
+        "checksum", "etag", "blob", "tree",
+    ];
+    if STATIC_HASH_ANCHORS.iter().any(|a| left_ctx.contains(a)) {
+        return None;
+    }
+    match hex_shannon_normalized_entropy(&b[i..end]) > 0.775 {
+        true => Some(len),
+        false => None,
+    }
 }
 
 fn match_rfc3339_timestamp(b: &[u8], i: usize) -> Option<usize> {
@@ -1594,6 +1976,86 @@ mod tests {
             .expect("cross-turn unchanged read must hit chunk_ref");
         assert!(cross_stub.contains("[zenko_chunk_ref:"));
         assert!(cross_saved > 0);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn zone0_hoister_handles_jwt_epoch_hex_nonce_and_variable_length_diff() {
+        let tracker = SessionPrefixTracker::new();
+        let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+        let nonce = "a7f3c918e0b24d6f5193c8e2b7a4d601";
+        let git_sha = "fb707ae1234567890abcdef1234567890abcdef1";
+        let raw1 = format!(
+            "Header commit={git_sha} token={jwt} epoch=1798001234 nonce={nonce} state=idle end"
+        );
+        let (s1, h1) = tracker.stabilize_system_prompt("z0", &raw1);
+        assert!(s1.contains(git_sha), "Git SHA must remain verbatim");
+        assert!(!s1.contains(jwt), "JWT must be hoisted");
+        assert!(!s1.contains("1798001234"), "Unix epoch must be hoisted");
+        assert!(!s1.contains(nonce), "High-entropy hex nonce must be hoisted");
+        assert_eq!(h1.len(), 3);
+
+        // Turn 2 mutates token count (`state=idle` -> `state=busy now`), sequence-aligned diff hoists!
+        let raw2 = format!(
+            "Header commit={git_sha} token={jwt} epoch=1798009999 nonce={nonce} state=busy now end"
+        );
+        let (s2, h2) = tracker.stabilize_system_prompt("z0", &raw2);
+        assert!(s2.contains("<ZENKO_VOLATILE_DIFF_0>"), "s2={s2}");
+        assert!(h2.iter().any(|(_, v)| v == "state=busy now"), "h2={h2:?}");
+
+        // Turn 3 with yet another variable-length value produces byte-identical Zone-0 prefix!
+        let raw3 = format!(
+            "Header commit={git_sha} token={jwt} epoch=1798015555 nonce={nonce} state=done ok now end"
+        );
+        let (s3, _) = tracker.stabilize_system_prompt("z0", &raw3);
+        assert_eq!(s2, s3, "Sequence-aligned anchor must keep Zone-0 byte-identical");
+    }
+
+    #[test]
+    fn fastcdc_partial_alias_reuses_unchanged_chunks_on_heavy_edit() {
+        let base = std::env::temp_dir().join(format!("zenko_fastcdc_{}", zenko_core::new_id()));
+        let _ = std::fs::create_dir_all(&base);
+        let file = base.join("large_module.rs");
+
+        // Build ~10 KB deterministic multi-section Rust file
+        let mut sections: Vec<String> = (0..18)
+            .map(|sec| {
+                (0..12)
+                    .map(|ln| {
+                        format!(
+                            "pub fn sec_{sec:02}_fn_{ln:02}(x: u64) -> u64 {{ x.wrapping_mul({}) ^ 0x{:04x} }}",
+                            sec * 17 + ln + 3,
+                            sec * 257 + ln * 13
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .collect();
+        let original = sections.join("\n");
+        let _ = std::fs::write(&file, &original);
+
+        // Heavily rewrite 3 sections (>25% lines changed so line-delta declines, FastCDC kicks in!)
+        for sec in [0usize, 1, 2, 3, 4] {
+            sections[sec] = format!("// Rewritten header section {sec}\npub const S_{sec}: u64 = {sec};\n");
+        }
+        let heavily_edited = sections.join("\n");
+        assert!(heavily_edited.len() >= FASTCDC_MIN_FILE_BYTES);
+        assert!(compute_compact_line_delta(&original, &heavily_edited).is_none());
+
+        let (alias, reused, total) = render_fastcdc_partial_alias(
+            &original,
+            &heavily_edited,
+            "large_module.rs",
+            "aaa111",
+            "bbb222",
+            1,
+        )
+        .expect("FastCDC must produce partial alias");
+        assert!(alias.contains(PREFIX_CDC_DELTA_REF_MARKER));
+        assert!(reused >= 2 && reused < total, "reused={reused}, total={total}");
+        assert!(alias.len().saturating_mul(2) <= heavily_edited.len());
 
         let _ = std::fs::remove_dir_all(&base);
     }

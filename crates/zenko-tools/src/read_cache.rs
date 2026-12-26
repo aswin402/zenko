@@ -490,6 +490,17 @@ impl WriteEpochReadCache {
         }
     }
 
+    pub fn clear_all(&self) -> usize {
+        match self.sessions.lock() {
+            Ok(mut map) => {
+                let count = map.len();
+                map.clear();
+                count
+            }
+            Err(_) => 0,
+        }
+    }
+
     pub fn stats(&self) -> ReadCacheStats {
         ReadCacheStats {
             hits: self.hits.load(Ordering::Relaxed),

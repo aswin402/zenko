@@ -1882,6 +1882,36 @@ pub async fn api_unlink_context_relation(
     }
 }
 
+#[derive(Deserialize)]
+pub struct ForgetSemanticReq {
+    query: String,
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+pub async fn api_forget_semantic(
+    State(state): State<WebState>,
+    Json(req): Json<ForgetSemanticReq>,
+) -> Response {
+    let sid = req.session_id.as_deref().unwrap_or("webui");
+    match state
+        .runtime
+        .forget_semantic(sid, &req.query, &req.reason, req.dry_run)
+        .await
+    {
+        Ok(receipt) => Json(receipt).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 #[derive(Deserialize, Default)]
 pub struct ConsolidateMemoriesReq {
     scope: Option<String>,

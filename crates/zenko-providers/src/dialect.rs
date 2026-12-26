@@ -138,12 +138,34 @@ fn build_request_body_with_caps(
 
     let is_deepseek = provider_id == Some("deepseek");
     let is_zai = provider_id == Some("zai");
+    let is_qwen = provider_id == Some(zenko_core::PROVIDER_ID_QWEN);
+    let is_openai_direct = provider_id == Some("openai");
+    let is_self_hosted_kv = matches!(
+        provider_id,
+        Some("custom") | Some("ollama") | Some(zenko_core::PROVIDER_ID_LLAMA_CPP)
+    );
     let model_lower = req.model.to_ascii_lowercase();
     let is_deepseek_thinking = is_deepseek
         && (model_lower.contains("reasoner")
             || model_lower.contains("r1")
             || model_lower.contains("thinking")
             || req.reasoning_effort.is_some());
+    // DashScope Qwen explicit system cache breakpoint alongside OpenRouter
+    if is_qwen
+        && req.enable_prompt_caching
+        && let Some(first_sys) = messages.first_mut()
+        && first_sys.get("role").and_then(Value::as_str) == Some("system")
+        && let Some(sys_text) = first_sys.get("content").and_then(Value::as_str).map(String::from)
+    {
+        *first_sys = json!({
+            "role": "system",
+            "content": [{
+                "type": "text",
+                "text": sys_text,
+                "cache_control": { "type": "ephemeral" }
+            }]
+        });
+    }
     // DeepSeek-V3.2 turn-scoped reasoning invariant: retain `reasoning_content` strictly within
     // the active user turn's tool-call loop (`idx > last_user_idx`), stripping prior turns so
     // prefix cache stays lean and DeepSeek never rejects stale reasoning chains.
@@ -178,9 +200,13 @@ fn build_request_body_with_caps(
                 let mut obj = serde_json::Map::new();
                 obj.insert("role".into(), Value::String("assistant".into()));
 
+                let cleaned_content = match is_qwen {
+                    true => strip_empty_think_scaffolds(&msg.content),
+                    false => msg.content.clone(),
+                };
                 match msg.tool_calls.is_empty() {
                     true => {
-                        obj.insert("content".into(), Value::String(msg.content.clone()));
+                        obj.insert("content".into(), Value::String(cleaned_content));
                     }
                     false => {
                         let calls: Vec<Value> = msg
@@ -231,9 +257,9 @@ fn build_request_body_with_caps(
                                 Value::Object(call_obj)
                             })
                             .collect();
-                        let content_val = match msg.content.is_empty() {
+                        let content_val = match cleaned_content.is_empty() {
                             true => Value::Null,
-                            false => Value::String(msg.content.clone()),
+                            false => Value::String(cleaned_content),
                         };
                         obj.insert("content".into(), content_val);
                         obj.insert("tool_calls".into(), Value::Array(calls));
@@ -392,14 +418,28 @@ fn build_request_body_with_caps(
             );
         }
 
-        // OpenRouter/Anthropic multi-breakpoint KV caching: place a 3rd cache breakpoint on the
-        // latest stable user OR text-bearing assistant message before the tail so long 10-24
-        // iteration agentic loops get incremental prefix hits (avoid converting `role: "tool"`
-        // content into array blocks which non-Anthropic upstreams behind OpenRouter can reject).
-        if dialect == ProviderDialect::OpenRouter && req.enable_prompt_caching
+        // OpenRouter / Qwen DashScope multi-breakpoint KV caching: place a cache breakpoint on
+        // the latest stable user/assistant message before the tail (plus midpoint on Qwen >= 8 msgs).
+        if (dialect == ProviderDialect::OpenRouter || is_qwen)
+            && req.enable_prompt_caching
             && let Some(arr) = obj.get_mut("messages").and_then(Value::as_array_mut)
             && arr.len() >= 4
         {
+            let mark_ephemeral_at = |msgs: &mut Vec<Value>, idx: usize| {
+                if let Some(mobj) = msgs.get_mut(idx).and_then(Value::as_object_mut)
+                    && let Some(text) = mobj.get("content").and_then(Value::as_str).map(String::from)
+                    && !text.is_empty()
+                {
+                    mobj.insert(
+                        "content".into(),
+                        json!([{
+                            "type": "text",
+                            "text": text,
+                            "cache_control": { "type": "ephemeral" }
+                        }]),
+                    );
+                }
+            };
             let target_idx = arr
                 .iter()
                 .enumerate()
@@ -415,18 +455,19 @@ fn build_request_body_with_caps(
                     has_text && matches!(role, Some("user") | Some("assistant"))
                 })
                 .map(|(i, _)| i);
-            if let Some(idx) = target_idx
-                && let Some(mobj) = arr[idx].as_object_mut()
-                && let Some(text) = mobj.get("content").and_then(Value::as_str).map(String::from)
-            {
-                mobj.insert(
-                    "content".into(),
-                    json!([{
-                        "type": "text",
-                        "text": text,
-                        "cache_control": { "type": "ephemeral" }
-                    }]),
-                );
+            if let Some(idx) = target_idx {
+                mark_ephemeral_at(arr, idx);
+            }
+            if is_qwen && arr.len() >= 8 {
+                let mid = arr.len() / 2;
+                if target_idx != Some(mid)
+                    && matches!(
+                        arr[mid].get("role").and_then(Value::as_str),
+                        Some("user") | Some("assistant")
+                    )
+                {
+                    mark_ephemeral_at(arr, mid);
+                }
             }
         }
 
@@ -500,6 +541,35 @@ fn build_request_body_with_caps(
                         );
                     }
                 }
+                if is_qwen {
+                    let enable_qwen_thinking = req.reasoning_effort.is_some()
+                        || model_lower.contains("qwq")
+                        || model_lower.contains("thinking");
+                    obj.insert("enable_thinking".into(), Value::Bool(enable_qwen_thinking));
+                }
+                if is_openai_direct
+                    && req.enable_prompt_caching
+                    && let Some(ref ttl) = req.prompt_cache_ttl
+                    && matches!(ttl.trim(), "24h" | "in_memory")
+                {
+                    obj.insert(
+                        "prompt_cache_retention".into(),
+                        Value::String(ttl.trim().to_string()),
+                    );
+                }
+                if is_self_hosted_kv && req.enable_prompt_caching {
+                    if let Some(ref salt) = req.cache_salt
+                        && !salt.trim().is_empty()
+                    {
+                        obj.insert("cache_salt".into(), Value::String(salt.clone()));
+                    }
+                    if req.skip_kv_cache_save {
+                        obj.insert(
+                            "kv_transfer_params".into(),
+                            json!({ "lmcache.skip_save": true }),
+                        );
+                    }
+                }
                 if supports_reasoning_effort && let Some(effort) = req.reasoning_effort {
                     obj.insert(
                         "reasoning_effort".into(),
@@ -511,6 +581,27 @@ fn build_request_body_with_caps(
     }
 
     body
+}
+
+/// Strips empty `<think></think>` / `<think>\n\n</think>` Jinja cache-busting scaffolds emitted
+/// by Qwen3/3.5/3.6 history templates without touching real reasoning content (zero regex).
+pub fn strip_empty_think_scaffolds(raw: &str) -> String {
+    let mut s = raw;
+    loop {
+        let trimmed = s.trim_start();
+        let Some(after_open) = trimmed.strip_prefix("<think>") else {
+            break;
+        };
+        let Some(close_idx) = after_open.find("</think>") else {
+            break;
+        };
+        if after_open[..close_idx].trim().is_empty() {
+            s = after_open[close_idx + "</think>".len()..].trim_start();
+            continue;
+        }
+        break;
+    }
+    s.to_string()
 }
 
 /// Applies provider-specific HTTP headers onto a request builder.
@@ -599,6 +690,9 @@ mod tests {
             prompt_cache_key: None,
             output_schema: None,
             disable_strict_schemas: false,
+            cache_salt: None,
+            skip_kv_cache_save: false,
+            prompt_cache_ttl: None,
         }
     }
 
@@ -1004,5 +1098,45 @@ mod tests {
         let zai_body = build_request_body_for_descriptor(zai.dialect, zai, &req);
         assert_eq!(zai_body["thinking"]["type"], "enabled");
         assert_eq!(zai_body["thinking"]["clear_thinking"], false);
+    }
+
+    #[test]
+    fn qwen_dashscope_hygiene_and_self_hosted_kv_cache_salt_and_skip_save() {
+        let mut req = sample_request(0.2);
+        req.model = "qwen3-coder-plus".into();
+        req.enable_prompt_caching = true;
+        req.reasoning_effort = Some(zenko_core::ReasoningEffort::High);
+        req.messages[1].content = "<think>\n   \n</think>Done!".into();
+        req.cache_salt = Some("salt_deadbeef12345678".into());
+        req.skip_kv_cache_save = true;
+        req.prompt_cache_ttl = Some("24h".into());
+
+        // Qwen DashScope strips empty <think></think> scaffolds, emits enable_thinking + system breakpoint
+        let qwen = find_provider(zenko_core::PROVIDER_ID_QWEN);
+        let q_body = build_request_body_for_descriptor(qwen.dialect, qwen, &req);
+        assert_eq!(q_body["enable_thinking"], Value::Bool(true));
+        assert_eq!(
+            q_body["messages"][0]["content"][0]["cache_control"]["type"],
+            Value::String("ephemeral".into())
+        );
+        assert_eq!(
+            q_body["messages"][2]["content"],
+            Value::String("Done!".into())
+        );
+
+        // Self-hosted vLLM/SGLang/llama.cpp receives RFC 2104 cache_salt + lmcache.skip_save
+        let custom = find_provider("custom");
+        let c_body = build_request_body_for_descriptor(custom.dialect, custom, &req);
+        assert_eq!(c_body["cache_salt"], Value::String("salt_deadbeef12345678".into()));
+        assert_eq!(
+            c_body["kv_transfer_params"]["lmcache.skip_save"],
+            Value::Bool(true)
+        );
+
+        // OpenAI emits prompt_cache_retention when requested and omits self-hosted cache_salt
+        let oai = find_provider("openai");
+        let o_body = build_request_body_for_descriptor(oai.dialect, oai, &req);
+        assert_eq!(o_body["prompt_cache_retention"], Value::String("24h".into()));
+        assert!(o_body.get("cache_salt").is_none());
     }
 }

@@ -473,22 +473,35 @@ impl Tool for ContextInspectTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_CONTEXT_INSPECT.into(),
-            description: "Inspect live token budget (`summary`), top token hogs (`attribution`), compaction horizon & security stats (`forecast`), queue focused compaction (`compact_focus`), manage turn-bounded context pins (`pin`, `unpin`, `list_pins`), trigger a zero-LLM Markovian horizon reset (`markov_reset`), export a universal handoff packet (`handoff`), pass `query` for ranked retrieval, or set `include_audit=true`.".into(),
+            description: "Inspect live token budget (`summary`), top token hogs (`attribution`), compaction horizon & security stats (`forecast`), queue focused compaction (`compact_focus`), manage turn-bounded context pins (`pin`, `unpin`, `list_pins`), trigger a zero-LLM Markovian horizon reset (`markov_reset`), export a universal handoff packet (`handoff`), run 10-layer semantic erasure with HMAC receipt (`forget`), manage domain synonym glossary links (`glossary_link`, `glossary_list`), pass `query` for ranked retrieval, or set `include_audit=true`.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
                         "enum": zenko_core::CONTEXT_INSPECT_ACTIONS,
-                        "description": "Mode: `summary` (default), `attribution`, `forecast`, `compact_focus`, `pin`, `unpin`, `list_pins`, `markov_reset`, or `handoff`."
+                        "description": "Mode: `summary` (default), `attribution`, `forecast`, `compact_focus`, `pin`, `unpin`, `list_pins`, `markov_reset`, `handoff`, `forget`, `glossary_link`, or `glossary_list`."
                     },
                     "target": {
                         "type": "string",
-                        "description": "File path or invariant key for `pin` / `unpin`."
+                        "description": "File path or invariant key for `pin` / `unpin`, or target term for `glossary_link`."
+                    },
+                    "source": {
+                        "type": "string",
+                        "description": "Source term/acronym for `glossary_link` (e.g. `k8s`)."
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["synonym_of", "defines", "related_to"],
+                        "description": "Edge type for `glossary_link` (default: `synonym_of`)."
+                    },
+                    "dry_run": {
+                        "type": "boolean",
+                        "description": "When true for `forget`, previews matches across all 10 layers without mutating storage."
                     },
                     "reason": {
                         "type": "string",
-                        "description": "Optional rationale stored with `pin`."
+                        "description": "Optional rationale stored with `pin` or `forget`."
                     },
                     "ttl_turns": {
                         "type": "integer",
@@ -647,6 +660,109 @@ impl Tool for ContextInspectTool {
                     is_error: false,
                     diff: None,
                     metadata: serde_json::to_value(&packet).ok(),
+                });
+            }
+            "forget" => {
+                let query = args
+                    .get("query")
+                    .or_else(|| args.get("target"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ZenkoError::Tool("`forget` requires a non-empty `query` string.".into())
+                    })?;
+                let reason = args
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let dry_run = args
+                    .get("dry_run")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let receipt = self
+                    .bridge
+                    .forget_semantic(&ctx.session_id, query, reason, dry_run)
+                    .await?;
+                let mode_tag = match receipt.dry_run {
+                    true => "DRY-RUN PREVIEW",
+                    false => "EXECUTED",
+                };
+                let mut lines = vec![format!(
+                    "10-Layer Semantic Erasure [{mode_tag}] · receipt `{}` · matched={} · scrubbed={} · tombstone={} · zero_residue={} · hmac={}...",
+                    receipt.receipt_id,
+                    receipt.total_matched,
+                    receipt.total_scrubbed,
+                    receipt.tombstone_created,
+                    receipt.zero_residue_verified,
+                    receipt.hmac_sha256.get(..16).unwrap_or(&receipt.hmac_sha256)
+                )];
+                for l in &receipt.layers {
+                    if l.matched > 0 || l.scrubbed > 0 {
+                        lines.push(format!(
+                            "- {}: matched={}, scrubbed={}",
+                            l.layer, l.matched, l.scrubbed
+                        ));
+                    }
+                }
+                return Ok(ToolOutput {
+                    content: lines.join("\n"),
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&receipt).ok(),
+                });
+            }
+            "glossary_link" => {
+                let source = args
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ZenkoError::Tool("`glossary_link` requires a non-empty `source` term.".into())
+                    })?;
+                let target = args
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ZenkoError::Tool("`glossary_link` requires a non-empty `target` term.".into())
+                    })?;
+                let kind = args
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .map(zenko_core::GlossaryLinkKind::parse)
+                    .unwrap_or(zenko_core::GlossaryLinkKind::SynonymOf);
+                let link = self.bridge.register_glossary_link(source, target, kind)?;
+                return Ok(ToolOutput {
+                    content: format!(
+                        "Linked glossary term `{}` --[{}]--> `{}`.",
+                        link.source,
+                        link.kind.as_str(),
+                        link.target
+                    ),
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&link).ok(),
+                });
+            }
+            "glossary_list" => {
+                let links = self.bridge.list_glossary_links();
+                let content = match links.is_empty() {
+                    true => "GlossaryGraph is empty. Use `action=\"glossary_link\"` to register domain acronyms/synonyms.".into(),
+                    false => links
+                        .iter()
+                        .map(|l| format!("- `{}` --[{}]--> `{}`", l.source, l.kind.as_str(), l.target))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                };
+                return Ok(ToolOutput {
+                    content,
+                    is_error: false,
+                    diff: None,
+                    metadata: Some(json!({ "links": links })),
                 });
             }
             "compact_focus" => {

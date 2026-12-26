@@ -2210,6 +2210,10 @@ impl AgentRuntime {
                         prompt_cache_key: Some(prefix_eval.prompt_cache_key),
                         output_schema: opts.output_schema.clone(),
                         disable_strict_schemas: false,
+                        cache_salt: Some(self.session_kv_cache_salt(&session_id, &model)),
+                        skip_kv_cache_save: self.is_session_untrusted_tainted(&session_id)
+                            || self.session_quarantined_count(&session_id) > 0,
+                        prompt_cache_ttl: cfg.provider.prompt_cache_ttl.clone(),
                     };
 
                     let wire_req_meta = match wire_debug_enabled() {
@@ -4339,6 +4343,10 @@ impl AgentRuntime {
                     prompt_cache_key: last_prompt_cache_key.clone(),
                     output_schema: opts.output_schema.clone(),
                     disable_strict_schemas: false,
+                    cache_salt: Some(self.session_kv_cache_salt(&session_id, &model)),
+                    skip_kv_cache_save: self.is_session_untrusted_tainted(&session_id)
+                        || self.session_quarantined_count(&session_id) > 0,
+                    prompt_cache_ttl: cfg.provider.prompt_cache_ttl.clone(),
                 };
                 match self
                     .stream_chat_with_fallbacks_excluding(

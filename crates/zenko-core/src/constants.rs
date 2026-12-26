@@ -3458,6 +3458,7 @@ pub const VAULT_KEY_XAI: &str = "XAI_API_KEY";
 pub const VAULT_KEY_FIREWORKS: &str = "FIREWORKS_API_KEY";
 pub const VAULT_KEY_TOGETHER: &str = "TOGETHER_API_KEY";
 pub const VAULT_KEY_ZAI: &str = "ZAI_API_KEY";
+pub const VAULT_KEY_QWEN: &str = "QWEN_API_KEY";
 pub const VAULT_KEY_OLLAMA: &str = "OLLAMA_API_KEY";
 pub const VAULT_KEY_LLAMA_CPP: &str = "LLAMA_CPP_API_KEY";
 pub const VAULT_KEY_CUSTOM_PROVIDER: &str = "CUSTOM_PROVIDER_API_KEY";
@@ -3494,6 +3495,8 @@ pub const ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS: &[&str] = &[
 pub const PROVIDER_ID_OPENAI_CODEX: &str = "openai_codex";
 pub const PROVIDER_ID_GEMINI: &str = "gemini";
 pub const PROVIDER_ID_MISTRAL: &str = "mistral";
+pub const PROVIDER_ID_QWEN: &str = "qwen";
+pub const QWEN_DEFAULT_BASE_URL: &str = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1";
 pub const PROVIDER_ID_LLAMA_CPP: &str = "llama_cpp";
 pub const LLAMA_CPP_DEFAULT_BASE_URL: &str = "http://127.0.0.1:8080/v1";
 pub const LLAMA_CPP_PROPS_TIMEOUT_SECS: u64 = 3;
@@ -5942,7 +5945,24 @@ pub const CONTEXT_INSPECT_ACTIONS: &[&str] = &[
     "list_pins",
     "markov_reset",
     "handoff",
+    "forget",
+    "glossary_link",
+    "glossary_list",
 ];
+
+/// LATTICE Wave B: 10-layer ErasureCoordinator, RFC 2104 `cache_salt`, FastCDC-2020 & GlossaryGraph.
+pub const ERASURE_MARKER_PREFIX: &str = "[zenko_erased";
+pub const ERASURE_SIGNING_KEY_KV: &str = "erasure_receipt_signing_key_v1";
+pub const ERASURE_MAX_DISK_FILES: usize = 256;
+pub const CACHE_SALT_SIGNING_KEY_KV: &str = "kv_cache_salt_signing_key_v1";
+pub const GLOSSARY_KV_STATE_KEY: &str = "glossary_graph_v1";
+pub const GLOSSARY_MAX_LINKS: usize = 1_024;
+pub const GLOSSARY_MAX_EXPANSIONS: usize = 8;
+pub const PREFIX_CDC_DELTA_REF_MARKER: &str = "[zenko_cdc_delta_ref";
+pub const FASTCDC_MIN_CHUNK_BYTES: usize = 256;
+pub const FASTCDC_AVG_CHUNK_BYTES: usize = 768;
+pub const FASTCDC_MAX_CHUNK_BYTES: usize = 2_048;
+pub const FASTCDC_MIN_FILE_BYTES: usize = 2_048;
 pub const OKF_KEY_GENERATED: &str = "generated";
 pub const OKF_KEY_GENERATED_AT: &str = "generated_at";
 pub const REPO_MAP_DEFAULT_TOKEN_BUDGET: usize = 1_800;

@@ -37,6 +37,7 @@ pub enum SecurityAuditEventKind {
     ApprovalRejected,
     SubagentSpawned,
     SubagentCompleted,
+    SemanticErased,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

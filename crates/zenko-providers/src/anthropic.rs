@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use tokio::sync::mpsc;
 use zenko_core::{
-    ANTHROPIC_CACHE_TTL_5M, ChatRequest, EventRole, LlmDelta, ReasoningEffort, Result, ToolCall,
-    ToolSpec, UsageStats, ZenkoError,
+    ANTHROPIC_CACHE_TTL_1H, ANTHROPIC_CACHE_TTL_5M, ChatRequest, EventRole, LlmDelta,
+    ReasoningEffort, Result, ToolCall, ToolSpec, UsageStats, ZenkoError,
 };
 
 fn thinking_budget_for_effort(effort: ReasoningEffort, max_tokens: u32) -> Option<u32> {
@@ -30,8 +30,12 @@ fn thinking_budget_for_effort(effort: ReasoningEffort, max_tokens: u32) -> Optio
     (ceiling >= 1_024).then(|| desired.min(ceiling))
 }
 
-fn cache_control_ephemeral() -> Value {
-    json!({ "type": "ephemeral", "ttl": ANTHROPIC_CACHE_TTL_5M })
+fn cache_control_ephemeral(ttl_opt: Option<&str>) -> Value {
+    let ttl = match ttl_opt.map(str::trim) {
+        Some(ANTHROPIC_CACHE_TTL_1H) => ANTHROPIC_CACHE_TTL_1H,
+        _ => ANTHROPIC_CACHE_TTL_5M,
+    };
+    json!({ "type": "ephemeral", "ttl": ttl })
 }
 
 fn push_anthropic_role_blocks(
@@ -185,7 +189,10 @@ pub fn build_anthropic_request_body(req: &ChatRequest) -> Value {
             .and_then(|arr| arr.last_mut())
             .and_then(Value::as_object_mut)
         {
-            last_block.insert("cache_control".into(), cache_control_ephemeral());
+            last_block.insert(
+                "cache_control".into(),
+                cache_control_ephemeral(req.prompt_cache_ttl.as_deref()),
+            );
         }
     }
 
@@ -219,7 +226,10 @@ pub fn build_anthropic_request_body(req: &ChatRequest) -> Value {
         if req.enable_prompt_caching
             && let Some(m) = blk.as_object_mut()
         {
-            m.insert("cache_control".into(), cache_control_ephemeral());
+            m.insert(
+                "cache_control".into(),
+                cache_control_ephemeral(req.prompt_cache_ttl.as_deref()),
+            );
         }
         sys_parts.push(blk);
     }
@@ -242,13 +252,16 @@ pub fn build_anthropic_request_body(req: &ChatRequest) -> Value {
                 let mut tool_val = json!({
                     "name": t.name,
                     "description": t.description,
-                    "input_schema": sanitize_tool_parameters(&t.parameters, false),
+                    "input_schema": canonicalize_json_value(&sanitize_tool_parameters(&t.parameters, false)),
                 });
                 if req.enable_prompt_caching
                     && idx == last_idx
                     && let Some(m) = tool_val.as_object_mut()
                 {
-                    m.insert("cache_control".into(), cache_control_ephemeral());
+                    m.insert(
+                        "cache_control".into(),
+                        cache_control_ephemeral(req.prompt_cache_ttl.as_deref()),
+                    );
                 }
                 tool_val
             })
@@ -658,6 +671,9 @@ mod tests {
             prompt_cache_key: None,
             output_schema: None,
             disable_strict_schemas: false,
+            cache_salt: None,
+            skip_kv_cache_save: false,
+            prompt_cache_ttl: None,
         };
 
         let body = build_anthropic_request_body(&req);
@@ -675,6 +691,13 @@ mod tests {
         assert_eq!(msgs[2]["role"], "user");
         assert_eq!(msgs[2]["content"][0]["type"], "tool_result");
         assert_eq!(msgs[2]["content"][1]["type"], "text");
+
+        // Verify explicit 1h prompt_cache_ttl override propagates to cache_control breakpoints
+        let mut req_1h = req;
+        req_1h.prompt_cache_ttl = Some("1h".into());
+        let body_1h = build_anthropic_request_body(&req_1h);
+        assert_eq!(body_1h["system"][0]["cache_control"]["ttl"], "1h");
+        assert_eq!(body_1h["tools"][0]["cache_control"]["ttl"], "1h");
     }
 
     #[tokio::test]

@@ -224,6 +224,10 @@ pub struct ProviderConfig {
     /// `max`=Max). `None` delegates to Zenko's adaptive orchestrator (`Auto`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<crate::types::ReasoningEffort>,
+    /// Optional provider prompt-cache TTL / retention hint (e.g. Anthropic `"5m"` | `"1h"`,
+    /// OpenAI `"24h"` | `"in_memory"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_ttl: Option<String>,
     /// User-configured managed local model launchers (`llama_cpp`, `ollama`, `custom`)
     /// so selecting a local model automatically starts its server script and stops the previous one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -410,6 +414,7 @@ impl Default for ProviderConfig {
             temperature: default_temperature(),
             max_tokens: default_max_tokens(),
             reasoning_effort: None,
+            prompt_cache_ttl: None,
             local_runtimes: Vec::new(),
         }
     }

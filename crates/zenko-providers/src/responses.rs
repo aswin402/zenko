@@ -254,6 +254,15 @@ pub fn build_responses_request_body_with_reasoning(
         {
             obj.insert("prompt_cache_key".into(), Value::String(key.clone()));
         }
+        if req.enable_prompt_caching
+            && let Some(ref ttl) = req.prompt_cache_ttl
+            && matches!(ttl.trim(), "24h" | "in_memory")
+        {
+            obj.insert(
+                "prompt_cache_retention".into(),
+                Value::String(ttl.trim().to_string()),
+            );
+        }
     }
 
     body
@@ -817,6 +826,9 @@ mod tests {
             prompt_cache_key: Some("zenko:s1".into()),
             output_schema: None,
             disable_strict_schemas: false,
+            cache_salt: None,
+            skip_kv_cache_save: false,
+            prompt_cache_ttl: None,
         };
 
         let body = build_responses_request_body(&req);
@@ -1104,6 +1116,9 @@ mod tests {
                 "required": ["verdict"]
             })),
             disable_strict_schemas: false,
+            cache_salt: None,
+            skip_kv_cache_save: false,
+            prompt_cache_ttl: None,
         };
         let body = build_responses_request_body(&req);
         let tools = body["tools"].as_array().expect("tools");

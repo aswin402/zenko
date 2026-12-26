@@ -4,6 +4,23 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.313] - 2026-12-26
+
+Shipped **LATTICE Wave B — 10-Layer Signed Semantic Erasure, Provider Wire Hygiene & FastCDC-2020 / Union-Find Glossary** (100% pure Rust, zero new crates, zero regex, zero production `.unwrap()`).
+
+### 10-Layer `ErasureCoordinator` & Vault-HMAC Signed `ErasureReceipt` (`crates/zenko-core/src/{audit_chain,constants,traits,types}.rs`, `crates/zenko-memory/src/sqlite/memories.rs`, `crates/zenko-runtime/src/{erasure,runtime/mod,runtime/bridges}.rs`, `crates/zenko-tools/src/{context_tools,jargon_aligner,read_cache}.rs`, `crates/zenko-webui/src/{lib,api/memory_skills_automation}.rs`)
+- **Coordinated 10-Layer Semantic Scrub (`execute_ten_layer_erasure`):** Atomically scrubs matching topics across all 5 durable SQLite layers (`memory_entries` + FTS5/vectors, `memory_faqs`, `session_vars`, in-place DAG-safe `session_events` + FTS5 + `session_archives`, and `context_relations`/`context_aliases`/`context_tier_cache`/`tool_jargon_aliases`), zero-overwrites + unlinks matching `artifacts/` & `ccr/` files, redacts lines in Brain/Hub Wiki & OKF Knowledge docs, clears in-memory session/read/dedup/jargon/glossary caches, inserts a Dream-honored `SuppressionTombstone`, and appends a hash-chained `SecurityAuditEventKind::SemanticErased` entry storing only the SHA-256 of the query.
+- **Post-Scrub Zero-Residue Proof & HMAC Receipt:** Re-verifies zero remaining SQLite and disk matches (`zero_residue_verified`), signs every `ErasureReceipt` with RFC 2104 HMAC-SHA256 (`verify_erasure_receipt_hmac`), and exposes both dry-run preview and live scrub via `context_inspect(action="forget")` and `POST /api/memory/forget`.
+
+### Provider Wire Hygiene (`crates/zenko-core/src/{config,constants,registry,types}.rs`, `crates/zenko-providers/src/{dialect,anthropic,responses}.rs`, `crates/zenko-runtime/src/{dream,runtime/mod,runtime/turn}.rs`)
+- **Qwen (DashScope) Native Descriptor & Hygiene:** Added declarative `PROVIDER_ID_QWEN` to `PROVIDER_REGISTRY` with automatic empty `<think></think>` scaffold stripping, explicit `enable_thinking`, and system/pre-tail/midpoint `cache_control` breakpoints.
+- **CVE-2025-46570 KV-Cache Isolation & TTL Controls:** Added deterministic RFC 2104 HMAC-SHA256 `cache_salt` and `kv_transfer_params.lmcache.skip_save` emission for self-hosted OpenAI-compatible endpoints (`custom`, `ollama`, `llama_cpp`), configurable `ProviderConfig.prompt_cache_ttl` supporting Anthropic `"5m"`/`"1h"` breakpoints and OpenAI `prompt_cache_retention` (`"24h"`/`"in_memory"`), plus deterministic canonicalized Anthropic `input_schema` serialization.
+
+### Sequence-Aligned Zone-0 Volatility Hoisting, FastCDC-2020 Aliasing & Union-Find `GlossaryGraph` (`crates/zenko-runtime/src/prefix_cache.rs`, `crates/zenko-memory/src/glossary.rs`, `crates/zenko-runtime/src/runtime/{mod,bridges}.rs`, `crates/zenko-tools/src/context_tools.rs`)
+- **Upgraded Turn-1 Byte DFA & Shift-Proof Turn >= 2 Diff:** Extended zero-regex Zone-0 hoisting to catch 3-part base64url JWTs (`eyJ...`), context-keyed 10/13-digit Unix epochs, and high-entropy hex nonces (`H/4 > 0.775`, strictly sparing Git SHAs & Merkle hashes), and upgraded Turn >= 2 diffing with `similar::TextDiff` + shift-proof `(left, right)` neighbor anchors so variable-length dynamic header mutations keep Zone-0 byte-identical.
+- **Pure-Rust FastCDC-2020 Partial-Edit Aliasing:** Added a compile-time SplitMix64 Gear chunker (`fastcdc_chunk_lines` / `render_fastcdc_partial_alias`) emitting `[zenko_cdc_delta_ref ...]` aliases on heavily edited files (`>= 2 KB`) whenever unchanged content-defined chunks remain live in the prompt prefix.
+- **SQLite-Persisted Union-Find `GlossaryGraph`:** Zero-embedding path-compressed Union-Find synonym & 1-hop relation graph (`context_inspect(action="glossary_link"|"glossary_list")`, persisted in SQLite `kv_state`), wired directly into `retrieve_ranked_context` and `tool_search` query expansion.
+
 ## [0.1.312] - 2026-12-26
 
 Shipped **LATTICE Wave A — Lossless Multimodal Tiering, Ski-Rental Thinking Control, Self-Healing Loop Detour Folding & Context Pinning/Reset** (100% pure Rust, zero new crates, zero regex, zero production `.unwrap()`).

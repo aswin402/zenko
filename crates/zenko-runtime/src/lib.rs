@@ -11,6 +11,7 @@ pub mod context_bench;
 pub mod context_engine;
 pub mod dream;
 pub mod economy;
+pub mod erasure;
 pub mod eval;
 pub mod export;
 pub mod file_state;

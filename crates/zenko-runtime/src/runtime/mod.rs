@@ -637,6 +637,7 @@ pub struct AgentRuntime {
     pub tool_health: Arc<zenko_tools::ToolHealthTracker>,
     pub read_cache: Arc<zenko_tools::WriteEpochReadCache>,
     pub jargon_aligner: Arc<zenko_tools::JargonAligner>,
+    pub glossary: Arc<Mutex<zenko_memory::GlossaryGraph>>,
     pub tool_graph: Arc<zenko_tools::ToolTransitionGraph>,
     pub pty: Arc<PtySessionManager>,
     os_sandbox: Arc<AtomicBool>,
@@ -870,6 +871,14 @@ impl AgentRuntime {
         if let Ok(Some(metric_json)) = store.get_kv(zenko_core::TOOL_JARGON_STATE_KV_KEY) {
             let _ = jargon_aligner.import_metric_state_json(&metric_json);
         }
+        let glossary = Arc::new(Mutex::new(
+            store
+                .get_kv(zenko_core::GLOSSARY_KV_STATE_KEY)
+                .ok()
+                .flatten()
+                .map(|raw| zenko_memory::GlossaryGraph::from_json(&raw))
+                .unwrap_or_default(),
+        ));
         let tool_graph = Arc::new(zenko_tools::ToolTransitionGraph::new());
         if let Ok(rows) = store.list_tool_transitions() {
             tool_graph.hydrate_from_records(&rows);
@@ -910,6 +919,7 @@ impl AgentRuntime {
             tool_health,
             read_cache: Arc::new(zenko_tools::WriteEpochReadCache::new()),
             jargon_aligner,
+            glossary,
             tool_graph,
             pty,
             os_sandbox,
@@ -3748,6 +3758,178 @@ impl AgentRuntime {
         })
     }
 
+    /// Loads or deterministically provisions a persisted 32-byte key in SQLite `kv_state`
+    /// (with Vault priority when available) for HMAC-SHA256 signing without hardcoding secrets.
+    fn persisted_signing_key(&self, kv_key: &str) -> Vec<u8> {
+        if let Ok(Some(v)) = self.vault.get(kv_key)
+            && !v.trim().is_empty()
+        {
+            return v.as_bytes().to_vec();
+        }
+        if let Ok(Some(existing)) = self.store.get_kv(kv_key)
+            && !existing.trim().is_empty()
+        {
+            return existing.into_bytes();
+        }
+        let generated = format!("{}{}", new_id(), new_id());
+        let _ = self.store.set_kv(kv_key, &generated);
+        generated.into_bytes()
+    }
+
+    /// Computes a deterministic per-session RFC 2104 HMAC-SHA256 `cache_salt` isolating KV cache
+    /// slots across sessions on self-hosted OpenAI-compatible engines (CVE-2025-46570).
+    pub(crate) fn session_kv_cache_salt(&self, session_id: &str, model_id: &str) -> String {
+        let key = self.persisted_signing_key(zenko_core::CACHE_SALT_SIGNING_KEY_KV);
+        zenko_core::compute_kv_cache_salt(&key, session_id, model_id)
+    }
+
+    /// Clears output deduplicators across all active sessions (used by 10-layer erasure).
+    pub(crate) fn clear_all_output_dedups(&self) -> usize {
+        let Ok(map) = self.session_controls.lock() else {
+            return 0;
+        };
+        let mut count = 0usize;
+        for ctrl in map.values() {
+            if let Ok(mut dedup) = ctrl.output_dedup.lock() {
+                dedup.clear();
+                count = count.saturating_add(1);
+            }
+        }
+        count
+    }
+
+    /// Executes Zenko's 10-layer semantic `ErasureCoordinator` (`dry_run` preview or live scrub),
+    /// verifying zero residue and returning a Vault-HMAC signed `ErasureReceipt`.
+    pub async fn forget_semantic(
+        &self,
+        session_id: &str,
+        query: &str,
+        reason: &str,
+        dry_run: bool,
+    ) -> Result<zenko_core::ErasureReceipt> {
+        let cfg = self.config();
+        let data_dir = cfg.resolved_data_dir();
+        let workspace_dir = self.session_workspace_dir(session_id);
+        let hub_dir = cfg.resolved_hub_dir();
+        let signing_key = self.persisted_signing_key(zenko_core::ERASURE_SIGNING_KEY_KV);
+        let ctx = crate::erasure::ErasureContext {
+            store: &self.store,
+            security_audit: &self.security_audit,
+            data_dir: &data_dir,
+            workspace_dir: &workspace_dir,
+            hub_dir: &hub_dir,
+            signing_key: &signing_key,
+            session_id,
+        };
+        let receipt = crate::erasure::execute_ten_layer_erasure(
+            &ctx,
+            query,
+            reason,
+            dry_run,
+            |q, is_dry| {
+                let mut matched = 0usize;
+                let mut scrubbed = 0usize;
+                if let Ok(mut g) = self.glossary.lock() {
+                    if is_dry {
+                        let lower = q.trim().to_ascii_lowercase();
+                        matched = matched.saturating_add(
+                            g.links()
+                                .iter()
+                                .filter(|l| l.source.contains(&lower) || l.target.contains(&lower))
+                                .count(),
+                        );
+                    } else {
+                        let rem = g.remove_matching(q);
+                        matched = matched.saturating_add(rem);
+                        scrubbed = scrubbed.saturating_add(rem);
+                        if rem > 0
+                            && let Some(json) = g.to_json()
+                        {
+                            let _ = self.store.set_kv(zenko_core::GLOSSARY_KV_STATE_KEY, &json);
+                        }
+                    }
+                }
+                if !is_dry {
+                    let pfx = self.prefix_cache.clear_all_sessions();
+                    let rcache = self.read_cache.clear_all();
+                    let dedup = self.clear_all_output_dedups();
+                    let jargon = self.jargon_aligner.remove_matching_stems(q);
+                    if let Ok(mut snaps) = self.frozen_snapshots.lock() {
+                        snaps.clear();
+                    }
+                    let extra = pfx
+                        .saturating_add(rcache)
+                        .saturating_add(dedup)
+                        .saturating_add(jargon);
+                    matched = matched.saturating_add(extra);
+                    scrubbed = scrubbed.saturating_add(extra);
+                }
+                crate::erasure::MemoryCacheScrubCounts { matched, scrubbed }
+            },
+        )?;
+        if !dry_run {
+            self.broadcast_memory_delta(format!(
+                "10-layer semantic erasure completed (receipt `{}` · scrubbed={}).",
+                receipt.receipt_id, receipt.total_scrubbed
+            ));
+        }
+        Ok(receipt)
+    }
+
+    /// Registers a zero-embedding domain synonym/definition/relation edge in `GlossaryGraph`
+    /// and persists it cleanly to SQLite `kv_state`.
+    pub fn register_glossary_link(
+        &self,
+        source: &str,
+        target: &str,
+        kind: zenko_core::GlossaryLinkKind,
+    ) -> Result<zenko_core::GlossaryLink> {
+        let link = {
+            let mut guard = self
+                .glossary
+                .lock()
+                .map_err(|_| ZenkoError::Tool("glossary lock poisoned".into()))?;
+            let added = guard.add_link(source, target, kind).ok_or_else(|| {
+                ZenkoError::Tool("source and target must be non-empty distinct terms".into())
+            })?;
+            if let Some(json) = guard.to_json() {
+                let _ = self.store.set_kv(zenko_core::GLOSSARY_KV_STATE_KEY, &json);
+            }
+            added
+        };
+        Ok(link)
+    }
+
+    /// Lists all active domain links in `GlossaryGraph`.
+    pub fn list_glossary_links(&self) -> Vec<zenko_core::GlossaryLink> {
+        self.glossary
+            .lock()
+            .map(|g| g.links())
+            .unwrap_or_default()
+    }
+
+    /// Appends canonical Union-Find synonyms & 1-hop related terms from `GlossaryGraph` to `query`.
+    pub fn expand_query_with_glossary(&self, query: &str) -> String {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        let terms: Vec<String> = self
+            .glossary
+            .lock()
+            .map(|g| {
+                g.expand_query_terms(trimmed, zenko_core::GLOSSARY_MAX_EXPANSIONS)
+                    .into_iter()
+                    .map(|(t, _)| t)
+                    .collect()
+            })
+            .unwrap_or_default();
+        match terms.is_empty() {
+            true => trimmed.to_string(),
+            false => format!("{trimmed} {}", terms.join(" ")),
+        }
+    }
+
     /// Runs the modular Context Retrieval Engine across Repo Project Brain, Personal Hub Wiki,
     /// OKF Knowledge Catalog, Scoped/Global SQLite Memories, and Progressive Skills.
     pub async fn retrieve_ranked_context(
@@ -3782,7 +3964,7 @@ impl AgentRuntime {
             .into_iter()
             .rev()
             .collect();
-        let q = query.to_string();
+        let q = self.expand_query_with_glossary(query);
         tokio::task::spawn_blocking(move || {
             let mgr = SnapshotManager::new(&data_dir, &workspace_dir).with_hub_dir(&hub_dir);
             crate::context_engine::retrieve_ranked_context_with_history(
@@ -4570,6 +4752,9 @@ impl AgentRuntime {
             prompt_cache_key: None,
             output_schema: None,
             disable_strict_schemas: false,
+            cache_salt: None,
+            skip_kv_cache_save: false,
+            prompt_cache_ttl: None,
         };
 
         let out = tokio::time::timeout(Duration::from_secs(10), async {
@@ -4757,6 +4942,9 @@ impl AgentRuntime {
             prompt_cache_key: None,
             output_schema: None,
             disable_strict_schemas: false,
+            cache_salt: None,
+            skip_kv_cache_save: false,
+            prompt_cache_ttl: None,
         };
 
         let cancel = CancellationToken::new();
@@ -4872,6 +5060,9 @@ impl AgentRuntime {
             prompt_cache_key: None,
             output_schema: None,
             disable_strict_schemas: false,
+            cache_salt: None,
+            skip_kv_cache_save: false,
+            prompt_cache_ttl: None,
         };
 
         let llm_attempt = tokio::time::timeout(Duration::from_secs(45), async {

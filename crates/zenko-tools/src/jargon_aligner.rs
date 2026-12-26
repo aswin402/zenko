@@ -574,6 +574,22 @@ impl JargonAligner {
         self.inner.read().map(|g| g.centroids.len()).unwrap_or(0)
     }
 
+    /// Removes learned jargon stems matching `needle` (case-insensitive) for semantic erasure.
+    pub fn remove_matching_stems(&self, needle: &str) -> usize {
+        let q = needle.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return 0;
+        }
+        let Ok(mut guard) = self.inner.write() else {
+            return 0;
+        };
+        let before = guard.aliases.len();
+        guard
+            .aliases
+            .retain(|stem, _| !stem.to_ascii_lowercase().contains(&q));
+        before.saturating_sub(guard.aliases.len())
+    }
+
     /// Returns top learned OOV-IDF jargon aliases ordered by verified positive support.
     pub fn list_aliases(&self, limit: usize) -> Vec<ToolJargonAliasRecord> {
         let now = Utc::now();

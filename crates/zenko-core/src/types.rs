@@ -1174,6 +1174,17 @@ pub struct ChatRequest {
     /// or `response_format` with HTTP 400/422.
     #[serde(default)]
     pub disable_strict_schemas: bool,
+    /// RFC 2104 HMAC-SHA256 tenant/session KV-cache isolation salt (`cache_salt`, CVE-2025-46570)
+    /// for vLLM / SGLang / LMCache backends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_salt: Option<String>,
+    /// When true (session untrusted-tainted or quarantined), signals LMCache `lmcache.skip_save`
+    /// so poisoned content is never persisted into shared KV cache storage.
+    #[serde(default)]
+    pub skip_kv_cache_save: bool,
+    /// Optional provider prompt-cache TTL / retention hint (`"5m"`, `"1h"`, `"24h"`, `"in_memory"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_ttl: Option<String>,
 }
 
 fn default_req_true() -> bool {
@@ -11906,4 +11917,71 @@ pub struct UniversalHandoffPacket {
     #[serde(default)]
     pub session_var_keys: Vec<String>,
     pub markdown: String,
+}
+
+/// Computes a deterministic RFC 2104 HMAC-SHA256 KV-cache isolation salt (`cache_salt`)
+/// mitigating CVE-2025-46570 cross-session / cross-tenant KV prefix timing leaks.
+pub fn compute_kv_cache_salt(signing_key: &[u8], session_id: &str, model_id: &str) -> String {
+    let payload = format!("zenko-kv-salt-v1|{session_id}|{model_id}");
+    let mac = crate::security::hmac_sha256_bytes(signing_key, payload.as_bytes());
+    let full = hex::encode(mac);
+    full.get(..32).unwrap_or(&full).to_string()
+}
+
+/// Per-layer scrub tally inside a signed multi-layer `ErasureReceipt`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ErasureLayerSummary {
+    pub layer: String,
+    pub matched: usize,
+    pub scrubbed: usize,
+}
+
+/// Cryptographically signed multi-layer semantic erasure receipt (`ErasureCoordinator`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ErasureReceipt {
+    pub receipt_id: String,
+    pub query: String,
+    pub reason: String,
+    pub dry_run: bool,
+    pub layers: Vec<ErasureLayerSummary>,
+    pub total_matched: usize,
+    pub total_scrubbed: usize,
+    pub tombstone_created: bool,
+    pub zero_residue_verified: bool,
+    pub hmac_sha256: String,
+    pub timestamp: DateTime<Utc>,
+}
+
+/// Edge type for Zenko's zero-embedding Union-Find `GlossaryGraph`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GlossaryLinkKind {
+    SynonymOf,
+    Defines,
+    RelatedTo,
+}
+
+impl GlossaryLinkKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SynonymOf => "synonym_of",
+            Self::Defines => "defines",
+            Self::RelatedTo => "related_to",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "synonym" | "synonym_of" | "alias" | "aka" => Self::SynonymOf,
+            "defines" | "definition" | "means" => Self::Defines,
+            _ => Self::RelatedTo,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GlossaryLink {
+    pub source: String,
+    pub target: String,
+    pub kind: GlossaryLinkKind,
 }

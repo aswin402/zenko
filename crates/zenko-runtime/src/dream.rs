@@ -966,6 +966,9 @@ async fn execute_dream_stages(
         prompt_cache_key: None,
         output_schema: None,
         disable_strict_schemas: false,
+        cache_salt: None,
+        skip_kv_cache_save: false,
+        prompt_cache_ttl: None,
     };
 
     let llm_out = tokio::time::timeout(std::time::Duration::from_secs(60), async {
