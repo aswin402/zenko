@@ -5,8 +5,9 @@
 use super::*;
 use std::collections::HashSet;
 use zenko_core::{
-    HOST_MAX_APPS, HOST_MAX_DIRS, HOST_MAX_PATTERNS, HostApp, HostAppCategory, HostAppPattern,
-    HostDirBookmark, HostDirSource, HostDirTrustTier, HostProfile, HostSnapshot,
+    HOST_APP_PATTERN_MAX_NOTES_BYTES, HOST_MAX_APPS, HOST_MAX_DIRS, HOST_MAX_PATTERNS, HostApp,
+    HostAppCategory, HostAppPattern, HostDirBookmark, HostDirSource, HostDirTrustTier, HostProfile,
+    HostSnapshot, compact_preview,
 };
 
 const HOST_PROFILE_ROW_ID: &str = "singleton";
@@ -723,6 +724,46 @@ impl SqliteStore {
                 row_to_host_pattern,
             )
             .optional()
+        })
+    }
+
+    /// Appends a verified, deduplicated, bounded note to an existing `host_app_patterns` row
+    /// without altering `success_count` / `fail_count`. Returns `true` when notes changed.
+    pub fn enrich_host_app_pattern_notes(&self, intent_key: &str, note: &str) -> Result<bool> {
+        let key = normalize_slug_key(intent_key);
+        let clean_note = note.trim();
+        if key.is_empty() || clean_note.is_empty() {
+            return Ok(false);
+        }
+        let now = Utc::now().to_rfc3339();
+        self.with_conn(|conn| {
+            let existing: Option<String> = conn
+                .query_row(
+                    "SELECT notes FROM host_app_patterns WHERE intent_key = ?1",
+                    params![&key],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(current) = existing else {
+                return Ok(false);
+            };
+            let current_trim = current.trim();
+            if current_trim
+                .to_ascii_lowercase()
+                .contains(&clean_note.to_ascii_lowercase())
+            {
+                return Ok(false);
+            }
+            let combined = match current_trim.is_empty() {
+                true => clean_note.to_string(),
+                false => format!("{current_trim} | {clean_note}"),
+            };
+            let bounded = compact_preview(&combined, HOST_APP_PATTERN_MAX_NOTES_BYTES);
+            conn.execute(
+                "UPDATE host_app_patterns SET notes = ?1, last_used_at = ?2 WHERE intent_key = ?3",
+                params![bounded, now, &key],
+            )?;
+            Ok(true)
         })
     }
 

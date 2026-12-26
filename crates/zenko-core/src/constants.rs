@@ -1291,6 +1291,28 @@ pub const WORKFLOW_RUN_DEFAULT_LIMIT: usize = 32;
 pub const WORKFLOW_RECON_MAX_MATCHES: usize = 2;
 pub const WORKFLOW_MINER_MIN_SESSIONS: usize = 2;
 pub const WORKFLOW_MINER_MAX_TOOL_SUBSET: usize = 8;
+pub const WORKFLOW_MINER_MIN_OP_TOOLS: usize = 2;
+pub const WORKFLOW_MINER_MAX_CHAIN_STEPS: usize = 5;
+pub const WORKFLOW_MINER_MAX_FOLLOWUP_STEPS: usize = 2;
+pub const WORKFLOW_MINER_MAX_TURN_ERRORS: u32 = 2;
+pub const WORKFLOW_MINER_HOST_GLOBAL_SCOPE: &str = "host::global";
+pub const WORKFLOW_MINER_OP_GLOBAL_SCOPE: &str = "op::global";
+/// Declarative set of workspace-tied tools; operational multi-tool chains containing any of
+/// these scope their mined workflow to the active workspace rather than global `<data_dir>`.
+pub const WORKFLOW_MINER_WORKSPACE_SCOPED_TOOLS: &[&str] = &[
+    "git_status",
+    "git_diff",
+    "code_search",
+    "grep_search",
+    "find_files",
+    "arch_map",
+    "symbol_lookup",
+    "repo_map",
+    "apply_patch",
+    "hash_edit",
+    "write_file",
+    "code_refactor",
+];
 pub const WORKFLOW_MAX_PARALLEL_WAVE_STAGES: usize = 6;
 pub const TELEGRAM_CB_WORKFLOW_PREFIX: &str = "wfa";
 pub const DREAM_MAX_PROPOSED_WORKFLOWS: usize = 2;
@@ -4941,6 +4963,51 @@ pub const HOST_PROBE_KV_VERSION_KEY: &str = "host_probe_version";
 pub const HOST_APP_L2_MAX_PATTERNS: usize = 4;
 /// Maximum preview characters for a learned pattern note inside a `zenko://host/apps/<id>` L2 card.
 pub const HOST_APP_PATTERN_NOTE_PREVIEW_CHARS: usize = 320;
+/// Maximum persisted characters stored in `host_app_patterns.notes` when auto-enriching verified
+/// post-launch control hints (keeps L2 cards & `desktop_open` responses compact).
+pub const HOST_APP_PATTERN_MAX_NOTES_BYTES: usize = 640;
+/// Declarative desktop IPC / media / window / audio control binaries eligible for automatic
+/// post-launch pattern note enrichment & operational workflow follow-up mining (zero hardcoding
+/// of specific user applications; companion CLIs are discovered dynamically from `host_apps`).
+pub const HOST_APP_CONTROL_BINS: &[&str] = &[
+    "busctl",
+    "gdbus",
+    "dbus-send",
+    "playerctl",
+    "pactl",
+    "wpctl",
+    "amixer",
+    "wmctrl",
+    "xdotool",
+    "ydotool",
+    "hyprctl",
+    "swaymsg",
+    "qdbus",
+    "qdbus6",
+    "osascript",
+    "open",
+    "xdg-open",
+    "notify-send",
+];
+/// Declarative read-only discovery/status subcommands on desktop control binaries so auto-mining
+/// separates state-changing control commands from post-action verification probes.
+pub const HOST_APP_CONTROL_PROBE_SUBCOMMANDS: &[&str] = &[
+    "list",
+    "status",
+    "get-property",
+    "introspect",
+    "tree",
+    "version",
+    "--version",
+    "-v",
+    "--help",
+    "-h",
+    "help",
+    "inspect",
+    "info",
+    "query",
+    "get",
+];
 pub const HOST_MAX_APPS: usize = 320;
 pub const HOST_MAX_DIRS: usize = 128;
 pub const HOST_MAX_PATTERNS: usize = 128;

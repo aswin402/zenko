@@ -3755,9 +3755,10 @@ impl AgentRuntime {
                                 .record_post_failure_mutation(&session_id, &touched);
                         }
                     }
-                    workflow_trace.record_tool_outcome(
+                    workflow_trace.record_tool_outcome_with_meta(
                         eff_tool_name,
                         eff_tool_args,
+                        done.output.metadata.as_ref(),
                         done.output.is_error,
                     );
                     if cfg.economy.enabled
@@ -4682,8 +4683,14 @@ impl AgentRuntime {
                     &case_trace,
                     &known_secrets,
                 );
-                if turn_tool_errors <= 1
-                    && let Some(draft_wf) = crate::workflow_miner::mine_turn_workflow_trajectory(
+                if turn_tool_errors <= zenko_core::WORKFLOW_MINER_MAX_TURN_ERRORS {
+                    let _ = crate::workflow_miner::enrich_host_pattern_from_trace(
+                        &self.store,
+                        &cfg.policy,
+                        &workflow_trace,
+                        &known_secrets,
+                    );
+                    if let Some(draft_wf) = crate::workflow_miner::mine_turn_workflow_trajectory(
                         &self.store,
                         &cfg.policy,
                         &tool_ctx.data_dir,
@@ -4691,23 +4698,23 @@ impl AgentRuntime {
                         &session_id,
                         &workflow_trace,
                         &known_secrets,
-                    )
-                {
-                    self.notify_workflow_updated(
-                        &draft_wf.slug,
-                        "awm_mined",
-                        draft_wf.status.as_str(),
-                    );
-                    self.emit(AgentEvent::OrchestratorUpdated {
-                        session_id: session_id.clone(),
-                        stage: zenko_core::ORCH_STAGE_WORKFLOW.into(),
-                        tier: orch.triage.tier,
-                        detail: format!(
-                            "AWM auto-mined draft workflow `zenko://workflows/{}` (approve to activate)",
-                            draft_wf.slug
-                        ),
-                        model: None,
-                    });
+                    ) {
+                        self.notify_workflow_updated(
+                            &draft_wf.slug,
+                            "awm_mined",
+                            draft_wf.status.as_str(),
+                        );
+                        self.emit(AgentEvent::OrchestratorUpdated {
+                            session_id: session_id.clone(),
+                            stage: zenko_core::ORCH_STAGE_WORKFLOW.into(),
+                            tier: orch.triage.tier,
+                            detail: format!(
+                                "AWM auto-mined draft workflow `zenko://workflows/{}` (approve to activate)",
+                                draft_wf.slug
+                            ),
+                            model: None,
+                        });
+                    }
                 }
             }
             if ended_with_final_text

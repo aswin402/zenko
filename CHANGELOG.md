@@ -4,6 +4,21 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.318] - 2026-12-26
+
+Shipped **Generalized Operational & Host-App Auto-Workflow Mining (AWM) + Automatic Verified Post-Launch Pattern Enrichment** (zero hardcoding, zero regex, zero `if/else` ladders, zero production `.unwrap()`).
+
+### Generalized Multi-Tool & Host-App Workflow Mining (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-memory/src/sqlite/workflows.rs`, `crates/zenko-runtime/src/{workflow_miner,runtime/turn}.rs`)
+- **Beyond Code-Edit CI Loops (`MinedCandidate` Enum Dispatch):** Extended `TurnWorkflowTrace` and `mine_turn_workflow_trajectory` to mine three clean trajectory families across `>= 2` distinct sessions:
+  1. `CodeVerifyLoop` (existing workspace file edits + safe passing verification gate).
+  2. `HostAppRecipe` (`desktop_open` launches paired with verified follow-up control/verification commands, directory bookmarks, or named intents — mined in **global** `<data_dir>/workflows/` scope so desktop recipes transfer across workspaces, synthesizing `launch` → optional zero-token `Deterministic` control → optional `VerifyGate` stages with multi-word precision triggers and `DerivedFrom` / `AppliesTo` / `RelatedTo` graph links).
+  3. `OperationalChain` (recurring non-code multi-tool pipelines such as `zsearch -> web_fetch -> research_vault` with at least one substantive non-read-only tool, synthesizing 2-stage `gather` → `execute` DAG workflows while filtering pure read-only recon noise).
+- **Structured `HostDesktopOpenOutcome` Metadata:** Added `intent_key` and `dir_alias` fields so turn tracing captures canonical launch intents directly from structured tool metadata without string parsing, and updated `record_workflow_trajectory` to preserve/refresh verified follow-up argv across sessions.
+
+### Automatic Post-Launch Pattern Note Enrichment (`crates/zenko-memory/src/sqlite/host_env.rs`, `crates/zenko-runtime/src/{host_launch,workflow_miner}.rs`)
+- **Zero-Probe Repeat Launches:** Added `SqliteStore::enrich_host_app_pattern_notes` and `enrich_host_pattern_from_trace` using declarative `HOST_APP_CONTROL_BINS`, `HOST_APP_CONTROL_PROBE_SUBCOMMANDS`, and dynamically probed `host_apps.companion_clis` (zero hardcoded app names) to automatically attach verified post-launch control & status-check commands to `host_app_patterns.notes` (secret-sanitized, deduplicated, bounded, without double-counting successes).
+- **Direct `desktop_open` Recall:** Surfaced persisted `Verified pattern notes` right inside `desktop_open` launch messages so both local SLMs and cloud LLMs immediately receive verified post-launch control commands in 1 shot.
+
 ## [0.1.317] - 2026-12-26
 
 Shipped **Autonomous-Mode Research Vault IFC Fix, Responsive Right-Dock Clearance, Borderless Transparent Source/Citation Favicons & Streaming Thought-Process Auto-Scroll** (zero hardcoding, zero regex, zero production `.unwrap()`).

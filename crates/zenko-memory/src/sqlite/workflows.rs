@@ -203,51 +203,66 @@ impl SqliteStore {
         let clean_sid = session_id.trim();
 
         self.with_conn(|conn| {
-            let existing: Option<(String, String, i64, Option<String>)> = conn
+            let existing: Option<(String, String, String, i64, Option<String>)> = conn
                 .query_row(
-                    "SELECT tool_subset_json, sample_sessions_json, occurrences, promoted_slug
+                    "SELECT verify_argv_json, tool_subset_json, sample_sessions_json, occurrences, promoted_slug
                      FROM workflow_trajectories WHERE signature = ?1",
                     params![clean_sig],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()?;
 
-            let (merged_tools, merged_sessions, next_occ, promoted_slug) = match existing {
-                Some((tools_raw, sess_raw, occ, promoted)) => {
-                    let mut tools: BTreeSet<String> =
-                        serde_json::from_str::<Vec<String>>(&tools_raw)
-                            .unwrap_or_default()
-                            .into_iter()
-                            .collect();
-                    for t in tool_subset {
-                        tools.insert(t.clone());
-                    }
-                    let mut sessions: Vec<String> =
-                        serde_json::from_str(&sess_raw).unwrap_or_default();
-                    if !clean_sid.is_empty() && !sessions.iter().any(|s| s == clean_sid) {
-                        sessions.push(clean_sid.to_string());
-                        if sessions.len() > 16 {
-                            let drop = sessions.len() - 16;
-                            sessions.drain(0..drop);
+            let (merged_verify, merged_tools, merged_sessions, next_occ, promoted_slug) =
+                match existing {
+                    Some((verify_raw, tools_raw, sess_raw, occ, promoted)) => {
+                        let prev_verify: Vec<String> =
+                            serde_json::from_str(&verify_raw).unwrap_or_default();
+                        let next_verify = match verify_argv.is_empty() {
+                            true => prev_verify,
+                            false => verify_argv.to_vec(),
+                        };
+                        let mut tools: BTreeSet<String> =
+                            serde_json::from_str::<Vec<String>>(&tools_raw)
+                                .unwrap_or_default()
+                                .into_iter()
+                                .collect();
+                        for t in tool_subset {
+                            tools.insert(t.clone());
                         }
+                        let mut sessions: Vec<String> =
+                            serde_json::from_str(&sess_raw).unwrap_or_default();
+                        if !clean_sid.is_empty() && !sessions.iter().any(|s| s == clean_sid) {
+                            sessions.push(clean_sid.to_string());
+                            if sessions.len() > 16 {
+                                let drop = sessions.len() - 16;
+                                sessions.drain(0..drop);
+                            }
+                        }
+                        (
+                            next_verify,
+                            tools.into_iter().collect::<Vec<_>>(),
+                            sessions,
+                            (occ + 1).max(1) as u64,
+                            promoted,
+                        )
                     }
-                    (
-                        tools.into_iter().collect::<Vec<_>>(),
-                        sessions,
-                        (occ + 1).max(1) as u64,
-                        promoted,
-                    )
-                }
-                None => {
-                    let sessions = match clean_sid.is_empty() {
-                        true => Vec::new(),
-                        false => vec![clean_sid.to_string()],
-                    };
-                    (tool_subset.to_vec(), sessions, 1u64, None)
-                }
-            };
+                    None => {
+                        let sessions = match clean_sid.is_empty() {
+                            true => Vec::new(),
+                            false => vec![clean_sid.to_string()],
+                        };
+                        (
+                            verify_argv.to_vec(),
+                            tool_subset.to_vec(),
+                            sessions,
+                            1u64,
+                            None,
+                        )
+                    }
+                };
 
-            let verify_json = serde_json::to_string(verify_argv).unwrap_or_else(|_| "[]".into());
+            let verify_json =
+                serde_json::to_string(&merged_verify).unwrap_or_else(|_| "[]".into());
             let tools_json = serde_json::to_string(&merged_tools).unwrap_or_else(|_| "[]".into());
             let sess_json =
                 serde_json::to_string(&merged_sessions).unwrap_or_else(|_| "[]".into());
@@ -259,6 +274,10 @@ impl SqliteStore {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(signature) DO UPDATE SET
                     label = excluded.label,
+                    verify_argv_json = CASE
+                        WHEN excluded.verify_argv_json != '[]' THEN excluded.verify_argv_json
+                        ELSE workflow_trajectories.verify_argv_json
+                    END,
                     tool_subset_json = excluded.tool_subset_json,
                     sample_sessions_json = excluded.sample_sessions_json,
                     occurrences = excluded.occurrences,
@@ -280,7 +299,7 @@ impl SqliteStore {
                 signature: clean_sig.to_string(),
                 repo_scope: clean_scope.to_string(),
                 label: clean_label.to_string(),
-                verify_argv: verify_argv.to_vec(),
+                verify_argv: merged_verify,
                 tool_subset: merged_tools,
                 sample_sessions: merged_sessions,
                 occurrences: next_occ,

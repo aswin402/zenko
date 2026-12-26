@@ -546,14 +546,32 @@ pub async fn execute_desktop_open(
     }
     let _ = store.record_turn_context_outcomes(&outcome_uris, launched, u32::from(!launched));
 
+    let preserved_notes = saved_pattern
+        .as_ref()
+        .map(|p| p.notes.trim())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            learned_pattern
+                .as_ref()
+                .map(|p| p.notes.trim())
+                .filter(|s| !s.is_empty())
+        });
+    let notes_suffix = match (launched, preserved_notes) {
+        (true, Some(notes)) => format!(
+            "\nVerified pattern notes: {}",
+            zenko_core::compact_preview(notes, zenko_core::HOST_APP_PATTERN_NOTE_PREVIEW_CHARS)
+        ),
+        _ => String::new(),
+    };
+
     let message = match (&err_msg, &resolved_target) {
         (Some(err), _) => format!("Failed to launch `{resolved_app_id}`: {err}"),
         (None, Some(t)) => format!(
-            "Launched `{resolved_app_id}`{} for `{t}` (intent `{canonical_intent_key}`, detached={detach}).",
+            "Launched `{resolved_app_id}`{} for `{t}` (intent `{canonical_intent_key}`, detached={detach}).{notes_suffix}",
             pid.map(|p| format!(" (pid {p})")).unwrap_or_default()
         ),
         (None, None) => format!(
-            "Launched `{resolved_app_id}`{} (intent `{canonical_intent_key}`, detached={detach}).",
+            "Launched `{resolved_app_id}`{} (intent `{canonical_intent_key}`, detached={detach}).{notes_suffix}",
             pid.map(|p| format!(" (pid {p})")).unwrap_or_default()
         ),
     };
@@ -563,6 +581,8 @@ pub async fn execute_desktop_open(
         resolved_app: resolved_app_id,
         resolved_argv: final_argv,
         resolved_target,
+        intent_key: Some(canonical_intent_key),
+        dir_alias: resolved_dir_bookmark.map(|d| d.alias),
         pid,
         detached: detach,
         pattern_recorded: recorded,

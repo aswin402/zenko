@@ -9320,6 +9320,10 @@ pub struct HostDesktopOpenOutcome {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_target: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir_alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
     pub detached: bool,
     pub pattern_recorded: bool,
