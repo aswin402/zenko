@@ -4,6 +4,21 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.306] - 2026-12-26
+
+Unified native LLM & SLM runtime hardening, first-class `llama.cpp` provider support, and empirical KV-cache / schema / search bugfixes verified live against local `LFM3-1.7B` (`ik_llama.cpp`) with zero SLM-vs-LLM branching, zero hardcoding, and zero regex.
+
+### First-Class `llama.cpp` Provider & Live `/props` Auto-Discovery (`crates/zenko-core/src/{constants,registry}.rs`, `crates/zenko-providers/src/{discovery,dialect}.rs`, `crates/zenko-runtime/src/runtime/turn.rs`, `webui/src/components/views/ProviderLogo.tsx`)
+- **Declarative `llama_cpp` Provider:** Added native `llama.cpp (Local)` (`http://127.0.0.1:8080/v1`, `is_local_free: true`, `requires_api_key: false`, native prompt caching & structured output) to `PROVIDER_REGISTRY` with a monochrome theme-adaptive geometric SVG brand mark in WebUI/Desktop Settings.
+- **Live `/props` Context Window & Capability Hydration:** `discovery.rs` now parses `/v1/models` `owned_by == "llamacpp"` and `meta.n_ctx_train` and probes `GET /props` (`default_generation_settings.n_ctx`, `model_name`, chat-template tool/thinking markers), preferring the true running KV context length over training context and auto-hydrating on cold local turns in `<5 ms`.
+
+### Grammar-Constrained Tool Schema, Self-Recall, Multi-Turn KV Cache & Cold Search Fixes (`crates/zenko-providers/src/schema.rs`, `crates/zenko-tools/src/{batch,coerce,trigram}.rs`, `crates/zenko-memory/src/{context_fs,snapshot,sqlite/sessions}.rs`, `crates/zenko-runtime/src/{tool_router,runtime/mod,runtime/turn}.rs`)
+- **Nested Freeform Object GBNF / XGrammar Fix:** Stopped `sanitize_tool_parameters` from emitting empty `"properties": {}` on nested freeform object nodes (`invoke_tool.args`, `batch_tools.calls[].args`, etc.), emitting `"additionalProperties": true` instead (while preserving root `depth == 0` empty `"properties": {}` and Gemini strict placeholders) and requiring `["tool", "args"]` on `invoke_tool` — fixing 0% -> 100% deferred tool invocation on GBNF/XGrammar servers (`llama.cpp`, vLLM, SGLang) and wrapping deferred validation error examples in `invoke_tool(...)`.
+- **Self-Session Recall Exclusion:** Added `hierarchical_retrieve_for_session` passing `exclude_session_id` into `SessionSearchFilter` and URI guards so a live turn never poisons its own `<recalled_context>` with a circular self-reference to the user message just persisted in SQLite.
+- **SQLite-Persisted Anchored Reminders:** Persisted session anchored `<system_reminder>` blocks under `kv_state` (`anchored_reminders_v1:<session_id>`, cleaned on session delete/clear) so multi-turn histories remain bit-for-bit prefix-frozen across CLI invocations and daemon restarts (**53% -> 97.5% KV cache hit**, **47.0s -> 4.37s** follow-up latency on local `LFM3-1.7B`).
+- **Non-Blocking Cold `code_search` Trigram Warmup:** Cold workspaces now execute the first `code_search` immediately via streaming `grep_searcher` with early exit while warming the trigram inverted index on a deduplicated background thread (**7,839 ms -> 12 ms**, 653× faster cold search).
+- **Unified Prompt Deduplication & Conversational Fast-Path:** Deduplicated overlapping Tier-1/Tier-2 policy directives (~2,174 prompt tokens saved on every tool turn across all models), tightened oversized deferred tool schema dumps in `tool_search`, and added `WorkspaceSnapshot::compose_conversational_prompt` for zero-tool greeting/chat fast-path turns (**5,676 -> 454 prompt tokens**, **-92%**, **40.9s -> 9.89s**).
+
 ## [0.1.305] - 2026-12-26
 
 Shipped **Wave 6 Stratified Datalog, VF2 Subgraph Motifs, AMA-Bench Objective Causality, Git-Style CoW Memory Branching & Brain `PageIndexForest` Search** (final wave of the `agent_wiki_rs` `v0.26.0` architecture leap — 100% pure Rust, zero new external crates, zero regex, zero production `.unwrap()`/`.expect()`).

@@ -791,9 +791,9 @@ impl Tool for InvokeToolProxy {
                 "type": "object",
                 "properties": {
                     "tool": { "type": "string", "description": "Target deferred or `mcp__*` tool name (e.g. `git_tool`, `lsp_tool`, `web_fetch`, `memory_tool`)" },
-                    "args": { "type": "object", "description": "JSON arguments object for the target tool" }
+                    "args": { "type": "object", "additionalProperties": true, "description": "JSON arguments object for the target tool (pass {} if the tool takes no parameters)" }
                 },
-                "required": ["tool"]
+                "required": ["tool", "args"]
             }),
             risk: RiskLevel::Safe,
         }

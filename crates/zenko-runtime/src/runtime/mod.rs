@@ -5275,11 +5275,22 @@ impl AgentRuntime {
         session_id: &str,
     ) -> HashMap<String, Vec<String>> {
         let ctrl = self.session_control(session_id);
-        ctrl.anchored_reminders
-            .lock()
-            .ok()
-            .map(|m| m.clone())
-            .unwrap_or_default()
+        let Ok(mut guard) = ctrl.anchored_reminders.lock() else {
+            return HashMap::new();
+        };
+        if guard.is_empty() {
+            let kv_key = format!(
+                "{}{session_id}",
+                zenko_core::PREFIX_ANCHORED_REMINDERS_KV_PREFIX
+            );
+            if let Ok(Some(raw)) = self.store.get_kv(&kv_key)
+                && let Ok(restored) = serde_json::from_str::<HashMap<String, Vec<String>>>(&raw)
+                && !restored.is_empty()
+            {
+                *guard = restored;
+            }
+        }
+        guard.clone()
     }
 
     pub(crate) fn record_anchored_reminder(
@@ -5289,16 +5300,39 @@ impl AgentRuntime {
         reminder: String,
     ) {
         let ctrl = self.session_control(session_id);
-        if let Ok(mut map) = ctrl.anchored_reminders.lock() {
-            if map.len() >= zenko_core::PREFIX_ANCHORED_REMINDERS_MAX_PER_SESSION
-                && !map.contains_key(anchor_event_id)
-                && let Some(oldest_key) = map.keys().min().cloned()
-            {
-                map.remove(&oldest_key);
+        let serialized = match ctrl.anchored_reminders.lock() {
+            Ok(mut map) => {
+                if map.is_empty() {
+                    let kv_key = format!(
+                        "{}{session_id}",
+                        zenko_core::PREFIX_ANCHORED_REMINDERS_KV_PREFIX
+                    );
+                    if let Ok(Some(raw)) = self.store.get_kv(&kv_key)
+                        && let Ok(restored) =
+                            serde_json::from_str::<HashMap<String, Vec<String>>>(&raw)
+                    {
+                        *map = restored;
+                    }
+                }
+                if map.len() >= zenko_core::PREFIX_ANCHORED_REMINDERS_MAX_PER_SESSION
+                    && !map.contains_key(anchor_event_id)
+                    && let Some(oldest_key) = map.keys().min().cloned()
+                {
+                    map.remove(&oldest_key);
+                }
+                map.entry(anchor_event_id.to_string())
+                    .or_default()
+                    .push(reminder);
+                serde_json::to_string(&*map).ok()
             }
-            map.entry(anchor_event_id.to_string())
-                .or_default()
-                .push(reminder);
+            Err(_) => None,
+        };
+        if let Some(json_str) = serialized {
+            let kv_key = format!(
+                "{}{session_id}",
+                zenko_core::PREFIX_ANCHORED_REMINDERS_KV_PREFIX
+            );
+            let _ = self.store.set_kv(&kv_key, &json_str);
         }
     }
 

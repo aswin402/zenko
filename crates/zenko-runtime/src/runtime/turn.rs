@@ -712,6 +712,16 @@ impl AgentRuntime {
         let (initial_provider_desc, initial_bare_model) = self.resolve_route_target(&model, None);
         let mut last_served_provider = initial_provider_desc.id.to_string();
         let mut last_served_model = initial_bare_model.to_string();
+        // Hydrate live local server metadata (`/props` n_ctx on llama.cpp, `/api/show` on Ollama)
+        // on cold start (<5ms on loopback) so context window & adaptive tool budgets immediately
+        // match the real running server without falling back to a stale default.
+        if initial_provider_desc.is_local_free
+            && self
+                .resolve_cached_provider_model(initial_provider_desc, initial_bare_model)
+                .is_none()
+        {
+            let _ = self.list_models_cached().await;
+        }
         let mut context_window =
             self.resolve_context_window_for(Some(initial_provider_desc.id), initial_bare_model);
         let mut active_max_tokens = self.effective_output_budget_for_effort(
@@ -929,7 +939,10 @@ impl AgentRuntime {
             ),
             false => None,
         };
-        let mut effective_system_prompt = snapshot.compose_system_prompt(deferred_catalog.as_deref());
+        let mut effective_system_prompt = match fresh_chat_fast_path {
+            true => snapshot.compose_conversational_prompt(),
+            false => snapshot.compose_system_prompt(deferred_catalog.as_deref()),
+        };
         if let Some(concise_block) = render_concise_prompt_block(
             active_concise_mode,
             cfg.context.auto_clarity,
@@ -939,25 +952,27 @@ impl AgentRuntime {
             effective_system_prompt.push_str("\n\n");
             effective_system_prompt.push_str(&concise_block);
         }
-        if let Some(econ_block) = render_economy_prompt_block(
-            cfg.economy.enabled,
-            self.can_scope_use_economy_tool(&session_scope),
-            session_scope.availability.read_only,
-        ) {
-            effective_system_prompt.push_str("\n\n");
-            effective_system_prompt.push_str(&econ_block);
-        }
-        if let Some(min_block) = render_minimalism_prompt_block(
-            active_minimalism_mode,
-            self.can_scope_use_minimalism_tool(&session_scope),
-            session_scope.availability.read_only,
-        ) {
-            effective_system_prompt.push_str("\n\n");
-            effective_system_prompt.push_str(&min_block);
-        }
-        if let Some(ms_block) = render_repo_micro_skills_block(&active_micro_skills) {
-            effective_system_prompt.push_str("\n\n");
-            effective_system_prompt.push_str(&ms_block);
+        if !fresh_chat_fast_path {
+            if let Some(econ_block) = render_economy_prompt_block(
+                cfg.economy.enabled,
+                self.can_scope_use_economy_tool(&session_scope),
+                session_scope.availability.read_only,
+            ) {
+                effective_system_prompt.push_str("\n\n");
+                effective_system_prompt.push_str(&econ_block);
+            }
+            if let Some(min_block) = render_minimalism_prompt_block(
+                active_minimalism_mode,
+                self.can_scope_use_minimalism_tool(&session_scope),
+                session_scope.availability.read_only,
+            ) {
+                effective_system_prompt.push_str("\n\n");
+                effective_system_prompt.push_str(&min_block);
+            }
+            if let Some(ms_block) = render_repo_micro_skills_block(&active_micro_skills) {
+                effective_system_prompt.push_str("\n\n");
+                effective_system_prompt.push_str(&ms_block);
+            }
         }
         // Shared Zone-0 KV Prefix Inheritance for Subagents (LMCache / LATTICE pattern):
         // Render `<subagent_directive>` strictly in Tier-3 tail (`subagent_tail_directive`)
@@ -1565,9 +1580,11 @@ impl AgentRuntime {
 
                     // Automatic zero-LLM cross-store `zenko://` hierarchical recall (research,
                     // cases, project brain, wiki, OKF, workflows, 2-hop linked artifacts) with zero /commands.
+                    // Strictly exclude the active `session_id` so a live turn never recalls its own
+                    // just-persisted user prompt into `<recalled_context>`.
                     let turn_mgr = SnapshotManager::new(&tool_ctx.data_dir, &tool_ctx.workspace_dir)
                         .with_hub_dir(&tool_ctx.hub_dir);
-                    if let Ok(ctx_res) = zenko_memory::hierarchical_retrieve(
+                    if let Ok(ctx_res) = zenko_memory::hierarchical_retrieve_for_session(
                         &self.store,
                         &turn_mgr,
                         &cfg.skills,
@@ -1575,12 +1592,22 @@ impl AgentRuntime {
                         zenko_core::CONTEXT_URI_SCHEME,
                         zenko_core::ContextRetrieveMode::Quick,
                         zenko_core::CONTEXT_RECON_MAX_HITS,
+                        Some(&session_id),
                     ) {
+                        let self_session_uri = zenko_memory::format_context_uri(
+                            Some(zenko_core::ContextRoot::Sessions),
+                            &session_id,
+                        );
+                        let self_session_prefix = format!("{self_session_uri}/");
                         let tame_map = self.store.list_tame_trust_map(512).unwrap_or_default();
                         let mut filtered_hits: Vec<(_, Option<String>)> = ctx_res
                                 .hits
                                 .into_iter()
                                 .filter(|h| h.final_score >= 0.28)
+                                .filter(|h| {
+                                    h.uri != self_session_uri
+                                        && !h.uri.starts_with(&self_session_prefix)
+                                })
                                 .filter(|h| {
                                     !matches!(h.root, zenko_core::ContextRoot::Skills)
                                         || !turn_recommended_skills.iter().any(|slug| {

@@ -107,7 +107,12 @@ fn build_request_body_with_caps(
         ProviderDialect::OpenRouter | ProviderDialect::MiniMax
     ) || matches!(
         provider_id,
-        None | Some("deepseek") | Some("ollama") | Some("zai") | Some("opencode_zen") | Some("custom")
+        None | Some("deepseek")
+            | Some("ollama")
+            | Some(zenko_core::PROVIDER_ID_LLAMA_CPP)
+            | Some("zai")
+            | Some("opencode_zen")
+            | Some("custom")
     );
     let mut empty_id_queue: VecDeque<String> = VecDeque::new();
     let mut empty_id_seq: usize = 0;
@@ -238,7 +243,9 @@ fn build_request_body_with_caps(
                 // Preserve interleaved reasoning state across multi-turn tool calls
                 // (required by MiniMax M3/M4 & Z.ai GLM; DeepSeek keeps reasoning strictly
                 // turn-scoped inside the active user turn after `last_user_idx`).
-                let allow_msg_reasoning = match is_deepseek {
+                let turn_scoped_reasoning =
+                    is_deepseek || provider_id == Some(zenko_core::PROVIDER_ID_LLAMA_CPP);
+                let allow_msg_reasoning = match turn_scoped_reasoning {
                     true => last_user_idx.is_none_or(|u_idx| msg_idx > u_idx),
                     false => true,
                 };

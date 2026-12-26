@@ -14,9 +14,11 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 use zenko_core::{
-    DEPRECATED_MODEL_STATUSES, MODEL_METADATA_REGISTRY_URL, ModelInfo, NON_CHAT_MODEL_SEGMENTS,
-    OLLAMA_SHOW_CONCURRENCY, OLLAMA_SHOW_TIMEOUT_SECS, PROVIDER_REGISTRY, ProviderDescriptor,
-    Result, ZenkoError,
+    DEPRECATED_MODEL_STATUSES, LLAMA_CPP_OWNED_BY_MARKER, LLAMA_CPP_PROPS_TIMEOUT_SECS,
+    LLAMA_CPP_THINKING_TEMPLATE_MARKERS, LLAMA_CPP_TOOL_TEMPLATE_MARKERS,
+    MODEL_METADATA_REGISTRY_URL, ModelInfo, NON_CHAT_MODEL_SEGMENTS, OLLAMA_SHOW_CONCURRENCY,
+    OLLAMA_SHOW_TIMEOUT_SECS, PROVIDER_ID_LLAMA_CPP, PROVIDER_REGISTRY, ProviderDescriptor, Result,
+    ZenkoError,
 };
 
 /// Normalized metadata hydrated dynamically from `models.dev/api.json`.
@@ -175,6 +177,7 @@ pub struct RawProviderModel {
     pub supports_reasoning: Option<bool>,
     pub is_expired_or_deprecated: bool,
     pub outputs_text: bool,
+    pub is_llama_cpp: bool,
 }
 
 /// Fetches and immediately compacts the live `models.dev/api.json` payload (best-effort; returns `None` when offline).
@@ -344,6 +347,7 @@ fn parse_single_provider_model(m: &Value, now: DateTime<Utc>) -> Option<RawProvi
         .map(String::from);
 
     let top = m.get("top_provider");
+    let meta = m.get("meta");
     let context_length = m
         .get("context_length")
         .and_then(value_as_nonzero_u64)
@@ -352,7 +356,12 @@ fn parse_single_provider_model(m: &Value, now: DateTime<Utc>) -> Option<RawProvi
         .or_else(|| m.get("input_token_limit").and_then(value_as_nonzero_u64))
         .or_else(|| m.get("inputTokenLimit").and_then(value_as_nonzero_u64))
         .or_else(|| m.get("max_context_length").and_then(value_as_nonzero_u64))
-        .or_else(|| m.get("max_model_len").and_then(value_as_nonzero_u64));
+        .or_else(|| m.get("max_model_len").and_then(value_as_nonzero_u64))
+        .or_else(|| meta.and_then(|mt| mt.get("n_ctx_train")).and_then(value_as_nonzero_u64));
+    let is_llama_cpp = m
+        .get("owned_by")
+        .and_then(Value::as_str)
+        .is_some_and(|o| o.eq_ignore_ascii_case(LLAMA_CPP_OWNED_BY_MARKER));
 
     let max_output_tokens = top
         .and_then(|t| t.get("max_completion_tokens"))
@@ -447,6 +456,7 @@ fn parse_single_provider_model(m: &Value, now: DateTime<Utc>) -> Option<RawProvi
         supports_reasoning,
         is_expired_or_deprecated: deprecated_status || expired,
         outputs_text,
+        is_llama_cpp,
     })
 }
 
@@ -534,6 +544,115 @@ pub fn parse_ollama_show_json(val: &Value) -> (Option<u64>, bool, bool) {
         .unwrap_or(false);
 
     (ctx, tools, thinking)
+}
+
+/// Extracts active KV context (`n_ctx`), display model name, and tool/reasoning capabilities
+/// from a `llama-server` / `ik_llama.cpp` `GET /props` payload (zero regex, zero hardcoding).
+pub fn parse_llama_cpp_props_json(val: &Value) -> (Option<u64>, Option<String>, bool, bool) {
+    let n_ctx = val
+        .get("default_generation_settings")
+        .and_then(|s| s.get("n_ctx"))
+        .and_then(value_as_nonzero_u64)
+        .or_else(|| val.get("n_ctx").and_then(value_as_nonzero_u64));
+
+    let model_name = val
+        .get("model_alias")
+        .or_else(|| val.get("model_name"))
+        .or_else(|| val.get("model_path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.rsplit('/').next().unwrap_or(s).to_string());
+
+    let tmpl = val
+        .get("chat_template")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let supports_tools = val
+        .get("chat_template_caps")
+        .and_then(|c| c.get("supports_tools"))
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| {
+            LLAMA_CPP_TOOL_TEMPLATE_MARKERS
+                .iter()
+                .any(|m| tmpl.contains(m))
+        });
+    let supports_reasoning = LLAMA_CPP_THINKING_TEMPLATE_MARKERS
+        .iter()
+        .any(|m| tmpl.contains(m));
+
+    (n_ctx, model_name, supports_tools, supports_reasoning)
+}
+
+fn clean_gguf_display_name(raw_id: &str) -> String {
+    let base = raw_id.rsplit('/').next().unwrap_or(raw_id).trim();
+    base.strip_suffix(".gguf")
+        .or_else(|| base.strip_suffix(".GGUF"))
+        .unwrap_or(base)
+        .to_string()
+}
+
+/// Enriches local `llama.cpp` / `ik_llama.cpp` models with true runtime `n_ctx` and template
+/// capabilities from `GET /props` (always preferring live `n_ctx` over `n_ctx_train`).
+async fn enrich_llama_cpp_models(
+    client: &Client,
+    base_url: &str,
+    models: Vec<RawProviderModel>,
+) -> Vec<ModelInfo> {
+    let trimmed = base_url.trim_end_matches('/');
+    let origin = trimmed.strip_suffix("/v1").unwrap_or(trimmed);
+    let props_url = format!("{origin}/props");
+
+    let (props_ctx, props_name, props_tools, props_reasoning) = match client
+        .get(&props_url)
+        .timeout(Duration::from_secs(LLAMA_CPP_PROPS_TIMEOUT_SECS))
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => resp
+            .json::<Value>()
+            .await
+            .ok()
+            .map(|v| parse_llama_cpp_props_json(&v))
+            .unwrap_or((None, None, false, false)),
+        _ => (None, None, false, false),
+    };
+
+    let mut enriched: Vec<ModelInfo> = models
+        .into_iter()
+        .filter(|m| !m.is_expired_or_deprecated && m.outputs_text && !is_non_chat_id(&m.id))
+        .map(|m| {
+            let display = m
+                .name
+                .or_else(|| props_name.clone())
+                .map(|s| clean_gguf_display_name(&s))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| clean_gguf_display_name(&m.id));
+            ModelInfo {
+                name: display,
+                id: m.id,
+                context_length: props_ctx.or(m.context_length),
+                max_output_tokens: m.max_output_tokens,
+                prompt_price_per_m: Some(0.0),
+                completion_price_per_m: Some(0.0),
+                is_free: true,
+                supports_tools: m.supports_tools.unwrap_or(props_tools),
+                supports_reasoning: m.supports_reasoning.unwrap_or(props_reasoning),
+                source: PROVIDER_ID_LLAMA_CPP.to_string(),
+            }
+        })
+        .collect();
+
+    rank_models(&mut enriched);
+    enriched
+}
+
+fn is_loopback_base_url(base_url: &str) -> bool {
+    let lower = base_url.trim().to_ascii_lowercase();
+    lower.starts_with("http://127.0.0.1")
+        || lower.starts_with("http://localhost")
+        || lower.starts_with("http://[::1]")
 }
 
 /// Concurrently enriches local Ollama models with exact context window via `/api/show`.
@@ -842,6 +961,20 @@ pub async fn discover_provider_models(
         return Ok(enrich_ollama_models(client, base_url, live_models).await);
     }
 
+    let is_llama_cpp_server = desc.id == PROVIDER_ID_LLAMA_CPP
+        || live_models.iter().any(|m| m.is_llama_cpp)
+        || (desc.id == "custom" && is_loopback_base_url(base_url) && !live_models.is_empty());
+    if is_llama_cpp_server && !live_models.is_empty() {
+        let enriched = enrich_llama_cpp_models(client, base_url, live_models).await;
+        if !enriched.is_empty() {
+            return Ok(enriched);
+        }
+        return Err(ZenkoError::Provider(format!(
+            "no live chat models returned by {} ({endpoint})",
+            desc.label
+        )));
+    }
+
     let external_models = registry
         .map(|reg| reg.models_for_keys(desc.metadata_keys))
         .unwrap_or_default();
@@ -1141,5 +1274,38 @@ mod tests {
         assert!(astra.supports_tools);
         assert!(astra.supports_reasoning);
         assert_eq!(astra.prompt_price_per_m, Some(0.0));
+    }
+
+    #[test]
+    fn parses_llama_cpp_models_and_props_with_live_n_ctx_and_capabilities() {
+        let now = Utc::now();
+        let models_payload = json!({
+            "data": [{
+                "id": "/home/aswin/llama.cpp/models/LFM3-1.7B-QAD-Q4_0.gguf",
+                "object": "model",
+                "owned_by": "llamacpp",
+                "max_model_len": 32768,
+                "meta": { "n_ctx_train": 262144, "n_params": 1728801920 }
+            }]
+        });
+        let raw = parse_provider_models_json(&models_payload, now);
+        assert_eq!(raw.len(), 1);
+        assert!(raw[0].is_llama_cpp);
+        assert_eq!(raw[0].context_length, Some(32_768));
+
+        let props_payload = json!({
+            "default_generation_settings": { "n_ctx": 32768 },
+            "model_name": "LFM3-1.7B-QAD-Q4_0.gguf",
+            "chat_template": "{% if tools %}<tools>{{ tools }}</tools>{% endif %}<think></think><tool_call>"
+        });
+        let (ctx, name, tools, thinking) = parse_llama_cpp_props_json(&props_payload);
+        assert_eq!(ctx, Some(32_768));
+        assert_eq!(name.as_deref(), Some("LFM3-1.7B-QAD-Q4_0.gguf"));
+        assert!(tools);
+        assert!(thinking);
+        assert_eq!(
+            clean_gguf_display_name("/home/aswin/llama.cpp/models/LFM3-1.7B-QAD-Q4_0.gguf"),
+            "LFM3-1.7B-QAD-Q4_0"
+        );
     }
 }

@@ -419,7 +419,9 @@ impl SqliteStore {
     }
 
     pub fn delete_session(&self, id: &str) -> Result<bool> {
+        let rem_key = format!("{}{id}", zenko_core::PREFIX_ANCHORED_REMINDERS_KV_PREFIX);
         let n = self.with_conn(|conn| {
+            conn.execute("DELETE FROM kv_state WHERE k = ?1", params![rem_key])?;
             conn.execute("DELETE FROM session_events_fts WHERE session_id = ?1", params![id])?;
             conn.execute("DELETE FROM sessions WHERE id = ?1", params![id])
         })?;
@@ -428,7 +430,9 @@ impl SqliteStore {
 
     pub fn clear_session_events(&self, id: &str) -> Result<()> {
         let now = Utc::now().to_rfc3339();
+        let rem_key = format!("{}{id}", zenko_core::PREFIX_ANCHORED_REMINDERS_KV_PREFIX);
         self.with_conn(|conn| {
+            conn.execute("DELETE FROM kv_state WHERE k = ?1", params![rem_key])?;
             conn.execute("DELETE FROM session_events_fts WHERE session_id = ?1", params![id])?;
             conn.execute("DELETE FROM session_events WHERE session_id = ?1", params![id])?;
             conn.execute("DELETE FROM session_vars WHERE session_id = ?1", params![id])?;

@@ -775,6 +775,16 @@ pub fn format_tool_search_schema_doc_for_query(spec: &ToolSpec, query: Option<&s
 /// Formats a compact 1-line parameter signature directly from `spec.parameters`
 /// so validation failures immediately tell the LLM how to fix its call on the next turn.
 pub fn format_compact_schema_hint(spec: &ToolSpec) -> String {
+    format_compact_schema_hint_for_invocation(spec, false)
+}
+
+/// Like `format_compact_schema_hint`, wrapping the example call inside `invoke_tool`
+/// when `via_invoke_proxy` is true so deferred-tool self-correction always uses the exact
+/// callable proxy signature.
+pub fn format_compact_schema_hint_for_invocation(
+    spec: &ToolSpec,
+    via_invoke_proxy: bool,
+) -> String {
     let Some(props) = spec.parameters.get("properties").and_then(Value::as_object) else {
         return String::new();
     };
@@ -843,9 +853,13 @@ pub fn format_compact_schema_hint(spec: &ToolSpec) -> String {
         spec.name,
         shown.join(", ")
     );
-    match zenko_core::lookup_tool_input_example(&spec.name) {
-        Some(example) => format!("{base}\nExample: `{}`({example})", spec.name),
-        None => base,
+    match (zenko_core::lookup_tool_input_example(&spec.name), via_invoke_proxy) {
+        (Some(example), true) => format!(
+            "{base}\nExample: `{TOOL_INVOKE_TOOL}`({{\"tool\":\"{}\",\"args\":{example}}})",
+            spec.name
+        ),
+        (Some(example), false) => format!("{base}\nExample: `{}`({example})", spec.name),
+        (None, _) => base,
     }
 }
 
@@ -855,11 +869,19 @@ pub fn format_compact_schema_hint(spec: &ToolSpec) -> String {
 /// Catches missing required fields, type mismatches, invalid enum values, and unknown/misspelled
 /// parameter keys with nearest-parameter Damerau-Levenshtein suggestions and compact schema hints.
 pub fn validate_tool_arguments(spec: &ToolSpec, args: &Value) -> std::result::Result<(), String> {
+    validate_tool_arguments_for_invocation(spec, args, false)
+}
+
+pub fn validate_tool_arguments_for_invocation(
+    spec: &ToolSpec,
+    args: &Value,
+    via_invoke_proxy: bool,
+) -> std::result::Result<(), String> {
     let schema = &spec.parameters;
     let Some(map) = args.as_object() else {
         return match schema_primary_type(schema) {
             Some("object") => {
-                let hint = format_compact_schema_hint(spec);
+                let hint = format_compact_schema_hint_for_invocation(spec, via_invoke_proxy);
                 Err(format!(
                     "Schema validation failed for `{}`: expected JSON object arguments, got {}.\n{hint}",
                     spec.name,
@@ -952,7 +974,7 @@ pub fn validate_tool_arguments(spec: &ToolSpec, args: &Value) -> std::result::Re
     if issues.is_empty() {
         return Ok(());
     }
-    let hint = format_compact_schema_hint(spec);
+    let hint = format_compact_schema_hint_for_invocation(spec, via_invoke_proxy);
     let body = format!(
         "Schema validation failed for `{}`:\n- {}",
         spec.name,

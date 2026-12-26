@@ -322,20 +322,33 @@ fn sanitize_node(val: &Value, strict_object_props: bool, depth: usize) -> Value 
                     .and_then(Value::as_object)
                     .is_none_or(Map::is_empty);
                 if props_empty {
-                    if strict_object_props {
-                        sorted.insert(
-                            "properties".to_string(),
-                            json!({
-                                "_": {
-                                    "type": "string",
-                                    "description": "Arbitrary JSON parameter value"
-                                }
-                            }),
-                        );
-                    } else {
-                        sorted
-                            .entry("properties".to_string())
-                            .or_insert_with(|| Value::Object(Map::new()));
+                    match (strict_object_props, depth == 0) {
+                        (true, _) => {
+                            sorted.insert(
+                                "properties".to_string(),
+                                json!({
+                                    "_": {
+                                        "type": "string",
+                                        "description": "Arbitrary JSON parameter value"
+                                    }
+                                }),
+                            );
+                        }
+                        (false, true) => {
+                            sorted
+                                .entry("properties".to_string())
+                                .or_insert_with(|| Value::Object(Map::new()));
+                        }
+                        // Nested freeform objects (e.g. `invoke_tool.args`, `batch_tools.calls[].args`):
+                        // NEVER emit empty `"properties": {}` without `"additionalProperties": true`,
+                        // because GBNF / XGrammar compilers (`llama.cpp`, vLLM, SGLang) lock
+                        // `"type":"object","properties":{}` to the literal empty object `{}`!
+                        (false, false) => {
+                            sorted.remove("properties");
+                            sorted
+                                .entry("additionalProperties".to_string())
+                                .or_insert(Value::Bool(true));
+                        }
                     }
                 }
             }
@@ -385,8 +398,19 @@ mod tests {
         assert!(!nested_props.is_empty());
 
         let normal = sanitize_tool_parameters(&raw, false);
-        assert!(normal["properties"]["args"]["properties"].is_object());
+        assert!(
+            normal["properties"]["args"].get("properties").is_none(),
+            "nested freeform objects must omit empty properties so GBNF/XGrammar compilers allow arbitrary keys"
+        );
+        assert_eq!(
+            normal["properties"]["args"]["additionalProperties"],
+            json!(true)
+        );
         assert!(normal.get("required").is_none());
+
+        // Root zero-param object (depth 0) retains `"properties": {}` for OpenAI/Anthropic compatibility.
+        let root_empty = sanitize_tool_parameters(&json!({ "type": "object" }), false);
+        assert!(root_empty["properties"].is_object());
     }
 
     #[test]

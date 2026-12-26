@@ -1427,7 +1427,11 @@ pub(crate) async fn dispatch_tool_call_with_options(
 
     // Stage 2.5: Pre-execution strict JSON Schema validation (catches missing required params,
     // type/enum mismatches, and misspelled unknown keys BEFORE HITL approvals or tool execution).
-    if let Err(schema_err) = zenko_tools::coerce::validate_tool_arguments(&spec, &tc.arguments) {
+    if let Err(schema_err) = zenko_tools::coerce::validate_tool_arguments_for_invocation(
+        &spec,
+        &tc.arguments,
+        via_invoke_proxy,
+    ) {
         if !opts.suppress_events {
             rt.emit(AgentEvent::ToolCallStarted {
                 session_id: session_id.to_string(),

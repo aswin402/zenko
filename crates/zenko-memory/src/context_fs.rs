@@ -2022,6 +2022,22 @@ pub fn hierarchical_retrieve(
     mode: ContextRetrieveMode,
     limit: usize,
 ) -> Result<HierarchicalRetrievalResult> {
+    hierarchical_retrieve_for_session(store, snapshots, skills_cfg, query, scope_uri, mode, limit, None)
+}
+
+/// Session-aware hierarchical `zenko://` retrieval that excludes `exclude_session_id`
+/// from `zenko://sessions/` recall so a live turn never poisons its own prompt with a
+/// circular self-reference to the user message just inserted into SQLite.
+pub fn hierarchical_retrieve_for_session(
+    store: &SqliteStore,
+    snapshots: &SnapshotManager,
+    skills_cfg: &SkillsConfig,
+    query: &str,
+    scope_uri: &str,
+    mode: ContextRetrieveMode,
+    limit: usize,
+    exclude_session_id: Option<&str>,
+) -> Result<HierarchicalRetrievalResult> {
     let started = Instant::now();
     let trimmed_query = query.trim();
     let normalized_scope = match scope_uri.trim().is_empty() {
@@ -2466,6 +2482,10 @@ pub fn hierarchical_retrieve(
                 }
             }
             ContextRoot::Sessions => {
+                let excluded_sid = exclude_session_id
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
                 let filter = SessionSearchFilter {
                     query: trimmed_query.to_string(),
                     since: None,
@@ -2475,7 +2495,7 @@ pub fn hierarchical_retrieve(
                         true => None,
                         false => Some(scope.subpath.clone()),
                     },
-                    exclude_session_id: None,
+                    exclude_session_id: excluded_sid.clone(),
                     role: None,
                     limit: Some(per_store_cap),
                 };
@@ -2483,6 +2503,9 @@ pub fn hierarchical_retrieve(
                     let mut best_by_session: BTreeMap<String, (String, String, f64)> =
                         BTreeMap::new();
                     for hit in hits {
+                        if excluded_sid.as_deref() == Some(hit.session_id.as_str()) {
+                            continue;
+                        }
                         // SQLite bm25() is negative (more negative = stronger match)
                         let local = normalize_unbounded_score(hit.rank.abs() * 0.35 + 0.25);
                         best_by_session
@@ -4189,5 +4212,64 @@ mod tests {
         assert!(uris.contains(&clean_a_uri.as_str()));
         assert!(!uris.contains(&clean_dup_uri.as_str()), "CELF must drop near-duplicate memory");
         assert!(uris.contains(&clean_b_uri.as_str()));
+    }
+
+    #[test]
+    fn hierarchical_retrieve_for_session_never_recalls_active_session() {
+        let dir = std::env::temp_dir().join(format!("zenko_self_recall_{}", zenko_core::new_id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let store = SqliteStore::open(&dir.join("test.db")).expect("db");
+        let snapshots = SnapshotManager::new(dir.join("data"), &dir).with_hub_dir(dir.join("hub"));
+        let cfg = SkillsConfig::default();
+
+        let active = store
+            .create_session("cargo-check", "cli", None, None, zenko_core::PermissionMode::Autonomous)
+            .expect("active session");
+        let prior = store
+            .create_session("prior-cargo", "cli", None, None, zenko_core::PermissionMode::Autonomous)
+            .expect("prior session");
+        let _ = store
+            .append_event(
+                &active.id,
+                None,
+                zenko_core::EventRole::User,
+                zenko_core::EventKind::Message,
+                serde_json::json!({"text": "What is the workspace version in Cargo.toml?"}),
+                &zenko_core::UsageStats::default(),
+            )
+            .expect("active ev");
+        let _ = store
+            .append_event(
+                &prior.id,
+                None,
+                zenko_core::EventRole::User,
+                zenko_core::EventKind::Message,
+                serde_json::json!({"text": "Workspace version in Cargo.toml was bumped to 0.1.305"}),
+                &zenko_core::UsageStats::default(),
+            )
+            .expect("prior ev");
+
+        let res = hierarchical_retrieve_for_session(
+            &store,
+            &snapshots,
+            &cfg,
+            "workspace version Cargo.toml",
+            "zenko://sessions",
+            ContextRetrieveMode::Quick,
+            5,
+            Some(&active.id),
+        )
+        .expect("retrieve");
+        let active_uri = session_uri(&active.id);
+        let prior_uri = session_uri(&prior.id);
+        assert!(
+            !res.hits.iter().any(|h| h.uri == active_uri),
+            "active session must never be recalled into its own prompt"
+        );
+        assert!(
+            res.hits.iter().any(|h| h.uri == prior_uri),
+            "prior matching sessions should still be recalled"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

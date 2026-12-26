@@ -139,6 +139,16 @@ const PROVIDER_MARKS: Readonly<Record<string, LogoRenderer>> = {
     </g>
   ),
 
+  // llama.cpp: geometric GGUF tensor chip + double-plus (`++`) mark
+  llama_cpp: () => (
+    <g fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="3.5" y="4.5" width="17" height="15" rx="3" />
+      <path d="M7.5 12h4M9.5 10v4" />
+      <path d="M13.5 12h4M15.5 10v4" />
+      <path d="M8 2.5v2M12 2.5v2M16 2.5v2M8 19.5v2M12 19.5v2M16 19.5v2" />
+    </g>
+  ),
+
   // Cloudflare: iconic layered geometric cloud mark
   cloudflare: () => (
     <path

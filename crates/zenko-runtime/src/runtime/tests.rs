@@ -4524,6 +4524,22 @@ async fn anchored_reminders_preserve_kv_prefix_and_zmode_ultra_slashes_tool_toke
         "Turn 2 must keep Turn 1 anchored reminder intact and hit KV prefix cache cleanly"
     );
 
+    // 1b. Restart survival: a fresh AgentRuntime (e.g. second CLI `--session` invocation)
+    //     MUST hydrate persisted anchored reminders from SQLite so Turn 1 bytes remain identical!
+    let (rt_restarted, _) =
+        AgentRuntime::build(dir.join("zenko.toml"), cfg.clone()).expect("rebuild runtime");
+    let rem_restarted = rt_restarted.snapshot_anchored_reminders(&sess.id);
+    assert_eq!(
+        rem_restarted, rem_t1,
+        "anchored reminders must survive process restarts via SQLite kv_state"
+    );
+    let msgs_restarted =
+        events_to_chat_messages_with_reminders(&refs_t2, "gpt-6.2-sol", &rem_restarted);
+    assert_eq!(
+        msgs_restarted[0].content, msgs_t1[0].content,
+        "Turn 1 message bytes after restart must stay bit-identical to Turn 1"
+    );
+
     // 2. Measure compressed eager tool schemas & ZMode::Ultra Goldilocks budget + compact catalog
     let avail = ToolAvailabilityContext {
         has_mcp_servers: false,

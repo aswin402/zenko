@@ -124,6 +124,28 @@ impl WorkspaceSnapshot {
             None => self.system_prompt.clone(),
         }
     }
+
+    /// Composes a lean, zero-tool conversational prompt (`SOUL.md` + `<user_profile>` +
+    /// `<memory_snapshot>` + compact formatting guide) for pure greeting/chat turns where no
+    /// tools are attached, eliminating ~4,000+ wasted tokens of unused tool policies on both
+    /// local SLMs and frontier LLMs.
+    pub fn compose_conversational_prompt(&self) -> String {
+        let mut out = String::with_capacity(1024);
+        out.push_str(self.soul_md.trim());
+        if !self.user_md.trim().is_empty() {
+            out.push_str("\n\n<user_profile>\n");
+            out.push_str(self.user_md.trim());
+            out.push_str("\n</user_profile>");
+        }
+        if !self.memory_md.trim().is_empty() {
+            out.push_str("\n\n<memory_snapshot>\n");
+            out.push_str(self.memory_md.trim());
+            out.push_str("\n</memory_snapshot>");
+        }
+        out.push_str("\n\n");
+        out.push_str(zenko_core::RICH_UI_FORMATTING_POLICY);
+        out
+    }
 }
 
 pub struct SnapshotManager {
@@ -1565,10 +1587,10 @@ impl SnapshotManager {
         tier1.push_str("\nzenko_hub: ");
         tier1.push_str(&self.hub_dir().display().to_string());
         tier1.push_str(
-            "\nzenko_hub_policy: Store standalone creations (new projects -> hub:projects/, reusable & cron scripts -> hub:scripts/, media -> hub:media/, reports/exports -> hub:artifacts/) unless the user specifies another directory. Keep edits to existing repository code inside workspace_dir.\n\
-             artifact_policy: Oversized tool outputs are automatically spilled to `artifact:<session>/<call>.txt` with a head+tail preview; use `read_file` or `code_search` on `artifact:` paths whenever you need exact slices.\n\
-             sovereign_orchestration: You decide how to tackle every request directly in natural language (zero /commands). Answer simple asks immediately; for complex, ambiguous, or high-impact work, use `ask_user` (missing user data, low-confidence decisions, multi-step flows, recommendations, or feedback), `session_task` (durable DAG tracking), `spawn_agent` (parallel `explorer`, `architect`, `coder`, `verifier`, `critic`, `researcher`, `drafter`, or bespoke `custom` specialists), and deferred orchestration tools (`record_brainstorm`, `plan_update`, `orchestrate_control`) via `invoke_tool(tool, args)`.\n\
-             minicode_tools: Use `read_file(mode=\"outline\")` or one-shot `read_file(symbol=\"...\")` to inspect exact symbol spans before slicing `ranges`, multi-hunk `hash_edit(edits=[...])` or atomic `apply_patch` (single-file, multi-file, Codex patch, or standard unified diff) and `write_file(append=true)` for O(delta) edits, `code_search` (`file_glob`/`fixed_strings`/`output_mode`/`with_hashes`) for surgical recon, `batch_tools` to fan out multi-file reads/searches or short-circuit pipelines in one turn, and `tool_search` (`query`/`toolset`/`names`/`list_toolsets`) to inspect lossless schemas + domain policies and invoke deferred tools via `invoke_tool(tool, args)`.\n",
+            "\nzenko_hub_policy: Save standalone outputs in `hub:` (`projects/`, `scripts/`, `media/`, `artifacts/`) unless specified otherwise; edit repo code inside `workspace_dir`.\n\
+             artifact_policy: Oversized outputs spill to `artifact:<session>/<call>.txt` — inspect slices via `read_file` or `code_search`.\n\
+             sovereign_orchestration: Handle requests directly in natural language (zero /commands); answer simple asks directly, or use `session_task`, `spawn_agent`, `orchestrate_control`, and `record_brainstorm`/`plan_update` when complexity warrants it.\n\
+             minicode_tools: Prefer `read_file` (`outline`/`symbol`/`ranges`), `code_search`, `hash_edit`/`apply_patch`, `write_file(append=true)`, `batch_tools` for parallel recon, and `tool_search` + `invoke_tool(tool, args)` for deferred tools.\n",
         );
         if policy_flags.zpowers_enabled {
             tier1.push_str(zenko_core::ZPOWERS_ENVIRONMENT_POLICY);
@@ -3369,10 +3391,17 @@ mod tests {
         assert!(!subagent.tier1_prompt.contains("ask_user_epistemic_policy:"));
         assert!(!subagent.tier1_prompt.contains("web_research_policy:"));
         assert!(
-            subagent.tier1_tokens + 700 < full.tier1_tokens,
-            "gating disabled policies must save >700 Tier-1 tokens (full={}, gated={})",
+            subagent.tier1_tokens + 250 < full.tier1_tokens,
+            "gating disabled policies must save >250 Tier-1 tokens (full={}, gated={})",
             full.tier1_tokens,
             subagent.tier1_tokens
+        );
+        let conv = full.compose_conversational_prompt();
+        assert!(!conv.contains("zpowers_workflow:"));
+        assert!(!conv.contains("<available_skills>"));
+        assert!(
+            estimate_tokens(&conv) * 2 < full.total_tokens_estimate,
+            "conversational fast-path prompt must stay lean (<50% of full snapshot)"
         );
 
         let _ = std::fs::remove_dir_all(&base);

@@ -1033,6 +1033,7 @@ async fn read_mcp_context_resource(
     }))
 }
 
+#[cfg(test)]
 async fn dispatch_mcp_request(
     config_path: &Path,
     cfg: &ZenkoConfig,

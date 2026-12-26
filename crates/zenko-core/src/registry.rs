@@ -37,10 +37,10 @@ use crate::{
     TOOL_DELEGATE_CODEX, TOOL_DELEGATE_GEMINI, TOOL_SPAWN_AGENT, TOOL_TOKEN_ECONOMY, TOOL_TOOL_SEARCH, TOOL_WEB_FETCH, TOOL_WEB_SEARCH,
     TOOL_WRITE_FILE, TOOL_ZBROWSER, TOOL_ZCRAFT, TOOL_ZCRAWL, TOOL_ZDATA, TOOL_ZPOWERS,
     TOOL_ZSEARCH, TOOL_ZSEARCH_RECALL, TOOL_ZSTUDIO,
-    PROVIDER_ID_OPENAI_CODEX, ResearchVolatility, ToolSet,
+    PROVIDER_ID_LLAMA_CPP, PROVIDER_ID_OPENAI_CODEX, LLAMA_CPP_DEFAULT_BASE_URL, ResearchVolatility, ToolSet,
     VAULT_KEY_ANTHROPIC, VAULT_KEY_BRAVE_SEARCH, VAULT_KEY_CEREBRAS, VAULT_KEY_CLOUDFLARE, VAULT_KEY_COHERE,
     VAULT_KEY_CUSTOM_PROVIDER, VAULT_KEY_DEEPSEEK, VAULT_KEY_FIREWORKS, VAULT_KEY_GEMINI,
-    VAULT_KEY_GROQ, VAULT_KEY_HUGGINGFACE, VAULT_KEY_MINIMAX, VAULT_KEY_MISTRAL, VAULT_KEY_NVIDIA,
+    VAULT_KEY_GROQ, VAULT_KEY_HUGGINGFACE, VAULT_KEY_LLAMA_CPP, VAULT_KEY_MINIMAX, VAULT_KEY_MISTRAL, VAULT_KEY_NVIDIA,
     VAULT_KEY_OLLAMA, VAULT_KEY_OPENAI, VAULT_KEY_OPENAI_CODEX_OAUTH, VAULT_KEY_OPENCODE_ZEN,
     VAULT_KEY_OPENROUTER,
     VAULT_KEY_SAMBANOVA, VAULT_KEY_SCALEWAY, VAULT_KEY_TAVILY_SEARCH, VAULT_KEY_TELEGRAM,
@@ -1209,6 +1209,27 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
         tier: ProviderTier::LocalFree,
         free_quota: "Unlimited offline local inference · no API key",
         signup_url: "https://ollama.com",
+        dialect: ProviderDialect::OpenAiCompat,
+    },
+    ProviderDescriptor {
+        id: PROVIDER_ID_LLAMA_CPP,
+        label: "llama.cpp (Local)",
+        description: "Local llama-server / ik_llama.cpp GGUF inference with native KV prompt cache & /props auto-detection.",
+        default_base_url: LLAMA_CPP_DEFAULT_BASE_URL,
+        metadata_keys: &[],
+        requires_api_key: false,
+        uses_oauth: false,
+        is_local_free: true,
+        vault_secret_key: VAULT_KEY_LLAMA_CPP,
+        supports_prompt_caching: true,
+        supports_prompt_cache_key: false,
+        supports_tool_extra_content: false,
+        supports_sticky_routing: false,
+        supports_stream_options: true,
+        supports_reasoning_effort: false,
+        tier: ProviderTier::LocalFree,
+        free_quota: "Unlimited offline local GGUF inference · no API key",
+        signup_url: "https://github.com/ggml-org/llama.cpp",
         dialect: ProviderDialect::OpenAiCompat,
     },
     ProviderDescriptor {
@@ -2959,20 +2980,18 @@ pub fn render_minimalism_prompt_block(
         .join(" -> ");
     let tool_clause = match (can_use_tool, read_only_plan) {
         (true, true) => format!(
-            "\n- Autonomous audit tools: run `{TOOL_INVOKE_TOOL}(tool=\"{TOOL_CODE_MINIMALISM}\", args={{\"action\":\"audit_diff\"|\"audit_repo\"|\"debt_scan\"|\"gain\"}})` (which also checks nested `dox_drift`) or load `minimal-review`, `minimal-audit`, `debt-harvest`, or `dox-tree` via `{TOOL_SKILL_VIEW}` when planning refactors, reviewing diffs, or auditing bloat."
+            "\n- Audit tools: `{TOOL_INVOKE_TOOL}(tool=\"{TOOL_CODE_MINIMALISM}\", args={{\"action\":\"audit_diff\"|\"audit_repo\"|\"debt_scan\"|\"gain\"}})` or `minimal-review` skill."
         ),
         (true, false) => format!(
-            "\n- Autonomous audit tools: before finalizing multi-file or large edits, run `{TOOL_INVOKE_TOOL}(tool=\"{TOOL_CODE_MINIMALISM}\", args={{\"action\":\"audit_diff\"}})` (or load `minimal-review` / `dox-tree` via `{TOOL_SKILL_VIEW}`) to verify nothing can be reused, deleted, or drifted from nested `AGENTS.md` docs; use `audit_repo` / `minimal-audit` for codebase simplification and annotate deliberate temporary shortcuts with `DEBT: <reason>` (harvested via `debt_scan` / `debt-harvest`)."
+            "\n- Audit tools: run `{TOOL_INVOKE_TOOL}(tool=\"{TOOL_CODE_MINIMALISM}\", args={{\"action\":\"audit_diff\"}})` (or `minimal-review`) before finalizing large edits; mark deliberate shortcuts `DEBT: <reason>`."
         ),
         (false, _) => String::new(),
     };
     Some(format!(
         "<code_minimalism level=\"{}\">\n\
          - {}\n\
-         - Simplicity Ladder (stop at first rung that fits): {ladder}.\n\
-         - Context Diet: locate symbols via `code_search` / `read_file(mode=\"outline\")` / one-shot `read_file(symbol=\"...\")` and read targeted ranges before opening full files; use `apply_patch` (Codex or unified diff) and `write_file(append=true)` for O(delta) edits; avoid bloated narrative comments that restate code.\n\
-         - Safety invariant (minimal != careless): NEVER omit security checks, trust-boundary input validation, error handling, data-loss guards, or accessibility.{tool_clause}\n\
-         - Live control (zero /commands): adjust via `{TOOL_ORCHESTRATE_CONTROL}(minimalism_mode=\"off|lite|full|ultra\")` if task complexity requires it.\n\
+         - Simplicity Ladder: {ladder}.\n\
+         - Safety invariant: NEVER drop security, validation, error handling, or data-loss guards.{tool_clause}\n\
          </code_minimalism>",
         desc.id, desc.directive
     ))
@@ -3012,14 +3031,10 @@ pub fn render_economy_prompt_block(
     }
     let body = match read_only_plan {
         true => format!(
-            "- Background micro-skills, soft tool pruning, 3-tier Read-Less/Dedup/Scrub compression, tier-aware Shunt large-read protection, and P90 loop guard are active under your current ZMode.\n\
-             - Cost-tier discipline: offload wide multi-file scans to `spawn_agent(role=\"{SUBAGENT_ROLE_EXPLORER}\")` (`fast_model`) and prefer `read_file(mode=\"outline\"|symbol=\"...\"|ranges=[...])` on large files.\n\
-             - Read-only inspection: use `{TOOL_INVOKE_TOOL}(tool=\"{TOOL_TOKEN_ECONOMY}\", args={{\"action\":\"status\"|\"micro_skills\"|\"prune_report\"|\"ledger\"}})` or `{TOOL_INVOKE_TOOL}(tool=\"{TOOL_CODE_MINIMALISM}\", args={{\"action\":\"audit_diff\"|\"audit_repo\"|\"debt_scan\"|\"gain\"}})`, adjust gear via `{TOOL_ORCHESTRATE_CONTROL}(zmode=\"lite|balanced|high|ultra\")`, or load `token-economy-audit` / `shunt-delegation` / `minimal-review` via `{TOOL_SKILL_VIEW}`."
+            "- Read-only inspection: offload wide scans to `spawn_agent(role=\"{SUBAGENT_ROLE_EXPLORER}\")`; inspect economy via `{TOOL_INVOKE_TOOL}(tool=\"{TOOL_TOKEN_ECONOMY}\", args={{\"action\":\"status\"|\"ledger\"}})` or `token-economy-audit` skill."
         ),
         false => format!(
-            "- Background micro-skill mining, soft tool pruning, 3-tier Read-Less/Dedup/Scrub compression, tier-aware Shunt large-read protection, diff-LOC tracking, and P90 loop guard run automatically under your current ZMode.\n\
-             - Cost-tier discipline: offload wide multi-file scans to `spawn_agent(role=\"{SUBAGENT_ROLE_EXPLORER}\")` and mechanical boilerplate/test matrices to `spawn_agent(role=\"{SUBAGENT_ROLE_DRAFTER}\")` (`fast_model`); prefer `read_file(mode=\"outline\"|symbol=\"...\"|ranges=[...])` on large files (pass `raw: true` only when raw full text is strictly required).\n\
-             - Proactive hygiene: persist verified non-shell repo workarounds via `{TOOL_INVOKE_TOOL}(tool=\"{TOOL_TOKEN_ECONOMY}\", args={{\"action\":\"add_micro_skill\",\"fact\":\"...\"}})`, retire stale `<repo_micro_skills>` via `retire_micro_skill`, audit code bloat/debt via `{TOOL_INVOKE_TOOL}(tool=\"{TOOL_CODE_MINIMALISM}\", args={{\"action\":\"audit_diff\"|\"audit_repo\"|\"debt_scan\"}})`, shift overall context gear via `{TOOL_ORCHESTRATE_CONTROL}(zmode=\"lite|balanced|high|ultra\")`, or load `token-economy-audit` / `shunt-delegation` / `minimal-review` via `{TOOL_SKILL_VIEW}`."
+            "- Cost-tier & hygiene: offload wide scans/boilerplate to `spawn_agent` (`{SUBAGENT_ROLE_EXPLORER}`/`{SUBAGENT_ROLE_DRAFTER}`); record verified repo workarounds via `{TOOL_INVOKE_TOOL}(tool=\"{TOOL_TOKEN_ECONOMY}\", args={{\"action\":\"add_micro_skill\",\"fact\":\"...\"}})`, shift gear via `{TOOL_ORCHESTRATE_CONTROL}(zmode=...)`, or inspect via `token-economy-audit` skill."
         ),
     };
     Some(format!("<token_economy>\n{body}\n</token_economy>"))
@@ -3077,19 +3092,18 @@ pub fn render_concise_prompt_block(
     }
     let desc = find_concise_mode(mode);
     let clarity_clause = match (auto_clarity, read_only_plan) {
-        (true, true) => "\n- Auto-Clarity (Plan Mode active): use full, unmistakable English sentences for security warnings, irreversible trade-offs, and architectural proposals.",
-        (true, false) => "\n- Auto-Clarity: automatically relax compression into clear full English sentences for security warnings, destructive/irreversible confirmations, architectural disagreements, or user confusion.",
+        (true, true) => "\n- Auto-Clarity (Plan Mode): use clear full English sentences for security warnings, trade-offs, and architectural proposals.",
+        (true, false) => "\n- Auto-Clarity: relax into clear full English for security warnings, irreversible confirmations, or user confusion.",
         (false, _) => "",
     };
     let efficiency_clause = match read_only_plan {
-        true => "\n- Autonomous efficiency: load matching concise skills (`concise-review`, `concise-explore`) via `skill_view` when reviewing diffs or exploring codebases.",
-        false => "\n- Autonomous efficiency: load matching concise skills (`concise-review`, `concise-commit`, `concise-explore`) via `skill_view` when reviewing, committing, or exploring; save recurring multi-step shell routines via `script_block`; compact bloated memory docs via `memory_tool(action=\"compress_doc\")`.",
+        true => "\n- Concise skills on demand: `concise-review`, `concise-explore`.",
+        false => "\n- Efficiency tools: `concise-review`/`concise-commit`, `script_block` for recurring commands, `memory_tool(action=\"compress_doc\")` for bloated memory docs.",
     };
     Some(format!(
         "<concise_mode level=\"{}\">\n\
          - {}\n\
-         - Verbatim invariant: NEVER alter or abbreviate code blocks, symbol names, file paths, CLI commands, stack traces, line numbers, or exact error messages.{clarity_clause}{efficiency_clause}\n\
-         - Mode control: switch live via `orchestrate_control(concise_mode=\"off|lite|full|ultra\")` if the user asks to change verbosity.\n\
+         - Verbatim invariant: NEVER alter code, symbols, paths, commands, line numbers, or errors.{clarity_clause}{efficiency_clause}\n\
          </concise_mode>",
         desc.id, desc.directive
     ))
@@ -4870,6 +4884,13 @@ mod tests {
         assert_eq!(mm.vault_secret_key, VAULT_KEY_MINIMAX);
         assert!(mm.metadata_keys.contains(&"minimax"));
         assert!(!find_provider("ollama").requires_api_key);
+        let llama = find_provider(PROVIDER_ID_LLAMA_CPP);
+        assert_eq!(llama.id, PROVIDER_ID_LLAMA_CPP);
+        assert!(llama.is_local_free);
+        assert!(!llama.requires_api_key);
+        assert!(llama.supports_prompt_caching);
+        assert!(!llama.supports_prompt_cache_key);
+        assert!(llama.supports_structured_output_schema());
         assert_eq!(find_provider("unknown").id, "openrouter");
 
         // Verify newly added free-tier & OpenAI-compatible providers have unique IDs,

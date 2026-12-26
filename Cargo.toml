@@ -17,7 +17,7 @@ members = [
 default-members = ["crates/zenko-cli"]
 
 [workspace.package]
-version = "0.1.305"
+version = "0.1.306"
 edition = "2024"
 license = "MIT"
 authors = ["Aswin <aswin402>"]

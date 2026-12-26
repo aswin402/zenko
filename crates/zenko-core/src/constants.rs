@@ -974,7 +974,7 @@ pub const ZSEARCH_DOCS_DOMAINS: &[&str] = &[
 pub const ZSEARCH_LINK_DENSITY_MAX_RATIO: f32 = 0.65;
 pub const ZSEARCH_LINK_DENSITY_MIN_CHARS: usize = 40;
 /// Declarative Tier-1 web research directive (zero hardcoding in prompt builders; KV-cache frozen).
-pub const ZSEARCH_ENVIRONMENT_POLICY: &str = "web_research_policy: Follow a recall-first, delta-verified research loop: (1) Check `research_vault(action=\"recall\", query=...)` (and `<research_vault_index>`) FIRST before re-researching a topic. If a matching dossier is `fresh` and answers the query, synthesize directly with its verified URLs and verification date. If it is `aging` or `stale`, call `research_vault(action=\"refresh\", slug=...)` to conditionally re-verify stored canonical URLs (`ETag`/`SHA-256` diff) AND run a targeted `zsearch(recency=...)` delta search for newly published updates, then update the dossier via `research_vault(action=\"update\"|\"upsert\")` so stored knowledge continuously self-improves. (2) On a vault miss or live/real-time question (news, releases, prices, repos, libraries, APIs, agents, papers, benchmarks), proactively call `zsearch(query=..., category=auto|general|it|science|news|finance|videos, read_top=2..3)` — or `zcrawl(...)` for multi-page doc trees & structured extraction. (3) Whenever live research produces durable high-value findings or authoritative URLs, save/merge them into `research_vault(action=\"upsert\", ...)` with an appropriate `volatility` (`realtime`|`fast_moving`|`evolving`|`evergreen`) and cite exact tool URLs.";
+pub const ZSEARCH_ENVIRONMENT_POLICY: &str = "web_research_policy: Recall-first loop: (1) check `research_vault(action=\"recall\")` / `<research_vault_index>` first; refresh aging/stale dossiers via `research_vault(action=\"refresh\")` + targeted `zsearch(recency=...)`; (2) on misses or live/real-time facts, call `zsearch(query, category=auto, read_top=2..3)` or `zcrawl` for doc trees; (3) upsert durable findings & canonical URLs into `research_vault` with matching `volatility` and cite observed URLs.";
 
 // Phase 4 / ZCrawl: Crawlee + Crawl4AI + Scrapling + rust-webscraper Adaptive Crawler & Structured Extraction
 pub const ZCRAWL_DEFAULT_MAX_PAGES: usize = 10;
@@ -1726,6 +1726,7 @@ pub const PROVIDERS_WITH_STRUCTURED_OUTPUT: &[&str] = &[
     PROVIDER_ID_OPENAI_CODEX,
     "openrouter",
     "ollama",
+    PROVIDER_ID_LLAMA_CPP,
     "custom",
     "xai",
     "fireworks",
@@ -2487,8 +2488,8 @@ pub const BATCH_EXTRACTS: &[&str] = &[
     "tail:<n>",
     "json:<path>",
 ];
-pub const TOOL_SEARCH_SCHEMA_MAX_DETAILED_PROPS: usize = 24;
-pub const TOOL_SEARCH_SCHEMA_MAX_INLINE_OPTIONAL_FLAGS: usize = 24;
+pub const TOOL_SEARCH_SCHEMA_MAX_DETAILED_PROPS: usize = 12;
+pub const TOOL_SEARCH_SCHEMA_MAX_INLINE_OPTIONAL_FLAGS: usize = 18;
 pub const BATCH_MAX_VAR_BYTES: usize = 64 * 1024;
 
 // Native English Concise Mode, Read-Less Structural Compressor & Reusable Script Blocks (v5)
@@ -3404,6 +3405,7 @@ pub const VAULT_KEY_FIREWORKS: &str = "FIREWORKS_API_KEY";
 pub const VAULT_KEY_TOGETHER: &str = "TOGETHER_API_KEY";
 pub const VAULT_KEY_ZAI: &str = "ZAI_API_KEY";
 pub const VAULT_KEY_OLLAMA: &str = "OLLAMA_API_KEY";
+pub const VAULT_KEY_LLAMA_CPP: &str = "LLAMA_CPP_API_KEY";
 pub const VAULT_KEY_CUSTOM_PROVIDER: &str = "CUSTOM_PROVIDER_API_KEY";
 pub const VAULT_KEY_TELEGRAM: &str = "TELEGRAM_BOT_TOKEN";
 pub const VAULT_KEY_WEBUI_ADMIN: &str = "WEBUI_ADMIN_TOKEN";
@@ -3438,6 +3440,21 @@ pub const ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS: &[&str] = &[
 pub const PROVIDER_ID_OPENAI_CODEX: &str = "openai_codex";
 pub const PROVIDER_ID_GEMINI: &str = "gemini";
 pub const PROVIDER_ID_MISTRAL: &str = "mistral";
+pub const PROVIDER_ID_LLAMA_CPP: &str = "llama_cpp";
+pub const LLAMA_CPP_DEFAULT_BASE_URL: &str = "http://127.0.0.1:8080/v1";
+pub const LLAMA_CPP_PROPS_TIMEOUT_SECS: u64 = 3;
+pub const LLAMA_CPP_OWNED_BY_MARKER: &str = "llamacpp";
+pub const LLAMA_CPP_TOOL_TEMPLATE_MARKERS: &[&str] = &[
+    "<tools>",
+    "tool_call",
+    "tools",
+    "function=",
+];
+pub const LLAMA_CPP_THINKING_TEMPLATE_MARKERS: &[&str] = &[
+    "<think>",
+    "enable_thinking",
+    "reasoning_content",
+];
 /// Official Google Gemini 2.5+/3 OpenAI-compat fallback sentinel injected ONLY on historical
 /// assistant tool calls that originated from another provider (e.g. cross-provider failover or
 /// mid-session model switches) so Gemini's multi-turn `thought_signature` validator never 400s.
@@ -3649,8 +3666,9 @@ pub const ECONOMY_SHELL_NON_SKILL_BINS: &[&str] = &[
 ];
 
 /// Bounded number of anchored `<system_reminder>` blocks kept per live session in `SessionControl`
-/// so multi-turn histories reproduce byte-identically for KV prompt cache hits.
+/// and persisted in SQLite `kv_state` so multi-turn histories reproduce byte-identically for KV caches.
 pub const PREFIX_ANCHORED_REMINDERS_MAX_PER_SESSION: usize = 64;
+pub const PREFIX_ANCHORED_REMINDERS_KV_PREFIX: &str = "anchored_reminders_v1:";
 
 /// Declarative shell wrapper prefixes skipped when extracting the primary executable command.
 pub const ECONOMY_SHELL_WRAPPERS: &[&str] = &["env", "time", "nice", "timeout", "command", "nohup"];
@@ -4235,7 +4253,7 @@ pub fn lookup_tool_input_example(tool_name: &str) -> Option<&'static str> {
         })
 }
 pub const APPLY_PATCH_BLOCK_ANCHOR_MIN_SIMILARITY: f64 = 0.80;
-pub const SPECIALIZED_DOMAINS_INDEX_POLICY: &str = "specialized_domains_index: Specialized domains are progressively disclosed on demand (zero upfront bloat). Call `tool_search(query=...)` then `invoke_tool(tool, args)` to load full schemas + guidance for: live browser (`zbrowser`), native pure-Rust PDF & office documents (`zcraft`), pure-Rust programmatic SVG/image/diagram/motion studio (`zstudio`), pure-Rust local data science, SQL analytics, profiling, ETL & PII redaction (`zdata`), interactive Right Sidebar generative widgets & encrypted Vault API keys (`widget_tool`), persistent research dossiers (`research_vault`, `zcrawl`, `web_fetch`), machine apps & folders (`host_env`, `desktop_open`), codebase topology & HTML diagrams (`arch_map`), unified graph (`knowledge_graph`), skill compilation & evals (`skill_compile`, `skill_eval`, `skill_manage`), git/LSP/refactoring (`git_tool`, `lsp_tool`, `code_refactor`), and memory/brain (`memory_tool`, `project_brain`, `knowledge_catalog`).";
+pub const SPECIALIZED_DOMAINS_INDEX_POLICY: &str = "specialized_domains_index: On-demand deferred suites via `tool_search(query)` + `invoke_tool(tool, args)`: browser (`zbrowser`), PDF/office docs (`zcraft`), SVG/image/motion (`zstudio`), SQL/data science (`zdata`), sidebar widgets (`widget_tool`), web research (`research_vault`, `zcrawl`, `web_fetch`), host apps (`host_env`, `desktop_open`), diagrams/graphs (`arch_map`, `knowledge_graph`), skills (`skill_compile`, `skill_eval`, `skill_manage`), git/LSP/refactor (`git_tool`, `lsp_tool`, `code_refactor`), memory/brain (`memory_tool`, `project_brain`, `knowledge_catalog`).";
 pub const ORCH_STAGE_MODEL_BOOSTER: &str = "model_booster";
 pub const IPC_METHOD_MODEL_RELIABILITY: &str = "models.reliability";
 // Deterministic Self-Improvement Benchmark & Regression Eval Harness
@@ -4251,7 +4269,7 @@ pub const CAPABILITY_PACK_FILE_EXT: &str = ".zenko-pack.json";
 pub const CAPABILITY_PACK_MAX_BYTES: usize = 4 * 1024 * 1024;
 pub const IPC_METHOD_PACK_EXPORT: &str = "pack.export";
 pub const IPC_METHOD_PACK_IMPORT: &str = "pack.import";
-pub const CONTEXT_FS_ENVIRONMENT_POLICY: &str = "context_fs_policy: All Zenko knowledge stores are navigable as one virtual filesystem under `zenko://` (`memories/`, `resources/`, `skills/`, `workflows/`, `brain/`, `wiki/`, `research/`, `knowledge/`, `sessions/`, `host/`, plus rename-proof `zenko://id/<stable_id>` aliases) backed by persisted bottom-up L0/L1 directory summaries (`context_tier_cache`). Use `read_file(path=\"zenko://...\", mode=\"l0\"|\"l1\"|\"l2\")` or `list_dir(path=\"zenko://...\")` to browse progressively, `memory_tool(action=\"mount_resource\", path=\"...\", slug=\"...\")` to mount external docs/repos into `zenko://resources/<slug>/`, `memory_tool(action=\"manifest\", scope=\"zenko://...\", max_tokens=1200)` for a token-budgeted broad orientation briefing, `memory_tool(action=\"retrieve\", query=\"...\", scope=\"zenko://...\", retrieve_mode=\"quick\"|\"deep\")` for recursive multi-depth directory retrieval with typed query decomposition & observable trajectory, and `memory_tool(action=\"session_commit\")` after major milestones to archive the session window and immediately extract category-typed memories.";
+pub const CONTEXT_FS_ENVIRONMENT_POLICY: &str = "context_fs_policy: Knowledge stores are browsable under `zenko://` (`memories/`, `resources/`, `skills/`, `workflows/`, `brain/`, `wiki/`, `research/`, `knowledge/`, `sessions/`, `host/`, `zenko://id/<id>`) via `read_file(path=\"zenko://...\", mode=\"l0\"|\"l1\"|\"l2\")` or `list_dir`, plus `memory_tool` (`mount_resource`, `manifest`, `retrieve`, `session_commit`). Use normal workspace paths for repo files.";
 pub const READ_FILE_CONTEXT_DIET_HINT_MIN_LINES: usize = 300;
 pub const READ_FILE_MAX_SYMBOL_QUERIES: usize = 8;
 pub const READ_FILE_SYMBOL_NOT_FOUND_PREVIEW: usize = 20;
@@ -4598,7 +4616,7 @@ pub const ZPOWERS_REVIEW_CONTEXT_MAX_CHARS: usize = 8_000;
 pub const ZPOWERS_REVIEW_ROLE_ID: &str = "critic";
 pub const ZPOWERS_REVIEW_PROMPT_SPEC: &str = "Stage-1 Spec Compliance Review (independent read-only audit): Compare the live workspace diff strictly against the session design spec and implementation plan. Verify every requirement, invariant, and edge case is implemented with nothing missing and no unintended scope drift. End your report with a single final line: `VERDICT: approved`, `VERDICT: changes_requested`, or `VERDICT: blocked`.";
 pub const ZPOWERS_REVIEW_PROMPT_QUALITY: &str = "Stage-2 Code Quality & Minimalism Review (independent read-only audit): Inspect the live workspace diff for correctness, safety, error handling, zero hardcoding, zero regex/if-else bloat, concurrency bugs, and architectural simplicity. Run `code_minimalism(action=\"audit_diff\")` if helpful. End your report with a single final line: `VERDICT: approved`, `VERDICT: changes_requested`, or `VERDICT: blocked`.";
-pub const ZPOWERS_ENVIRONMENT_POLICY: &str = "zpowers_workflow: Follow this disciplined 4-step workflow on every non-trivial implementation, bugfix, or refactor (answer pure read-only Q&A directly without ceremony): (1) FOCUSED SKILLS ON DEMAND -- inspect `<available_skills>` (and any `<recommended_skills>` hint) and load ONLY 1-2 directly applicable domain/playbook skills via `skill_view(slug)` when needed (NEVER bulk-load all `zpowers-*` or unrelated skills up front; this 4-step workflow is already active, so only load `zpowers-debug` if stuck after failures or `zpowers-review` before reviewing substantial changes). (2) PLAN FIRST -> TODOS -- after fast read-only recon, write a concrete bite-sized plan BEFORE editing via `zpowers(action=\"write_plan\", title=\"...\", content=\"...\")` (writes `.zenko/sessions/<id>/zpowers/plan.md` AND generates a sequential 1-by-1 live SQLite Todo DAG with Step 1 active) or `session_task(action=\"batch\", tasks=[...])`; for ambiguous or high-impact architecture, record `zpowers(action=\"write_spec\", ...)` or `record_brainstorm` first; reserve `zpowers(action=\"fast_track\", reason=\"...\")` for trivial 1-line edits. (3) EXECUTE ONE BY ONE -- focus on ONLY the single `[CURRENT]` (`in_progress`) todo at a time, run its verification check, then mark it `done` (with `verification_evidence`) and advance `[NEXT]` to `in_progress` in one `session_task(action=\"batch\", tasks=[...])` call. (4) VERIFICATION IRON LAW -- use Red-Green-Refactor TDD for logic/bugfixes, log root-cause hypotheses via `zpowers(action=\"log_debug\", ...)` ONLY on unexpected post-edit or stuck failures, run fresh post-edit verification before any completion claim (never `pkill -f` a pattern present in the current shell command), run `zpowers(action=\"run_review\")` for independent two-stage spec+quality review on substantial changes, and record `zpowers(action=\"write_walkthrough\", ...)` on multi-file deliveries.";
+pub const ZPOWERS_ENVIRONMENT_POLICY: &str = "zpowers_workflow: For non-trivial edits/bugfixes/refactors (answer read-only Q&A directly without ceremony): (1) load only 1-2 needed skills via `skill_view(slug)`; (2) plan before editing via `zpowers(action=\"write_plan\")` or `session_task(action=\"batch\")` (use `write_spec`/`record_brainstorm` for ambiguous architecture, `fast_track` only for trivial 1-line fixes); (3) execute one `[CURRENT]` todo at a time, verify, then advance; (4) verify fresh post-edit before completion claims (TDD for logic/fixes, `log_debug` when stuck, `run_review` / `write_walkthrough` on substantial deliveries).";
 
 // ── Context Assembly Engine & Multi-Factor Retrieval Weights (Precedence vs Relevance) ──
 pub const CONTEXT_TAIL_MAX_TOKENS: usize = 4_000;
@@ -4609,15 +4627,15 @@ pub const CONTEXT_SCORE_WEIGHT_SCOPE: f64 = 0.20;
 pub const CONTEXT_SCORE_WEIGHT_AUTHORITY: f64 = 0.20;
 pub const CONTEXT_SCORE_WEIGHT_FRESHNESS: f64 = 0.15;
 pub const CONTEXT_SCORE_WEIGHT_CONFIDENCE: f64 = 0.10;
-pub const INSTRUCTION_PRECEDENCE_POLICY: &str = "instruction_precedence: Resolve conflicting rules strictly in order: (1) Platform/Safety/ExecPolicy/Plan Mode > (2) Active Task & User Request > (3) Repo/Scoped DOX Rules > (4) Compiled Truth (Project Brain, Verified OKF, Hub Wiki, Research Vault) > (5) Scoped Memory > (6) Runtime Signals > (7) Global User Defaults & Persona. Precedence decides what wins; Relevance decides what to load on demand via `invoke_tool(tool=\"context_inspect\", args={\"query\":\"...\"})` and file durable learnings into `project_brain` (`scope=\"workspace\"` for repo truth, `scope=\"hub\"` for personal wiki) or `research_vault` (durable external web knowledge & verified canonical URLs).";
+pub const INSTRUCTION_PRECEDENCE_POLICY: &str = "instruction_precedence: Priority order: (1) Safety/ExecPolicy/Plan Mode > (2) Active Task & User Request > (3) Repo/DOX Rules > (4) Compiled Truth (`project_brain`, OKF, Hub Wiki, `research_vault`) > (5) Scoped Memory > (6) Runtime Signals > (7) User Defaults. Inspect context on demand via `context_inspect`.";
 
 /// Declarative rich-UI response formatting guide appended to Tier-1 `<environment>` so Zenko
 /// emits native KaTeX LaTeX math, Mermaid diagrams, GFM tables, structured code fences, and
 /// inline numbered web citations matching the WebUI's rich Markdown renderers.
-pub const RICH_UI_FORMATTING_POLICY: &str = "response_formatting: Format responses for Zenko's rich Markdown UI: (1) Always typeset mathematics and equations in LaTeX using `$...$` for inline math and `$$...$$` for display equations — never wrap math equations in backticks or plain-text code blocks; (2) Use fenced ````mermaid```` blocks for architecture, state, or sequence diagrams; (3) Use GFM Markdown tables for structured comparisons; (4) Tag fenced blocks with their language (`rust`, `ts`, `json`, `diff`, `ansi`, or `snippet` for single copyable commands); (5) Use inline numbered links `[1](https://...)` when citing fetched web sources; (6) Wrap standalone ready-to-paste prompts, system prompts, or reusable templates in fenced ````prompt title=\"Short Descriptive Title\"```` blocks so Zenko renders them as copyable, expandable Prompt Canvas cards.";
+pub const RICH_UI_FORMATTING_POLICY: &str = "response_formatting: Use LaTeX (`$...$` / `$$...$$`, never code blocks) for math, ````mermaid```` for diagrams, GFM tables for comparisons, language-tagged code fences (`snippet` for single commands), `[1](url)` for web citations, and ````prompt title=\"...\"```` for reusable prompts.";
 
 // ── Sovereign Epistemic Grounding & Research Vault Constants ─────────────────
-pub const EPISTEMIC_GROUNDING_POLICY: &str = "epistemic_grounding_policy: NEVER treat internal LLM pretraining weights as authoritative ground truth for external, mutable, real-time, versioned, or unfamiliar facts (software versions, AI agents, APIs, prices, current events, benchmarks, repositories, or niche libraries). Treat unverified parametric recall strictly as a hypothesis to verify. Decide automatically via this 4-step loop: (1) LOCAL FIRST -- inspect workspace files, memory, `project_brain`, and `research_vault(action=\"recall\")` before searching externally or bothering the user. (2) LIVE VERIFY & DELTA-UPDATE -- when local/vault data is missing, aging, stale, or the user asks for real-time/current external facts, use `research_vault(action=\"refresh\")` + `zsearch`/`zcrawl`/`zbrowser` to verify live sources, persist durable findings & URLs into `research_vault`, and cite only URLs/dates actually observed in tool output. (3) ASK ON USER-OWNED UNCERTAINTY -- whenever doubt cannot be resolved from disk or the internet (user preferences, private requirements, target stack/environment, credentials, budget, scope, or conflicting goals), NEVER guess or assume; immediately invoke `ask_user` to clarify. (4) HONESTY INVARIANT -- never fabricate URLs, statistics, version numbers, or claim verification you did not perform.";
+pub const EPISTEMIC_GROUNDING_POLICY: &str = "epistemic_grounding_policy: Never rely on stale pretraining for external, mutable, versioned, or live facts: (1) check local files, memory, `project_brain`, and `research_vault` first; (2) verify live external facts with tools and cite only observed URLs/dates; (3) ask the user when preferences/constraints/credentials are missing; (4) never fabricate URLs, stats, versions, or unperformed checks.";
 
 pub const RESEARCH_VAULT_DOSSIER_FILENAME: &str = "DOSSIER.md";
 pub const RESEARCH_VAULT_INDEX_FILENAME: &str = "index.md";
@@ -4780,7 +4798,7 @@ pub const ASK_USER_RESOLVER_NEEDS_INPUT: &str = "needs_user_input";
 pub const ASK_USER_OPTION_ACCEPT: &str = "accept";
 pub const ASK_USER_OPTION_CUSTOM: &str = "custom";
 pub const ASK_USER_OPTION_DATA_SUBMITTED: &str = "submitted";
-pub const ASK_USER_ENVIRONMENT_POLICY: &str = "ask_user_epistemic_policy: Inspect workspace, git, memory, OKF, and `project_brain` first -- never bother the user for facts already on disk. Whenever required external data, target values, credentials/IDs, user preferences, or ambiguous tradeoffs are missing or your confidence is low -- at ANY moment (start, mid-execution, or wrap-up) -- NEVER guess or fabricate; immediately invoke `ask_user` with the minimal matching `kind`: `data_input` (missing free-text values or form fields), `option_list` (single or multi-select choices), `question_flow` (2-5 interdependent guided steps in one flow), `recommendation` (leading proposal with pros/cons and alternatives), or `feedback` (review/approval/revision input). Every answered decision is persisted cleanly to `.zenko/sessions/<id>/zpowers/decisions.md` so you never re-ask solved questions.";
+pub const ASK_USER_ENVIRONMENT_POLICY: &str = "ask_user_epistemic_policy: Check disk/git/memory first; only when user-owned data, preferences, credentials, or ambiguous tradeoffs are missing, invoke `ask_user` (`data_input`|`option_list`|`question_flow`|`recommendation`|`feedback`) instead of guessing.";
 
 /// Returns `true` only for `zpowers` actions that mutate tracked workspace files outside
 /// `.zenko/sessions/<id>/` (currently `promote`). Planning/spec/review writes inside the

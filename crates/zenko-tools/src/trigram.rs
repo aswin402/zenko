@@ -7,7 +7,7 @@
 //! safely falls back to full scan whenever a query lacks a safe 3-byte literal run.
 
 use ignore::WalkBuilder;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
@@ -42,9 +42,20 @@ struct WorkspaceTrigramIndex {
 struct TrigramCacheState {
     seq: u64,
     workspaces: Vec<WorkspaceTrigramIndex>,
+    warming_roots: HashSet<PathBuf>,
 }
 
 static TRIGRAM_CACHE: OnceLock<Mutex<TrigramCacheState>> = OnceLock::new();
+
+fn trigram_cache() -> &'static Mutex<TrigramCacheState> {
+    TRIGRAM_CACHE.get_or_init(|| {
+        Mutex::new(TrigramCacheState {
+            seq: 0,
+            workspaces: Vec::new(),
+            warming_roots: HashSet::new(),
+        })
+    })
+}
 
 fn pack_trigram(a: u8, b: u8, c: u8) -> u32 {
     ((a.to_ascii_lowercase() as u32) << 16)
@@ -374,21 +385,83 @@ impl WorkspaceTrigramIndex {
 }
 
 /// Queries the bounded-RAM lazy workspace trigram index for candidate files matching `pattern`.
-/// Automatically bypasses indexing on small subtrees (`< TRIGRAM_MIN_REPO_FILES`) or giant
-/// corpora (`> TRIGRAM_MAX_INDEXED_FILES`) and falls back to `FullScan` when no 3-byte literal exists.
+/// When the index for `root` is already warm in RAM, performs incremental mtime sync + O(1)
+/// posting intersection. On cold first search, immediately returns `FullScan` (so streaming
+/// `grep_searcher` exits early in ~20ms instead of blocking for seconds) and warms the index
+/// asynchronously on a deduplicated background thread for subsequent searches.
 pub fn query_trigram_candidates(
     root: &Path,
     pattern: &str,
     fixed_strings: bool,
 ) -> TrigramQueryPlan {
-    query_trigram_candidates_with_min_files(root, pattern, fixed_strings, TRIGRAM_MIN_REPO_FILES)
+    query_trigram_candidates_inner(root, pattern, fixed_strings, TRIGRAM_MIN_REPO_FILES, true)
 }
 
+#[cfg(test)]
 pub(crate) fn query_trigram_candidates_with_min_files(
     root: &Path,
     pattern: &str,
     fixed_strings: bool,
     min_files: usize,
+) -> TrigramQueryPlan {
+    query_trigram_candidates_inner(root, pattern, fixed_strings, min_files, false)
+}
+
+fn spawn_background_trigram_warmup(canon_root: PathBuf, min_files: usize) {
+    let should_spawn = match trigram_cache().lock() {
+        Ok(mut guard) => {
+            let already_present = guard.workspaces.iter().any(|w| w.root == canon_root);
+            !already_present && guard.warming_roots.insert(canon_root.clone())
+        }
+        Err(_) => false,
+    };
+    if !should_spawn {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("zenko-trigram-warmup".into())
+        .spawn(move || {
+            let built = collect_workspace_file_sigs(&canon_root)
+                .filter(|scan| scan.indexed_sigs.len() >= min_files)
+                .map(|scan| {
+                    let mut idx = WorkspaceTrigramIndex {
+                        root: canon_root.clone(),
+                        files: Vec::new(),
+                        path_to_id: HashMap::new(),
+                        postings: HashMap::new(),
+                        last_touch_seq: 0,
+                    };
+                    idx.sync_with_disk(&scan.indexed_sigs);
+                    idx
+                });
+            if let Ok(mut guard) = trigram_cache().lock() {
+                guard.warming_roots.remove(&canon_root);
+                if let Some(mut idx) = built
+                    && !guard.workspaces.iter().any(|w| w.root == canon_root)
+                {
+                    guard.seq = guard.seq.wrapping_add(1);
+                    idx.last_touch_seq = guard.seq;
+                    if guard.workspaces.len() >= TRIGRAM_MAX_WORKSPACES_CACHED
+                        && let Some((evict_idx, _)) = guard
+                            .workspaces
+                            .iter()
+                            .enumerate()
+                            .min_by_key(|(_, w)| w.last_touch_seq)
+                    {
+                        guard.workspaces.remove(evict_idx);
+                    }
+                    guard.workspaces.push(idx);
+                }
+            }
+        });
+}
+
+fn query_trigram_candidates_inner(
+    root: &Path,
+    pattern: &str,
+    fixed_strings: bool,
+    min_files: usize,
+    async_cold_warmup: bool,
 ) -> TrigramQueryPlan {
     if !root.is_dir() {
         return TrigramQueryPlan::FullScan;
@@ -397,6 +470,19 @@ pub(crate) fn query_trigram_candidates_with_min_files(
     if trigrams.is_empty() {
         return TrigramQueryPlan::FullScan;
     }
+    let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+
+    if async_cold_warmup {
+        let is_warm = trigram_cache()
+            .lock()
+            .ok()
+            .is_some_and(|g| g.workspaces.iter().any(|w| w.root == canon_root));
+        if !is_warm {
+            spawn_background_trigram_warmup(canon_root, min_files);
+            return TrigramQueryPlan::FullScan;
+        }
+    }
+
     let Some(scan) = collect_workspace_file_sigs(root) else {
         return TrigramQueryPlan::FullScan;
     };
@@ -404,14 +490,7 @@ pub(crate) fn query_trigram_candidates_with_min_files(
         return TrigramQueryPlan::FullScan;
     }
 
-    let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let cache = TRIGRAM_CACHE.get_or_init(|| {
-        Mutex::new(TrigramCacheState {
-            seq: 0,
-            workspaces: Vec::new(),
-        })
-    });
-    let Ok(mut guard) = cache.lock() else {
+    let Ok(mut guard) = trigram_cache().lock() else {
         return TrigramQueryPlan::FullScan;
     };
     guard.seq = guard.seq.wrapping_add(1);
