@@ -2256,6 +2256,20 @@ pub const TOOL_KNAPSACK_ENTROPY_PENALTY: f64 = 0.14;
 pub const TOOL_KNAPSACK_ENTROPY_CAP: f64 = 2.40;
 pub const TOOL_KNAPSACK_ENTROPY_TEMP: f64 = 0.30;
 
+// ── Wave 2: Value-Level IFC Handles, Recursive ResourceScope, Hash-Chained Audit & Signed HITL ──
+pub const IFC_HANDLE_MAX_PER_SESSION: usize = 256;
+pub const IFC_HANDLE_MAX_VALUE_BYTES: usize = 65_536;
+pub const RESOURCE_SCOPE_MAX_JSON_DEPTH: usize = 8;
+pub const RESOURCE_SCOPE_MAX_JSON_NODES: usize = 512;
+pub const TOOL_APPROVAL_DEFAULT_TTL_SECS: i64 = 900;
+pub const TOOL_APPROVAL_MAC_DOMAIN_SEP: &str = "zenko-hitl-v1";
+pub const TOOL_APPROVAL_SIGNING_KEY_KV: &str = "hitl_approval_signing_key_v1";
+pub const SUBAGENT_SCOPE_KV_PREFIX: &str = "subagent_scope_v1:";
+pub const SECURITY_AUDIT_GENESIS_HASH: &str =
+    "0000000000000000000000000000000000000000000000000000000000000000";
+pub const SECURITY_AUDIT_LOG_FILENAME: &str = "security_audit.jsonl";
+pub const SECURITY_AUDIT_MAX_MEMORY_ENTRIES: usize = 2_048;
+
 // ── Durable Tool Intelligence Persistence, Co-Invocation Graph & Argument Resource Scope ──
 pub const TOOL_HEALTH_PERSIST_HALFLIFE_HOURS: f64 = 12.0;
 pub const TOOL_HEALTH_PERSIST_RESET_STRIKES_HOURS: f64 = 1.0;

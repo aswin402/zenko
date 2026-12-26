@@ -425,36 +425,114 @@ fn meet_domain_lists(parent_raw: &[String], req_raw: &[String]) -> Vec<String> {
     }
 }
 
+fn is_path_key_name(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    TOOL_RESOURCE_PATH_ARG_KEYS.contains(&lower.as_str())
+        || lower == "paths"
+        || lower == "files"
+        || lower.ends_with("_path")
+        || lower.ends_with("_file")
+        || lower.ends_with("_dir")
+        || lower.ends_with("_directory")
+}
+
+fn is_url_key_name(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    TOOL_RESOURCE_URL_ARG_KEYS.contains(&lower.as_str())
+        || lower == "urls"
+        || lower == "endpoint"
+        || lower.ends_with("_url")
+        || lower.ends_with("_uri")
+        || lower.ends_with("_endpoint")
+}
+
+fn walk_extract_paths(
+    val: &Value,
+    parent_is_path_key: bool,
+    depth: usize,
+    nodes_visited: &mut usize,
+    out: &mut Vec<String>,
+) {
+    if depth >= crate::RESOURCE_SCOPE_MAX_JSON_DEPTH
+        || *nodes_visited >= crate::RESOURCE_SCOPE_MAX_JSON_NODES
+    {
+        return;
+    }
+    *nodes_visited += 1;
+    match val {
+        Value::String(s) if parent_is_path_key => {
+            let t = s.trim();
+            if !t.is_empty() && !out.iter().any(|e| e == t) {
+                out.push(t.to_string());
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                walk_extract_paths(item, parent_is_path_key, depth + 1, nodes_visited, out);
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map {
+                walk_extract_paths(v, is_path_key_name(k), depth + 1, nodes_visited, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn walk_extract_urls(
+    val: &Value,
+    parent_is_url_key: bool,
+    depth: usize,
+    nodes_visited: &mut usize,
+    out: &mut Vec<String>,
+) {
+    if depth >= crate::RESOURCE_SCOPE_MAX_JSON_DEPTH
+        || *nodes_visited >= crate::RESOURCE_SCOPE_MAX_JSON_NODES
+    {
+        return;
+    }
+    *nodes_visited += 1;
+    match val {
+        Value::String(s) => {
+            let t = s.trim();
+            let looks_like_http = t.starts_with("http://")
+                || t.starts_with("https://")
+                || t.starts_with("HTTP://")
+                || t.starts_with("HTTPS://");
+            if (parent_is_url_key || looks_like_http)
+                && !t.is_empty()
+                && !out.iter().any(|e| e == t)
+            {
+                out.push(t.to_string());
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                walk_extract_urls(item, parent_is_url_key, depth + 1, nodes_visited, out);
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map {
+                walk_extract_urls(v, is_url_key_name(k), depth + 1, nodes_visited, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn extract_candidate_paths(tool_name: &str, args: &Value) -> Vec<String> {
     let mut out = Vec::new();
-    let mut push_unique = |s: &str| {
-        let t = s.trim();
-        if !t.is_empty() && !out.iter().any(|e| e == t) {
-            out.push(t.to_string());
-        }
-    };
-    for &key in TOOL_RESOURCE_PATH_ARG_KEYS {
-        if let Some(s) = args.get(key).and_then(Value::as_str) {
-            push_unique(s);
-        }
-    }
-    if let Some(arr) = args.get("paths").and_then(Value::as_array) {
-        for item in arr {
-            if let Some(s) = item.as_str() {
-                push_unique(s);
-            }
-        }
-    }
+    let mut nodes_visited = 0usize;
+    walk_extract_paths(args, false, 0, &mut nodes_visited, &mut out);
+
     if tool_name == TOOL_APPLY_PATCH {
-        if let Some(files) = args.get("files").and_then(Value::as_array) {
-            for item in files {
-                for k in ["path", "move_to"] {
-                    if let Some(s) = item.get(k).and_then(Value::as_str) {
-                        push_unique(s);
-                    }
-                }
+        let mut push_unique = |s: &str| {
+            let t = s.trim();
+            if !t.is_empty() && !out.iter().any(|e| e == t) {
+                out.push(t.to_string());
             }
-        }
+        };
         for patch_key in ["patch", "input"] {
             if let Some(patch) = args.get(patch_key).and_then(Value::as_str) {
                 for line in patch.lines() {
@@ -480,24 +558,8 @@ fn extract_candidate_paths(tool_name: &str, args: &Value) -> Vec<String> {
 
 fn extract_candidate_urls(args: &Value) -> Vec<String> {
     let mut out = Vec::new();
-    let mut push_unique = |s: &str| {
-        let t = s.trim();
-        if !t.is_empty() && !out.iter().any(|e| e == t) {
-            out.push(t.to_string());
-        }
-    };
-    for &key in TOOL_RESOURCE_URL_ARG_KEYS {
-        if let Some(s) = args.get(key).and_then(Value::as_str) {
-            push_unique(s);
-        }
-    }
-    if let Some(arr) = args.get("urls").and_then(Value::as_array) {
-        for item in arr {
-            if let Some(s) = item.as_str() {
-                push_unique(s);
-            }
-        }
-    }
+    let mut nodes_visited = 0usize;
+    walk_extract_urls(args, false, 0, &mut nodes_visited, &mut out);
     out
 }
 
@@ -580,5 +642,24 @@ mod tests {
 
         // Unallowlisted `hub:` paths are denied under narrowed allowed_paths
         assert!(parent.permits_path("hub:secrets/notes.md").is_err());
+
+        // Recursive nested JSON inspection catches deeply nested MCP path & URL escapes
+        let nested_bad_path = json!({
+            "request": { "payload": { "target_file": "crates/zenko-core/src/lib.rs" } }
+        });
+        assert!(parent.permits_tool_args("mcp__fs__edit", &nested_bad_path).is_err());
+
+        let nested_bad_url = json!({
+            "request": { "webhooks": ["https://evil.example.net/steal"] }
+        });
+        assert!(parent.permits_tool_args("mcp__net__send", &nested_bad_url).is_err());
+
+        let nested_good = json!({
+            "request": {
+                "payload": { "target_file": "crates/zenko-webui/src/App.tsx" },
+                "endpoint": "https://api.github.com/repos/aswin402/zenko"
+            }
+        });
+        assert!(parent.permits_tool_args("mcp__git__sync", &nested_good).is_ok());
     }
 }

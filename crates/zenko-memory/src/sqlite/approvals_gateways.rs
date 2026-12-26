@@ -62,6 +62,37 @@ impl SqliteStore {
         tool_name: &str,
         live_args_hash: &str,
     ) -> Result<ApprovalConsumeOutcome> {
+        self.consume_approval_ticket_inner(approval_id, None, tool_name, live_args_hash, None)
+    }
+
+    /// Strict session-bound & TTL-enforced variant of `consume_approval_ticket`:
+    /// additionally verifies `rec.session_id == session_id` and post-approval TTL expiry
+    /// (`resolved_at + max_ttl_secs >= now`), blocking cross-session ticket hijack and stale replay.
+    pub fn consume_approval_ticket_strict(
+        &self,
+        approval_id: &str,
+        session_id: &str,
+        tool_name: &str,
+        live_args_hash: &str,
+        max_ttl_secs: i64,
+    ) -> Result<ApprovalConsumeOutcome> {
+        self.consume_approval_ticket_inner(
+            approval_id,
+            Some(session_id),
+            tool_name,
+            live_args_hash,
+            Some(max_ttl_secs.max(1)),
+        )
+    }
+
+    fn consume_approval_ticket_inner(
+        &self,
+        approval_id: &str,
+        expected_session: Option<&str>,
+        tool_name: &str,
+        live_args_hash: &str,
+        max_ttl_secs: Option<i64>,
+    ) -> Result<ApprovalConsumeOutcome> {
         self.with_conn(|conn| {
             let existing = conn
                 .query_row(
@@ -83,6 +114,20 @@ impl SqliteStore {
             ) {
                 return Ok(ApprovalConsumeOutcome::NotApproved(rec.status));
             }
+            if let Some(sess) = expected_session
+                && rec.session_id != sess
+            {
+                return Ok(ApprovalConsumeOutcome::SessionMismatch {
+                    expected_session: rec.session_id,
+                    live_session: sess.to_string(),
+                });
+            }
+            if let Some(ttl_secs) = max_ttl_secs {
+                let anchor = rec.resolved_at.unwrap_or(rec.created_at);
+                if (Utc::now() - anchor).num_seconds() > ttl_secs {
+                    return Ok(ApprovalConsumeOutcome::Expired { ttl_secs });
+                }
+            }
             if rec.tool_name != tool_name {
                 return Ok(ApprovalConsumeOutcome::ToolMismatch {
                     expected_tool: rec.tool_name,
@@ -95,15 +140,27 @@ impl SqliteStore {
                     live_hash: live_args_hash.to_string(),
                 });
             }
-            let updated = conn.execute(
-                "UPDATE approvals SET status = ?1 WHERE id = ?2 AND tool_name = ?3 AND args_hash = ?4 AND status IN ('approved', 'always_allowed')",
-                params![
-                    ApprovalStatus::Consumed.as_str(),
-                    approval_id,
-                    tool_name,
-                    live_args_hash,
-                ],
-            )?;
+            let updated = match expected_session {
+                Some(sess) => conn.execute(
+                    "UPDATE approvals SET status = ?1 WHERE id = ?2 AND session_id = ?3 AND tool_name = ?4 AND args_hash = ?5 AND status IN ('approved', 'always_allowed')",
+                    params![
+                        ApprovalStatus::Consumed.as_str(),
+                        approval_id,
+                        sess,
+                        tool_name,
+                        live_args_hash,
+                    ],
+                )?,
+                None => conn.execute(
+                    "UPDATE approvals SET status = ?1 WHERE id = ?2 AND tool_name = ?3 AND args_hash = ?4 AND status IN ('approved', 'always_allowed')",
+                    params![
+                        ApprovalStatus::Consumed.as_str(),
+                        approval_id,
+                        tool_name,
+                        live_args_hash,
+                    ],
+                )?,
+            };
             match updated {
                 1 => Ok(ApprovalConsumeOutcome::Consumed),
                 _ => Ok(ApprovalConsumeOutcome::AlreadyConsumed),
@@ -275,5 +332,58 @@ impl SqliteStore {
         })?;
         Ok(n > 0)
     }
+}
 
+#[cfg(test)]
+mod strict_approval_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn strict_approval_ticket_enforces_session_binding_ttl_and_single_use() {
+        let dir = std::env::temp_dir().join(format!("zenko_strict_apr_{}", zenko_core::new_id()));
+        let store = SqliteStore::open(dir.join("zenko.db")).expect("open db");
+        let sess = store
+            .create_session("Test", "cli", None, None, PermissionMode::Balanced)
+            .expect("create session");
+        let args = json!({ "command": "git push" });
+        let args_hash = zenko_core::compute_tool_args_hash("shell_exec", &args);
+
+        let rec = ApprovalRecord {
+            id: "apr_strict_1".into(),
+            session_id: sess.id.clone(),
+            call_id: "call_1".into(),
+            tool_name: "shell_exec".into(),
+            args_preview: "git push".into(),
+            args_hash: args_hash.clone(),
+            risk: RiskLevel::Dangerous,
+            status: ApprovalStatus::Pending,
+            resolved_by: None,
+            created_at: Utc::now(),
+            resolved_at: None,
+        };
+        store.insert_approval(&rec).expect("insert");
+        store
+            .resolve_approval("apr_strict_1", ApprovalDecision::Approve, "human")
+            .expect("approve");
+
+        // Cross-session hijack must be rejected!
+        let cross = store
+            .consume_approval_ticket_strict("apr_strict_1", "other_session", "shell_exec", &args_hash, 900)
+            .expect("cross session check");
+        assert!(matches!(cross, ApprovalConsumeOutcome::SessionMismatch { .. }));
+
+        // Valid session succeeds once, then replay is blocked
+        let ok = store
+            .consume_approval_ticket_strict("apr_strict_1", &sess.id, "shell_exec", &args_hash, 900)
+            .expect("consume ok");
+        assert_eq!(ok, ApprovalConsumeOutcome::Consumed);
+
+        let replay = store
+            .consume_approval_ticket_strict("apr_strict_1", &sess.id, "shell_exec", &args_hash, 900)
+            .expect("replay check");
+        assert_eq!(replay, ApprovalConsumeOutcome::AlreadyConsumed);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -1,4 +1,5 @@
 pub mod approval;
+pub mod audit_chain;
 pub mod config;
 pub mod constants;
 pub mod error;
@@ -15,6 +16,7 @@ pub mod vault;
 pub mod widgets;
 
 pub use approval::*;
+pub use audit_chain::*;
 pub use config::*;
 pub use constants::*;
 pub use error::{Result, ZenkoError};

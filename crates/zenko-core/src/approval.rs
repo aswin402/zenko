@@ -1,7 +1,8 @@
 //! Deterministic canonical JSON serialization and SHA-256 argument commitment
 //! for cryptographic single-use HITL approvals and read-only cache keying.
 
-use crate::constants::TOOL_APPROVAL_HASH_DOMAIN_SEP;
+use crate::constants::{TOOL_APPROVAL_HASH_DOMAIN_SEP, TOOL_APPROVAL_MAC_DOMAIN_SEP};
+use crate::security::hmac_sha256_bytes;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -97,6 +98,35 @@ pub fn verify_tool_args_hash(expected: &str, live: &str) -> bool {
     bool::from(expected.as_bytes().ct_eq(live.as_bytes()))
 }
 
+/// Computes a vault-keyed RFC 2104 HMAC-SHA256 capability MAC binding an approval ticket to
+/// `(approval_id, session_id, tool_name, args_hash)` so tickets cannot be forged or replayed
+/// across sessions even against a modified local DB row.
+pub fn compute_approval_ticket_mac(
+    signing_key: &[u8],
+    approval_id: &str,
+    session_id: &str,
+    tool_name: &str,
+    args_hash: &str,
+) -> String {
+    let msg = format!(
+        "{TOOL_APPROVAL_MAC_DOMAIN_SEP}|{approval_id}|{session_id}|{tool_name}|{args_hash}"
+    );
+    hex::encode(hmac_sha256_bytes(signing_key, msg.as_bytes()))
+}
+
+/// Constant-time verification of a vault-keyed HITL approval capability MAC.
+pub fn verify_approval_ticket_mac(
+    signing_key: &[u8],
+    approval_id: &str,
+    session_id: &str,
+    tool_name: &str,
+    args_hash: &str,
+    expected_mac_hex: &str,
+) -> bool {
+    let live = compute_approval_ticket_mac(signing_key, approval_id, session_id, tool_name, args_hash);
+    verify_tool_args_hash(expected_mac_hex, &live)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,5 +159,11 @@ mod tests {
         assert!(!verify_tool_args_hash(&h1, &h3));
         assert!(!verify_tool_args_hash(&h4, &h5));
         assert!(!verify_tool_args_hash("", ""));
+
+        let key = b"local-vault-signing-secret";
+        let mac = compute_approval_ticket_mac(key, "apr_1", "sess_a", "shell_exec", &h1);
+        assert!(verify_approval_ticket_mac(key, "apr_1", "sess_a", "shell_exec", &h1, &mac));
+        assert!(!verify_approval_ticket_mac(key, "apr_1", "sess_b", "shell_exec", &h1, &mac));
+        assert!(!verify_approval_ticket_mac(key, "apr_1", "sess_a", "shell_exec", &h2, &mac));
     }
 }

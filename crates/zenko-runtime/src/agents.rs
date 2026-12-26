@@ -97,7 +97,7 @@ impl Drop for SlotReservation {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct SubagentLaunchScope {
     custom_directive: Option<String>,
     custom_read_only: Option<bool>,
@@ -542,17 +542,35 @@ impl SubagentSupervisor {
     ) -> watch::Receiver<SubagentStatus> {
         let child_id_bg = record_bg.id.clone();
         let parent_sid_bg = record_bg.parent_session_id.clone();
+        let launch_scope = SubagentLaunchScope {
+            custom_directive: custom_directive.clone(),
+            custom_read_only,
+            custom_tool_subset: custom_tool_subset.clone(),
+            resource_scope: resource_scope.clone(),
+        };
         if let Ok(mut scope_map) = self.scopes.lock() {
-            scope_map.insert(
-                child_id_bg.clone(),
-                SubagentLaunchScope {
-                    custom_directive: custom_directive.clone(),
-                    custom_read_only,
-                    custom_tool_subset: custom_tool_subset.clone(),
-                    resource_scope: resource_scope.clone(),
-                },
-            );
+            scope_map.insert(child_id_bg.clone(), launch_scope.clone());
         }
+        // Persist narrowed MiniScope durably in SQLite `kv_state` so daemon restarts NEVER
+        // drop `custom_tool_subset`, `resource_scope`, or `custom_read_only` on resume.
+        if let Ok(serialized) = serde_json::to_string(&launch_scope) {
+            let scope_key = format!("{}{}", zenko_core::SUBAGENT_SCOPE_KV_PREFIX, child_id_bg);
+            let _ = rt.store.set_kv(&scope_key, &serialized);
+        }
+        rt.record_security_audit(
+            &parent_sid_bg,
+            zenko_core::SecurityAuditEventKind::SubagentSpawned,
+            None,
+            format!("spawned subagent `{child_id_bg}` (role={})", role.id),
+            json!({
+                "agent_id": &child_id_bg,
+                "role": role.id,
+                "read_only": custom_read_only,
+                "tool_subset_len": custom_tool_subset.len(),
+                "allowed_paths": &resource_scope.allowed_paths,
+                "allowed_domains": &resource_scope.allowed_domains,
+            }),
+        );
         let my_gen = self.next_gen.fetch_add(1, Ordering::SeqCst).saturating_add(1);
         let child_cancel = CancellationToken::new();
         let (status_tx, status_rx) = watch::channel(SubagentStatus::Running);
@@ -719,6 +737,51 @@ impl SubagentSupervisor {
                 agent: hydrated.clone(),
             });
 
+            // Cross-agent IFC taint conservation (`$child_<role>_<N>` opaque handle + monotonic
+            // parent watermark propagation): prevents a child from laundering Secret or Untrusted
+            // artifacts back into a clean parent session.
+            let child_conf = rt_bg.session_confidentiality(&child_id_bg);
+            let child_untrusted = rt_bg.is_session_untrusted_tainted(&child_id_bg);
+            let child_watermark = zenko_core::IfcLabel {
+                confidentiality: child_conf,
+                integrity: match child_untrusted {
+                    true => zenko_core::IntegrityTrustTier::Untrusted,
+                    false => zenko_core::IntegrityTrustTier::Verified,
+                },
+            };
+            let summary_raw = hydrated.summary.as_deref().unwrap_or("(no summary)");
+            let child_handle = rt_bg.store_session_ifc_handle(
+                &parent_sid_bg,
+                &format!("child_{}", hydrated.role),
+                summary_raw,
+                child_watermark,
+                format!("subagent:{}", hydrated.id),
+            );
+            if child_conf > zenko_core::ConfidentialityTier::Public {
+                rt_bg.elevate_session_confidentiality(&parent_sid_bg, child_conf);
+            }
+            if child_untrusted {
+                rt_bg.mark_session_untrusted_taint(&parent_sid_bg);
+            }
+            rt_bg.record_security_audit(
+                &parent_sid_bg,
+                zenko_core::SecurityAuditEventKind::SubagentCompleted,
+                None,
+                format!(
+                    "subagent `{}` finished ({}) -> handle `{child_handle}`",
+                    hydrated.id,
+                    hydrated.status.as_str()
+                ),
+                json!({
+                    "agent_id": &hydrated.id,
+                    "role": &hydrated.role,
+                    "status": hydrated.status.as_str(),
+                    "ifc_handle": &child_handle,
+                    "confidentiality": child_watermark.confidentiality.as_str(),
+                    "integrity": child_watermark.integrity.as_str(),
+                }),
+            );
+
             // Claude-Code-style deterministic SubagentStop lifecycle hook
             let cfg_bg_now = rt_bg.config();
             let _ = run_hooks(
@@ -861,7 +924,22 @@ impl SubagentSupervisor {
             .scopes
             .lock()
             .ok()
-            .and_then(|map| map.get(&rec.id).cloned());
+            .and_then(|map| map.get(&rec.id).cloned())
+            .or_else(|| {
+                let scope_key = format!("{}{}", zenko_core::SUBAGENT_SCOPE_KV_PREFIX, rec.id);
+                let hydrated = rt
+                    .store
+                    .get_kv(&scope_key)
+                    .ok()
+                    .flatten()
+                    .and_then(|raw| serde_json::from_str::<SubagentLaunchScope>(&raw).ok());
+                if let Some(ref sc) = hydrated
+                    && let Ok(mut map) = self.scopes.lock()
+                {
+                    map.insert(rec.id.clone(), sc.clone());
+                }
+                hydrated
+            });
         let parent_live_scope = rt.effective_session_scope(&rec.parent_session_id);
         let child_meet = crate::runtime::SessionToolScope::meet_child_request(
             &parent_live_scope,

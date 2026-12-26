@@ -82,6 +82,200 @@ impl IntegrityTrustTier {
     pub fn meet(self, other: Self) -> Self {
         if self <= other { self } else { other }
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Quarantined => "quarantined",
+            Self::Untrusted => "untrusted",
+            Self::Verified => "verified",
+        }
+    }
+}
+
+/// Combined 2D Product IFC Lattice label `(Confidentiality join, Integrity meet)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct IfcLabel {
+    pub confidentiality: ConfidentialityTier,
+    pub integrity: IntegrityTrustTier,
+}
+
+impl Default for IfcLabel {
+    fn default() -> Self {
+        Self::TRUSTED_PUBLIC
+    }
+}
+
+impl IfcLabel {
+    pub const TRUSTED_PUBLIC: Self = Self {
+        confidentiality: ConfidentialityTier::Public,
+        integrity: IntegrityTrustTier::Verified,
+    };
+    pub const UNTRUSTED_EXTERNAL: Self = Self {
+        confidentiality: ConfidentialityTier::Public,
+        integrity: IntegrityTrustTier::Untrusted,
+    };
+    pub const TRUSTED_SECRET: Self = Self {
+        confidentiality: ConfidentialityTier::Secret,
+        integrity: IntegrityTrustTier::Verified,
+    };
+
+    #[inline]
+    pub fn combine(self, other: Self) -> Self {
+        Self {
+            confidentiality: self.confidentiality.join(other.confidentiality),
+            integrity: self.integrity.meet(other.integrity),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabeledIfcValue {
+    pub raw: String,
+    pub label: IfcLabel,
+    pub provenance: String,
+}
+
+/// Bounded per-session opaque IFC handle table (`$ref_N`, `$child_<role>_<N>`):
+/// propagates fine-grained value-level confidentiality and integrity labels along actual
+/// argument dataflow without requiring blanket session-wide taint resets.
+#[derive(Debug, Clone, Default)]
+pub struct SessionIfcHandles {
+    next_id: u64,
+    handles: std::collections::BTreeMap<String, LabeledIfcValue>,
+    insertion_order: std::collections::VecDeque<String>,
+}
+
+impl SessionIfcHandles {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.handles.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.handles.is_empty()
+    }
+
+    /// Stores `raw` under an opaque handle `$<sanitized_prefix>_<N>` tagged with `label`.
+    pub fn store_handle(
+        &mut self,
+        prefix: &str,
+        raw: impl Into<String>,
+        label: IfcLabel,
+        provenance: impl Into<String>,
+    ) -> String {
+        let mut clean_prefix: String = prefix
+            .bytes()
+            .filter(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            .take(32)
+            .map(|b| (b as char).to_ascii_lowercase())
+            .collect();
+        if clean_prefix.is_empty() {
+            clean_prefix.push_str("ref");
+        }
+        self.next_id = self.next_id.saturating_add(1);
+        let handle = format!("${clean_prefix}_{}", self.next_id);
+
+        if self.handles.len() >= crate::IFC_HANDLE_MAX_PER_SESSION
+            && let Some(oldest) = self.insertion_order.pop_front()
+        {
+            self.handles.remove(&oldest);
+        }
+        let mut raw_str = raw.into();
+        if raw_str.len() > crate::IFC_HANDLE_MAX_VALUE_BYTES {
+            let cut = raw_str.floor_char_boundary(crate::IFC_HANDLE_MAX_VALUE_BYTES);
+            raw_str.truncate(cut);
+        }
+        self.handles.insert(
+            handle.clone(),
+            LabeledIfcValue {
+                raw: raw_str,
+                label,
+                provenance: provenance.into(),
+            },
+        );
+        self.insertion_order.push_back(handle.clone());
+        handle
+    }
+
+    pub fn get(&self, handle: &str) -> Option<&LabeledIfcValue> {
+        self.handles.get(handle)
+    }
+
+    /// Recursively inspects JSON arguments for registered `$ref_N` / `$child_*` handles,
+    /// returning `(resolved_args, combined_label, touched_handle_names)`.
+    /// Exact string handle references resolve to the stored raw value while combining its label;
+    /// embedded handle substrings combine their label without inline raw substitution.
+    pub fn inspect_and_resolve_args(
+        &self,
+        args: &Value,
+        base_label: IfcLabel,
+    ) -> (Value, IfcLabel, Vec<String>) {
+        if self.handles.is_empty() {
+            return (args.clone(), base_label, Vec::new());
+        }
+        let mut combined = base_label;
+        let mut touched = Vec::new();
+        let mut nodes_visited = 0usize;
+        let resolved = self.walk_value(args, 0, &mut nodes_visited, &mut combined, &mut touched);
+        (resolved, combined, touched)
+    }
+
+    fn walk_value(
+        &self,
+        val: &Value,
+        depth: usize,
+        nodes_visited: &mut usize,
+        combined: &mut IfcLabel,
+        touched: &mut Vec<String>,
+    ) -> Value {
+        if depth >= crate::RESOURCE_SCOPE_MAX_JSON_DEPTH
+            || *nodes_visited >= crate::RESOURCE_SCOPE_MAX_JSON_NODES
+        {
+            return val.clone();
+        }
+        *nodes_visited += 1;
+        match val {
+            Value::String(s) => {
+                if let Some(entry) = self.handles.get(s.as_str()) {
+                    *combined = combined.combine(entry.label);
+                    if !touched.iter().any(|h| h == s) {
+                        touched.push(s.clone());
+                    }
+                    return Value::String(entry.raw.clone());
+                }
+                if s.contains('$') {
+                    for (handle, entry) in &self.handles {
+                        if s.contains(handle.as_str()) {
+                            *combined = combined.combine(entry.label);
+                            if !touched.iter().any(|h| h == handle) {
+                                touched.push(handle.clone());
+                            }
+                        }
+                    }
+                }
+                val.clone()
+            }
+            Value::Array(arr) => Value::Array(
+                arr.iter()
+                    .map(|item| self.walk_value(item, depth + 1, nodes_visited, combined, touched))
+                    .collect(),
+            ),
+            Value::Object(map) => {
+                let mut out = serde_json::Map::with_capacity(map.len());
+                for (k, v) in map {
+                    out.insert(
+                        k.clone(),
+                        self.walk_value(v, depth + 1, nodes_visited, combined, touched),
+                    );
+                }
+                Value::Object(out)
+            }
+            _ => val.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -968,7 +1162,7 @@ pub fn evaluate_memory_write_policy(
 }
 
 /// Pure RFC 2104 HMAC-SHA256 over `sha2::Sha256` (zero extra crates, zero `.unwrap()`).
-fn hmac_sha256_bytes(key: &[u8], msg: &[u8]) -> [u8; 32] {
+pub fn hmac_sha256_bytes(key: &[u8], msg: &[u8]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
 
     const BLOCK: usize = 64;
@@ -1538,5 +1732,42 @@ mod tests {
         assert!(is_verification_shell_command("forge check --workspace --tests"));
         assert!(is_verification_shell_command("just verify"));
         assert!(!is_verification_shell_command("echo hello world"));
+    }
+
+    #[test]
+    fn value_level_ifc_handles_propagate_secret_and_untrusted_labels_along_dataflow() {
+        let mut handles = SessionIfcHandles::new();
+        let h_secret = handles.store_handle("ref", "sk-live-secret-token", IfcLabel::TRUSTED_SECRET, ".env");
+        let h_child = handles.store_handle(
+            "child_explorer",
+            "fetched untrusted page body",
+            IfcLabel::UNTRUSTED_EXTERNAL,
+            "subagent:01ABC",
+        );
+        assert_eq!(h_secret, "$ref_1");
+        assert_eq!(h_child, "$child_explorer_2");
+
+        // Unrelated clean call keeps TRUSTED_PUBLIC label
+        let (_, clean_lbl, clean_touched) = handles.inspect_and_resolve_args(
+            &serde_json::json!({ "path": "README.md" }),
+            IfcLabel::TRUSTED_PUBLIC,
+        );
+        assert_eq!(clean_lbl, IfcLabel::TRUSTED_PUBLIC);
+        assert!(clean_touched.is_empty());
+
+        // Nested Secret + Untrusted handle references fold via (C_join, I_meet)
+        let (resolved, comb_lbl, touched) = handles.inspect_and_resolve_args(
+            &serde_json::json!({
+                "headers": { "auth": "$ref_1" },
+                "note": "summary from $child_explorer_2"
+            }),
+            IfcLabel::TRUSTED_PUBLIC,
+        );
+        assert_eq!(comb_lbl.confidentiality, ConfidentialityTier::Secret);
+        assert_eq!(comb_lbl.integrity, IntegrityTrustTier::Untrusted);
+        assert_eq!(touched, vec!["$ref_1", "$child_explorer_2"]);
+        assert_eq!(resolved["headers"]["auth"], "sk-live-secret-token");
+        // Embedded template reference preserves template string while propagating taint
+        assert_eq!(resolved["note"], "summary from $child_explorer_2");
     }
 }

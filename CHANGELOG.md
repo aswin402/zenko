@@ -4,6 +4,22 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.309] - 2026-12-26
+
+Shipped **Tool-Lattice Wave 2 — Security & Multi-Agent Hardening** (100% pure Rust, zero new external crates, zero regex, zero production `.unwrap()`): value-level opaque IFC handles (`$ref_N` / `$child_<role>_<N>`), bounded recursive nested-JSON `ResourceScope` inspection, tamper-evident SHA-256 hash-chained `security_audit.jsonl`, vault-keyed HMAC + session/TTL-bound HITL capability tickets, and restart-proof SQLite-persisted subagent `MiniScope` with cross-agent IFC taint conservation.
+
+### Value-Level Opaque IFC Handles & Recursive `ResourceScope` (`crates/zenko-core/src/{constants,security,resource_scope}.rs`, `crates/zenko-runtime/src/{runtime/mod,tool_router}.rs`)
+- **`SessionIfcHandles` (`IfcLabel` Product Lattice):** Added bounded per-session opaque handle tracking (`$ref_N`, `$child_<role>_<N>`) folding `(Confidentiality::join, Integrity::meet)` strictly along actual argument references, hard-denying Secret-handle outbound egress (`IfcBlocked`) and forcing HITL confirmation when untrusted opaque handles reach sensitive sinks.
+- **Recursive Nested-JSON `ResourceScope` Confinement:** Upgraded `extract_candidate_paths` and `extract_candidate_urls` to walk nested JSON objects/arrays deterministically (`<= 8` depth / `512` nodes), catching path-traversal and disallowed-domain escapes inside deeply nested MCP tool payloads.
+
+### Tamper-Evident SHA-256 Hash-Chained Audit Log & Signed Scoped HITL Tickets (`crates/zenko-core/src/{audit_chain,approval,types}.rs`, `crates/zenko-memory/src/sqlite/approvals_gateways.rs`, `crates/zenko-runtime/src/tool_router.rs`, `crates/zenko-webui/src/{lib,api/memory_skills_automation}.rs`, `crates/zenko-cli/src/commands/audit.rs`)
+- **`SecurityAuditLog` (`<data_dir>/security_audit.jsonl`):** Appends canonical JSONL entries linked by `sha256("{seq}|{prev_hash}|{canonical_event_json}")` across `PolicyDenied`, `IfcBlocked`, `MemoryShieldBlocked`, `PreconditionBlocked`, `ApprovalRequested`/`Consumed`/`Rejected`, and `SubagentSpawned`/`Completed`, seamlessly resuming sequence/head hash across restarts and exposing `O(N)` tamper verification at `GET /api/audit/chain` and inside `zenko audit`.
+- **Vault-Keyed HMAC + Session/TTL HITL Tickets:** Added `compute_approval_ticket_mac` / `verify_approval_ticket_mac` (RFC 2104 HMAC-SHA256 using local Vault key or dedicated `hitl_approval_signing_key_v1`) and `consume_approval_ticket_strict` enforcing session ownership (`SessionMismatch`), post-approval 15-minute TTL (`Expired`), and single-use atomic consumption.
+
+### Restart-Proof Subagent `MiniScope` & Cross-Agent IFC Conservation (`crates/zenko-runtime/src/agents.rs`)
+- **Persistent Subagent `MiniScope`:** Serializes narrowed `SubagentLaunchScope` (`custom_tool_subset`, `resource_scope`, `custom_read_only`, `custom_directive`) to SQLite `kv_state` (`subagent_scope_v1:<id>`) and rehydrates on `resume_subagent` after daemon restarts so child capability bounds can never widen on reload.
+- **Cross-Agent IFC Watermark Conservation:** Stamps completed child results into the parent's `SessionIfcHandles` under `$child_<role>_<N>` carrying the child's monotonic confidentiality + integrity watermark and propagates confidentiality/untrusted taint upward so subagents cannot launder secrets or untrusted outputs into a clean parent.
+
 ## [0.1.308] - 2026-12-26
 
 Shipped **Tool-Lattice Wave 1 — SLM & Retrieval Leap** (100% pure Rust, zero new external crates, zero regex, zero production `.unwrap()`): symbolic `WorldState` precondition lattice + Horn-clause backward chaining + Pink-Elephant Ready-Frontier gating, compact TSCG deferred wire compiler, safety-stratified numeric range enforcement, Jevons-invariant submodular upfront knapsack, and online diagonal triplet metric-learning alignment with SQLite persistence.

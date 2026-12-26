@@ -1605,6 +1605,16 @@ pub struct AuditRunQuery {
     format: Option<String>,
 }
 
+pub async fn api_audit_chain(State(state): State<WebState>) -> Response {
+    let report = state.runtime.security_audit.verify();
+    let recent = state.runtime.security_audit.recent(50);
+    Json(json!({
+        "report": report,
+        "recent": recent,
+    }))
+    .into_response()
+}
+
 pub async fn api_audit_run(
     State(state): State<WebState>,
     Query(q): Query<AuditRunQuery>,

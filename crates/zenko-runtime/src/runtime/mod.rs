@@ -509,6 +509,8 @@ pub(crate) struct SessionControl {
     confidentiality_tier: AtomicU8,
     quarantined_outputs: AtomicU64,
     ifc_approved_tools: Mutex<HashSet<String>>,
+    /// Fine-grained per-value opaque IFC handle registry (`$ref_N`, `$child_<role>_<N>`).
+    ifc_handles: Mutex<zenko_core::SessionIfcHandles>,
     /// Session-persisted `<system_reminder>` blocks anchored by event ID so multi-turn prompt
     /// histories remain byte-identical across consecutive user turns (zero `HistoryDiverged` drift).
     anchored_reminders: Mutex<HashMap<String, Vec<String>>>,
@@ -609,6 +611,7 @@ pub struct AgentRuntime {
     pub events: broadcast::Sender<AgentEvent>,
     pub logs: LogBuffer,
     pub log_sink: Arc<CategorizedLogSink>,
+    pub security_audit: Arc<zenko_core::SecurityAuditLog>,
     pub jobs: Arc<LocalJobSupervisor>,
     pub local_runtimes: Arc<LocalRuntimeSupervisor>,
     pub subagents: Arc<SubagentSupervisor>,
@@ -715,6 +718,9 @@ impl AgentRuntime {
         let logs = LogBuffer::new(DEFAULT_LOG_BUFFER_CAPACITY, events.clone());
         let log_sink = CategorizedLogSink::start(&data_dir, store.clone(), vault.clone());
         logs.attach_sink(log_sink.clone());
+        let security_audit = Arc::new(zenko_core::SecurityAuditLog::open(
+            data_dir.join(zenko_core::SECURITY_AUDIT_LOG_FILENAME),
+        ));
         install_panic_hook(log_sink.logs_dir().to_path_buf());
 
         let session_controls: Arc<Mutex<HashMap<String, Arc<SessionControl>>>> =
@@ -864,6 +870,7 @@ impl AgentRuntime {
             events,
             logs: logs.clone(),
             log_sink,
+            security_audit,
             jobs,
             local_runtimes,
             subagents,
@@ -5286,6 +5293,69 @@ impl AgentRuntime {
                     .collect()
             })
             .unwrap_or_else(|| preconditions.to_vec())
+    }
+
+    pub(crate) fn store_session_ifc_handle(
+        &self,
+        session_id: &str,
+        prefix: &str,
+        raw: impl Into<String>,
+        label: zenko_core::IfcLabel,
+        provenance: impl Into<String>,
+    ) -> String {
+        let ctrl = self.session_control(session_id);
+        match ctrl.ifc_handles.lock() {
+            Ok(mut handles) => handles.store_handle(prefix, raw, label, provenance),
+            Err(poisoned) => poisoned
+                .into_inner()
+                .store_handle(prefix, raw, label, provenance),
+        }
+    }
+
+    pub(crate) fn inspect_session_ifc_args(
+        &self,
+        session_id: &str,
+        args: &Value,
+    ) -> (Value, zenko_core::IfcLabel, Vec<String>) {
+        let ctrl = self.session_control(session_id);
+        match ctrl.ifc_handles.lock() {
+            Ok(handles) => handles.inspect_and_resolve_args(args, zenko_core::IfcLabel::TRUSTED_PUBLIC),
+            Err(poisoned) => poisoned
+                .into_inner()
+                .inspect_and_resolve_args(args, zenko_core::IfcLabel::TRUSTED_PUBLIC),
+        }
+    }
+
+    pub(crate) fn approval_signing_key(&self) -> Vec<u8> {
+        let cfg = self.config();
+        if let Ok(bytes) = std::fs::read(cfg.vault_key_path())
+            && bytes.len() >= 16
+        {
+            return bytes;
+        }
+        if let Ok(Some(saved)) = self.store.get_kv(zenko_core::TOOL_APPROVAL_SIGNING_KEY_KV)
+            && saved.len() >= 16
+        {
+            return saved.into_bytes();
+        }
+        let generated = format!("{}{}", new_id(), new_id());
+        let _ = self
+            .store
+            .set_kv(zenko_core::TOOL_APPROVAL_SIGNING_KEY_KV, &generated);
+        generated.into_bytes()
+    }
+
+    pub(crate) fn record_security_audit(
+        &self,
+        session_id: &str,
+        kind: zenko_core::SecurityAuditEventKind,
+        tool_name: Option<&str>,
+        detail: impl Into<String>,
+        metadata: Value,
+    ) {
+        self.security_audit.record(zenko_core::SecurityAuditEvent::now(
+            session_id, kind, tool_name, detail, metadata,
+        ));
     }
 
     pub(crate) fn frozen_tool_demotions_for(&self, session_id: &str) -> Option<BTreeSet<String>> {

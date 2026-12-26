@@ -349,6 +349,13 @@ async fn authorize_and_invoke(
     if !contract.preconditions.is_empty() {
         let missing = rt.session_world_missing_preconditions(session_id, &contract.preconditions);
         if !missing.is_empty() {
+            rt.record_security_audit(
+                session_id,
+                zenko_core::SecurityAuditEventKind::PreconditionBlocked,
+                Some(&tc.name),
+                format!("unmet preconditions: {}", missing.join(", ")),
+                json!({ "missing": missing }),
+            );
             return Ok(ToolOutput::err(format!(
                 "Precondition(s) not yet satisfied for `{}`: [{}]. Run `{}` to discover the ready prerequisite enabler(s) first.",
                 tc.name,
@@ -358,6 +365,16 @@ async fn authorize_and_invoke(
         }
     }
 
+    // Fine-grained value-level opaque IFC handle inspection (`$ref_N`, `$child_<role>_<N>`):
+    // folds Confidentiality (join) and Integrity (meet) strictly along referenced argument handles.
+    let (_, value_ifc_label, touched_ifc_handles) =
+        rt.inspect_session_ifc_args(session_id, &tc.arguments);
+    let effective_confidentiality = rt
+        .session_confidentiality(session_id)
+        .join(value_ifc_label.confidentiality);
+    let effective_untrusted = rt.is_session_untrusted_tainted(session_id)
+        || value_ifc_label.integrity < zenko_core::IntegrityTrustTier::Verified;
+
     // Built-in zero-subprocess secret-leak pre-write guard (`Minimal+`, blocking)
     let known_vault_secrets = rt.vault.all_values();
     if let Some(blocked) = crate::quality_hooks::check_pre_tool_secret_guard(
@@ -366,6 +383,13 @@ async fn authorize_and_invoke(
         &tc.arguments,
         &known_vault_secrets,
     ) {
+        rt.record_security_audit(
+            session_id,
+            zenko_core::SecurityAuditEventKind::IfcBlocked,
+            Some(&tc.name),
+            "secret-leak pre-write guard blocked write",
+            json!({ "guard": "pre_tool_secret_guard" }),
+        );
         rt.emit(AgentEvent::OrchestratorUpdated {
             session_id: session_id.to_string(),
             stage: zenko_core::ORCH_STAGE_QUALITY_GATE.into(),
@@ -376,18 +400,45 @@ async fn authorize_and_invoke(
         return Ok(ToolOutput::err(blocked));
     }
 
-    // 2D Product IFC (`ConfidentialityTier x UntrustedTaint`) outbound egress guard:
-    // hard-blocks literal secret exfiltration and escalates secret+untrusted egress to HITL approval.
+    // 2D Product IFC (`ConfidentialityTier x UntrustedTaint` + value-level opaque handles):
+    // hard-blocks literal secret exfiltration & Secret-handle egress, and escalates tainted calls.
     let ifc_verdict = zenko_core::evaluate_ifc_sink_policy(
         &tc.name,
         &tc.arguments,
-        rt.session_confidentiality(session_id),
-        rt.is_session_untrusted_tainted(session_id),
+        effective_confidentiality,
+        effective_untrusted,
         &known_vault_secrets,
     );
     let mut ifc_requires_approval = false;
+    // Value-level non-exfiltration invariant: a `$ref_N` / `$child_*` handle carrying Secret
+    // confidentiality must NEVER flow into an outbound egress sink.
+    if !touched_ifc_handles.is_empty()
+        && value_ifc_label.confidentiality == zenko_core::ConfidentialityTier::Secret
+        && !matches!(ifc_verdict, zenko_core::IfcSinkVerdict::Allow)
+    {
+        let reason = format!(
+            "Value-level IFC blocked `{}`: opaque Secret handle(s) [{}] cannot flow into outbound egress.",
+            tc.name,
+            touched_ifc_handles.join(", ")
+        );
+        rt.record_security_audit(
+            session_id,
+            zenko_core::SecurityAuditEventKind::IfcBlocked,
+            Some(&tc.name),
+            &reason,
+            json!({ "handles": touched_ifc_handles, "confidentiality": "secret" }),
+        );
+        return Ok(ToolOutput::err(reason));
+    }
     match ifc_verdict {
         zenko_core::IfcSinkVerdict::Deny(reason) => {
+            rt.record_security_audit(
+                session_id,
+                zenko_core::SecurityAuditEventKind::IfcBlocked,
+                Some(&tc.name),
+                &reason,
+                json!({ "handles": touched_ifc_handles }),
+            );
             rt.emit(AgentEvent::OrchestratorUpdated {
                 session_id: session_id.to_string(),
                 stage: zenko_core::ORCH_STAGE_SECURITY_GUARD.into(),
@@ -398,7 +449,11 @@ async fn authorize_and_invoke(
             return Ok(ToolOutput::err(reason));
         }
         zenko_core::IfcSinkVerdict::RequireApproval(reason) => {
-            if !rt.is_session_ifc_tool_approved(session_id, &tc.name) {
+            // Untrusted opaque handles always require explicit confirmation even if session-wide
+            // tool approval was previously cached.
+            let handle_forces_ask = !touched_ifc_handles.is_empty()
+                && value_ifc_label.integrity < zenko_core::IntegrityTrustTier::Verified;
+            if handle_forces_ask || !rt.is_session_ifc_tool_approved(session_id, &tc.name) {
                 ifc_requires_approval = true;
                 rt.emit(AgentEvent::OrchestratorUpdated {
                     session_id: session_id.to_string(),
@@ -418,10 +473,17 @@ async fn authorize_and_invoke(
     match zenko_core::evaluate_memory_write_policy(
         &tc.name,
         &tc.arguments,
-        rt.is_session_untrusted_tainted(session_id),
+        effective_untrusted,
         &known_vault_secrets,
     ) {
         zenko_core::IfcSinkVerdict::Deny(reason) => {
+            rt.record_security_audit(
+                session_id,
+                zenko_core::SecurityAuditEventKind::MemoryShieldBlocked,
+                Some(&tc.name),
+                &reason,
+                json!({}),
+            );
             rt.emit(AgentEvent::OrchestratorUpdated {
                 session_id: session_id.to_string(),
                 stage: zenko_core::ORCH_STAGE_SECURITY_GUARD.into(),
@@ -513,6 +575,13 @@ async fn authorize_and_invoke(
 
     let approved = match verdict {
         PolicyVerdict::Deny(reason) => {
+            rt.record_security_audit(
+                session_id,
+                zenko_core::SecurityAuditEventKind::PolicyDenied,
+                Some(&tc.name),
+                &reason,
+                json!({ "permission": effective_permission.as_str() }),
+            );
             return Ok(ToolOutput::err(format!("Denied by execpolicy: {reason}")));
         }
         PolicyVerdict::AskUser if headless_no_wait => {
@@ -536,6 +605,7 @@ async fn authorize_and_invoke(
                 &tc.arguments,
                 initial_script_body.as_deref(),
             );
+            let signing_key = rt.approval_signing_key();
             let (approval_id, decision) = rt
                 .request_hitl_approval(
                     session_id,
@@ -547,6 +617,20 @@ async fn authorize_and_invoke(
                     cancel,
                 )
                 .await?;
+            let ticket_mac = zenko_core::compute_approval_ticket_mac(
+                &signing_key,
+                &approval_id,
+                session_id,
+                &tc.name,
+                &requested_args_hash,
+            );
+            rt.record_security_audit(
+                session_id,
+                zenko_core::SecurityAuditEventKind::ApprovalRequested,
+                Some(&tc.name),
+                args_preview,
+                json!({ "approval_id": &approval_id, "risk": effective_risk.as_str() }),
+            );
             match decision {
                 ApprovalDecision::Approve | ApprovalDecision::AlwaysAllow => {
                     // Strict `Deny > Ask` dominance re-evaluation against live config & on-disk script
@@ -557,38 +641,128 @@ async fn authorize_and_invoke(
                         &live_cfg.policy,
                         live_script_body.as_deref(),
                     ) {
+                        rt.record_security_audit(
+                            session_id,
+                            zenko_core::SecurityAuditEventKind::ApprovalRejected,
+                            Some(&tc.name),
+                            format!("Deny > Ask dominance: {reason}"),
+                            json!({ "approval_id": &approval_id }),
+                        );
                         return Ok(ToolOutput::err(format!(
                             "Denied by execpolicy after approval (`Deny > Ask` dominance): {reason}"
                         )));
                     }
-                    // Cryptographic argument-pinned single-use ticket consumption (`Approved -> Consumed`):
-                    // blocks TOCTOU argument/script tampering and ticket replay attacks.
+                    // Cryptographic vault-signed + session-bound + TTL-enforced single-use ticket consumption:
+                    // blocks TOCTOU argument/script tampering, cross-session hijack, expiry, and replay.
                     let live_args_hash = zenko_core::compute_tool_args_hash_with_payload(
                         &tc.name,
                         &tc.arguments,
                         live_script_body.as_deref(),
                     );
-                    match rt
-                        .store
-                        .consume_approval_ticket(&approval_id, &tc.name, &live_args_hash)?
-                    {
-                        zenko_core::ApprovalConsumeOutcome::Consumed => true,
+                    if !zenko_core::verify_approval_ticket_mac(
+                        &signing_key,
+                        &approval_id,
+                        session_id,
+                        &tc.name,
+                        &live_args_hash,
+                        &ticket_mac,
+                    ) {
+                        rt.record_security_audit(
+                            session_id,
+                            zenko_core::SecurityAuditEventKind::ApprovalRejected,
+                            Some(&tc.name),
+                            "HMAC capability MAC mismatch (TOCTOU blocked)",
+                            json!({ "approval_id": &approval_id }),
+                        );
+                        return Ok(ToolOutput::err(
+                            "Approval ticket rejected: live capability MAC diverged from approved commitment (TOCTOU blocked).",
+                        ));
+                    }
+                    match rt.store.consume_approval_ticket_strict(
+                        &approval_id,
+                        session_id,
+                        &tc.name,
+                        &live_args_hash,
+                        zenko_core::TOOL_APPROVAL_DEFAULT_TTL_SECS,
+                    )? {
+                        zenko_core::ApprovalConsumeOutcome::Consumed => {
+                            rt.record_security_audit(
+                                session_id,
+                                zenko_core::SecurityAuditEventKind::ApprovalConsumed,
+                                Some(&tc.name),
+                                "single-use capability ticket verified & consumed",
+                                json!({ "approval_id": &approval_id }),
+                            );
+                            true
+                        }
                         zenko_core::ApprovalConsumeOutcome::AlreadyConsumed => {
+                            rt.record_security_audit(
+                                session_id,
+                                zenko_core::SecurityAuditEventKind::ApprovalRejected,
+                                Some(&tc.name),
+                                "replay blocked (already consumed)",
+                                json!({ "approval_id": &approval_id }),
+                            );
                             return Ok(ToolOutput::err(
                                 "Approval ticket rejected: single-use ticket already consumed (replay blocked).",
                             ));
                         }
+                        zenko_core::ApprovalConsumeOutcome::SessionMismatch { .. } => {
+                            rt.record_security_audit(
+                                session_id,
+                                zenko_core::SecurityAuditEventKind::ApprovalRejected,
+                                Some(&tc.name),
+                                "cross-session approval hijack blocked",
+                                json!({ "approval_id": &approval_id }),
+                            );
+                            return Ok(ToolOutput::err(
+                                "Approval ticket rejected: ticket belongs to a different session.",
+                            ));
+                        }
+                        zenko_core::ApprovalConsumeOutcome::Expired { ttl_secs } => {
+                            rt.record_security_audit(
+                                session_id,
+                                zenko_core::SecurityAuditEventKind::ApprovalRejected,
+                                Some(&tc.name),
+                                format!("approval ticket expired (ttl={ttl_secs}s)"),
+                                json!({ "approval_id": &approval_id, "ttl_secs": ttl_secs }),
+                            );
+                            return Ok(ToolOutput::err(format!(
+                                "Approval ticket rejected: ticket expired after {ttl_secs}s TTL."
+                            )));
+                        }
                         zenko_core::ApprovalConsumeOutcome::ArgumentMismatch { .. } => {
+                            rt.record_security_audit(
+                                session_id,
+                                zenko_core::SecurityAuditEventKind::ApprovalRejected,
+                                Some(&tc.name),
+                                "argument/payload hash mismatch (TOCTOU blocked)",
+                                json!({ "approval_id": &approval_id }),
+                            );
                             return Ok(ToolOutput::err(
                                 "Approval ticket rejected: live arguments/payload hash diverged from approved commitment (TOCTOU blocked).",
                             ));
                         }
                         zenko_core::ApprovalConsumeOutcome::ToolMismatch { .. } => {
+                            rt.record_security_audit(
+                                session_id,
+                                zenko_core::SecurityAuditEventKind::ApprovalRejected,
+                                Some(&tc.name),
+                                "tool name mismatch",
+                                json!({ "approval_id": &approval_id }),
+                            );
                             return Ok(ToolOutput::err(
                                 "Approval ticket rejected: tool name mismatch.",
                             ));
                         }
                         zenko_core::ApprovalConsumeOutcome::NotApproved(status) => {
+                            rt.record_security_audit(
+                                session_id,
+                                zenko_core::SecurityAuditEventKind::ApprovalRejected,
+                                Some(&tc.name),
+                                format!("invalid ticket status `{}`", status.as_str()),
+                                json!({ "approval_id": &approval_id }),
+                            );
                             return Ok(ToolOutput::err(format!(
                                 "Approval ticket rejected: ticket status is `{}`.",
                                 status.as_str()
@@ -601,7 +775,16 @@ async fn authorize_and_invoke(
                         }
                     }
                 }
-                ApprovalDecision::Deny => false,
+                ApprovalDecision::Deny => {
+                    rt.record_security_audit(
+                        session_id,
+                        zenko_core::SecurityAuditEventKind::ApprovalRejected,
+                        Some(&tc.name),
+                        "user denied approval request",
+                        json!({ "approval_id": &approval_id }),
+                    );
+                    false
+                }
             }
         }
         PolicyVerdict::Allow => true,

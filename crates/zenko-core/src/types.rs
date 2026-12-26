@@ -1261,6 +1261,13 @@ pub enum ApprovalDecision {
 pub enum ApprovalConsumeOutcome {
     Consumed,
     AlreadyConsumed,
+    SessionMismatch {
+        expected_session: String,
+        live_session: String,
+    },
+    Expired {
+        ttl_secs: i64,
+    },
     ArgumentMismatch {
         expected_hash: String,
         live_hash: String,

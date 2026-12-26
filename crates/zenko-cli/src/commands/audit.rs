@@ -107,13 +107,43 @@ pub async fn run_audit(
         }
     };
 
+    let chain_path = cfg
+        .resolved_data_dir()
+        .join(zenko_core::SECURITY_AUDIT_LOG_FILENAME);
+    let chain_report = zenko_core::SecurityAuditLog::verify_file(&chain_path);
+
     let rendered = match effective_format {
         AuditOutputFormat::Sarif => {
             let sarif = zenko_runtime::render_harness_audit_sarif(&report);
             serde_json::to_string_pretty(&sarif)?
         }
-        AuditOutputFormat::Json => serde_json::to_string_pretty(&report)?,
-        AuditOutputFormat::Text => render_audit_text(&report),
+        AuditOutputFormat::Json => {
+            let mut val = serde_json::to_value(&report)?;
+            if let Some(map) = val.as_object_mut() {
+                map.insert(
+                    "security_audit_chain".into(),
+                    serde_json::to_value(&chain_report)?,
+                );
+            }
+            serde_json::to_string_pretty(&val)?
+        }
+        AuditOutputFormat::Text => {
+            let mut txt = render_audit_text(&report);
+            let chain_status = match chain_report.valid {
+                true => format!(
+                    "VALID ({} entries, head={})",
+                    chain_report.entries_verified,
+                    &chain_report.head_hash[..chain_report.head_hash.len().min(12)]
+                ),
+                false => format!(
+                    "TAMPERED at seq {:?}: {}",
+                    chain_report.first_broken_seq,
+                    chain_report.error.as_deref().unwrap_or("chain broken")
+                ),
+            };
+            txt.push_str(&format!("\nSecurity Audit Hash Chain: {chain_status}\n"));
+            txt
+        }
     };
 
     match output {

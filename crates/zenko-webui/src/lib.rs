@@ -236,6 +236,7 @@ pub fn build_router(state: WebState) -> Router {
             post(api::api_repin_mcp_tool),
         )
         .route("/api/audit", get(api::api_audit_run).post(api::api_audit_run))
+        .route("/api/audit/chain", get(api::api_audit_chain))
         .route("/api/packs/export", post(api::api_export_pack))
         .route("/api/packs/import", post(api::api_import_pack))
         .route("/api/packs/recommend", get(api::api_recommend_packs))
