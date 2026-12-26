@@ -3455,6 +3455,26 @@ pub const LLAMA_CPP_THINKING_TEMPLATE_MARKERS: &[&str] = &[
     "enable_thinking",
     "reasoning_content",
 ];
+
+// Local Model Runtime Supervisor (zero-terminal managed local LLM/SLM launchers)
+pub const LOCAL_RUNTIME_DEFAULT_HEALTH_PATH: &str = "/health";
+pub const LOCAL_RUNTIME_DEFAULT_STARTUP_TIMEOUT_SECS: u64 = 90;
+pub const LOCAL_RUNTIME_MIN_STARTUP_TIMEOUT_SECS: u64 = 5;
+pub const LOCAL_RUNTIME_MAX_STARTUP_TIMEOUT_SECS: u64 = 600;
+/// Default `0` = stay loaded 24/7 (never unload during inactivity unless user configures a timeout).
+pub const LOCAL_RUNTIME_DEFAULT_IDLE_UNLOAD_SECS: u64 = 0;
+pub const LOCAL_RUNTIME_STOP_GRACE_MS: u64 = 3_000;
+pub const LOCAL_RUNTIME_SIGKILL_WAIT_MS: u64 = 1_500;
+pub const LOCAL_RUNTIME_PORT_RELEASE_WAIT_MS: u64 = 2_000;
+pub const LOCAL_RUNTIME_HEALTH_POLL_INITIAL_MS: u64 = 150;
+pub const LOCAL_RUNTIME_HEALTH_POLL_MAX_MS: u64 = 750;
+pub const LOCAL_RUNTIME_PROBE_TIMEOUT_MS: u64 = 1_500;
+pub const LOCAL_RUNTIME_MAX_LOG_LINES: usize = 200;
+pub const LOCAL_RUNTIME_IDLE_CHECK_INTERVAL_SECS: u64 = 30;
+pub const LOCAL_RUNTIME_MAX_ENTRIES: usize = 64;
+pub const LOCAL_RUNTIME_MAX_COMMAND_BYTES: usize = 16_384;
+pub const LOCAL_RUNTIME_SOURCE_TAG: &str = "local_launcher";
+pub const LOCAL_RUNTIME_LOOPBACK_HOSTS: &[&str] = &["127.0.0.1", "localhost", "::1"];
 /// Official Google Gemini 2.5+/3 OpenAI-compat fallback sentinel injected ONLY on historical
 /// assistant tool calls that originated from another provider (e.g. cross-provider failover or
 /// mid-session model switches) so Gemini's multi-turn `thought_signature` validator never 400s.

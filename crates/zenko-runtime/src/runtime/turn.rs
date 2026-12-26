@@ -356,6 +356,7 @@ impl AgentRuntime {
             }
         }
 
+        self.local_runtimes.touch_active();
         result
     }
 
@@ -483,6 +484,7 @@ impl AgentRuntime {
             }
         }
 
+        self.local_runtimes.touch_active();
         result
     }
 
@@ -712,18 +714,51 @@ impl AgentRuntime {
         let (initial_provider_desc, initial_bare_model) = self.resolve_route_target(&model, None);
         let mut last_served_provider = initial_provider_desc.id.to_string();
         let mut last_served_model = initial_bare_model.to_string();
+        // Auto-start or switch configured local model launcher (llama.cpp / ollama / custom)
+        // before probing metadata or opening the stream.
+        if let Some(resolved_id) = self
+            .local_runtimes
+            .ensure_for_provider_model(cfg, initial_provider_desc.id, initial_bare_model)
+            .await?
+            && let Some(matched_entry) = cfg
+                .provider
+                .find_local_runtime(initial_provider_desc.id, initial_bare_model)
+        {
+            if !matched_entry.base_url.trim().is_empty()
+                && matched_entry.base_url.trim() != cfg.provider.base_url.trim()
+                && initial_provider_desc.id.eq_ignore_ascii_case(&cfg.provider.kind)
+            {
+                self.provider.update_provider(
+                    Some(initial_provider_desc.id.to_string()),
+                    Some(matched_entry.base_url.clone()),
+                    None,
+                );
+            }
+            if matched_entry.model_id.trim().is_empty()
+                && initial_bare_model.eq_ignore_ascii_case(&matched_entry.id)
+            {
+                model = match model.contains("::") {
+                    true => format!("{}::{resolved_id}", initial_provider_desc.id),
+                    false => resolved_id.clone(),
+                };
+                last_served_model = resolved_id;
+            }
+        }
         // Hydrate live local server metadata (`/props` n_ctx on llama.cpp, `/api/show` on Ollama)
         // on cold start (<5ms on loopback) so context window & adaptive tool budgets immediately
         // match the real running server without falling back to a stale default.
-        if initial_provider_desc.is_local_free
+        let needs_live_local_meta = (initial_provider_desc.is_local_free
+            || initial_provider_desc.id == "custom")
             && self
-                .resolve_cached_provider_model(initial_provider_desc, initial_bare_model)
-                .is_none()
-        {
-            let _ = self.list_models_cached().await;
+                .resolve_cached_provider_model(initial_provider_desc, &last_served_model)
+                .is_none_or(|m| m.context_length.is_none());
+        if needs_live_local_meta {
+            let _ = self
+                .list_models_for(initial_provider_desc.id, None, true)
+                .await;
         }
         let mut context_window =
-            self.resolve_context_window_for(Some(initial_provider_desc.id), initial_bare_model);
+            self.resolve_context_window_for(Some(initial_provider_desc.id), &last_served_model);
         let mut active_max_tokens = self.effective_output_budget_for_effort(
             cfg.provider.max_tokens,
             &model,

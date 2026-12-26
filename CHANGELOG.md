@@ -4,6 +4,20 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.307] - 2026-12-26
+
+Native **Local Model Runtime Supervisor** for `llama_cpp`, `ollama`, and `custom` local providers — eliminating manual terminal server management with 24/7 always-on readiness by default, optional user-configured idle unloading, automatic process-group switching, and WebUI/Desktop launcher management.
+
+### Local Model Runtime Supervisor (`crates/zenko-core/src/{constants,config}.rs`, `crates/zenko-runtime/src/{local_runtime,runtime/mod,runtime/turn}.rs`, `crates/zenko-webui/src/daemon.rs`, `crates/zenko-cli/src/commands/ask_chat.rs`)
+- **Declarative `[[provider.local_runtimes]]` Config:** Users define per-model startup commands or multi-line scripts (e.g. `lfm3 server 8080`, `llama-server ...`, `ollama serve`), loopback `base_url`, optional `model_id`, `working_dir`, `health_path`, `startup_timeout_secs`, `stop_on_switch`, and optional `idle_unload_secs` (`0` = 24/7 always-on default for autonomous operation).
+- **Deterministic Process-Group Supervision & Safe Switching:** `LocalRuntimeSupervisor` serializes transitions, cleanly terminates any previously Zenko-managed server process group (`SIGTERM` -> grace -> `SIGKILL` + TCP port-release verification) before launching a newly selected local model or switching to a cloud provider, injects `~/.local/bin` into `PATH` for desktop launches, captures a bounded 200-line stdout/stderr log ring, polls `/health` + `/v1/models`, and hydrates live `/props` `n_ctx`.
+- **Non-Destructive External Server Attachment & Loopback Security Boundary:** Safely attaches (`Attached`, `managed: false`) to already-running user servers without ever killing unmanaged PIDs, enforces strict deterministic loopback URL validation (`127.0.0.1` / `localhost` / `[::1]`), and exposes launcher editing exclusively on human Settings/API paths (never to AI agent tools).
+- **24/7 Boot Warmup & Clean Shutdown:** `zenko web` and `zenko-desktop` automatically boot the active configured local launcher on startup, run the optional idle-unload reaper (no-op when `idle_unload_secs == 0`), and terminate Zenko-managed local servers cleanly on daemon or standalone CLI exit.
+
+### WebUI & Desktop Local Launcher Controls (`crates/zenko-webui/src/api/{local_runtimes,auth,sessions,setup_gateways}.rs`, `webui/src/components/views/{LocalRuntimesSection,ProvidersSettingsPanel}.tsx`, `webui/src/components/chat/ModelPicker.tsx`, `webui/src/App.tsx`)
+- **Human-Only Local Launcher API:** Added `GET/POST /api/local-runtimes`, `POST /api/local-runtimes/{id}/start`, `POST /api/local-runtimes/stop`, `DELETE /api/local-runtimes/{id}`, plus `local_runtime` status hydration in `/api/bootstrap`, `/api/sessions/{id}`, and `/api/setup`, and merged stopped local launchers into `/api/models` so every configured local model remains selectable in the Chat `ModelPicker`.
+- **60/30/10 Providers Settings Panel:** Added `LocalRuntimesSection` inside Settings -> Providers whenever `llama.cpp`, `Ollama`, or `Custom` is selected, supporting add/edit/delete, Start & Use, Stop/Detach, live runtime status + PID, collapsible process log tail, and the `Always on (24/7)` / optional idle-unload selector.
+
 ## [0.1.306] - 2026-12-26
 
 Unified native LLM & SLM runtime hardening, first-class `llama.cpp` provider support, and empirical KV-cache / schema / search bugfixes verified live against local `LFM3-1.7B` (`ik_llama.cpp`) with zero SLM-vs-LLM branching, zero hardcoding, and zero regex.

@@ -309,8 +309,9 @@ pub async fn api_update_session(
     }
 
     // Allow switching active provider / model / streaming / thinking effort directly from the Chat Composer!
-    if req.provider_kind.is_some()
-        || req.model_override.is_some()
+    let provider_or_model_changed =
+        req.provider_kind.is_some() || req.model_override.is_some();
+    if provider_or_model_changed
         || req.enable_streaming.is_some()
         || req.reasoning_effort.is_some()
     {
@@ -340,6 +341,28 @@ pub async fn api_update_session(
                 .into_response();
         }
     }
+
+    let local_runtime_snap = match provider_or_model_changed {
+        true => match state.runtime.sync_active_local_runtime().await {
+            Ok(snap) => Some(snap),
+            Err(e) => {
+                let cfg = state.runtime.config();
+                let snap = state
+                    .runtime
+                    .local_runtimes
+                    .snapshot(&cfg.provider.local_runtimes);
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({
+                        "error": e.to_string(),
+                        "local_runtime": snap,
+                    })),
+                )
+                    .into_response();
+            }
+        },
+        false => None,
+    };
 
     if req.promote_ephemeral
         && let Err(e) = state.runtime.store.promote_ephemeral_session(&id)
@@ -380,21 +403,38 @@ pub async fn api_update_session(
             .into_response();
     }
 
-    let model = req.model_override.as_deref().map(|m| {
-        if m.trim().is_empty() { None } else { Some(m.trim()) }
-    });
+    let synced_cfg = state.runtime.config();
+    let effective_session_model = match local_runtime_snap
+        .as_ref()
+        .and_then(|s| s.resolved_model_id.as_deref())
+    {
+        Some(resolved) if req.model_override.is_some() => Some(Some(resolved)),
+        _ => req.model_override.as_deref().map(|m| {
+            match m.trim().is_empty() {
+                true => None,
+                false => Some(m.trim()),
+            }
+        }),
+    };
     let perm = req.permission_mode.as_deref().map(PermissionMode::from_str_loose);
     match state
         .runtime
         .store
-        .update_session_meta(&id, req.title.as_deref(), model, perm)
+        .update_session_meta(&id, req.title.as_deref(), effective_session_model, perm)
     {
         Ok(()) => {
             let updated_session = state.runtime.store.get_session(&id).ok().flatten();
+            let runtime_snap = local_runtime_snap.unwrap_or_else(|| {
+                state
+                    .runtime
+                    .local_runtimes
+                    .snapshot(&synced_cfg.provider.local_runtimes)
+            });
             Json(json!({
                 "ok": true,
                 "session": updated_session,
-                "config": state.runtime.config()
+                "config": synced_cfg,
+                "local_runtime": runtime_snap,
             }))
             .into_response()
         }

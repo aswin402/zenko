@@ -17,6 +17,7 @@ pub mod file_state;
 pub mod goals;
 pub mod host_launch;
 pub mod jobs;
+pub mod local_runtime;
 pub mod log_store;
 pub mod orchestrator;
 pub mod policy;
@@ -75,6 +76,7 @@ pub use context_engine::{
     match_relevant_skills, match_relevant_skills_with_adjustments,
     match_relevant_skills_with_session_state, retrieve_ranked_context,
 };
+pub use local_runtime::LocalRuntimeSupervisor;
 pub use skill_lift::{
     build_turn0_lift_adjustments, compute_skill_lift_summaries,
     evaluate_all_skill_trigger_contracts, evaluate_skill_trigger_contract,

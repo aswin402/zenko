@@ -194,6 +194,22 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/models", get(api::api_models))
         .route("/api/models/reliability", get(api::api_model_reliability))
         .route(
+            "/api/local-runtimes",
+            get(api::api_get_local_runtimes).post(api::api_upsert_local_runtime),
+        )
+        .route(
+            "/api/local-runtimes/stop",
+            post(api::api_stop_local_runtime),
+        )
+        .route(
+            "/api/local-runtimes/{id}",
+            delete(api::api_delete_local_runtime),
+        )
+        .route(
+            "/api/local-runtimes/{id}/start",
+            post(api::api_start_local_runtime),
+        )
+        .route(
             "/api/oauth/openai-codex/start",
             post(api::api_oauth_openai_codex_start),
         )

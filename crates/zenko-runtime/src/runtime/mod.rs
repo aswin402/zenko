@@ -18,6 +18,7 @@ use crate::compaction::{
 };
 use crate::file_state::SessionFileTracker;
 use crate::jobs::LocalJobSupervisor;
+use crate::local_runtime::LocalRuntimeSupervisor;
 use crate::log_store::{CategorizedLogSink, install_panic_hook, wire_debug_enabled};
 use crate::orchestrator::{
     self, GuardVerdict, PhaseGateDecision, SharedClarificationHub, detect_text_doom_loop,
@@ -606,6 +607,7 @@ pub struct AgentRuntime {
     pub logs: LogBuffer,
     pub log_sink: Arc<CategorizedLogSink>,
     pub jobs: Arc<LocalJobSupervisor>,
+    pub local_runtimes: Arc<LocalRuntimeSupervisor>,
     pub subagents: Arc<SubagentSupervisor>,
     pub checkpoints: Arc<CheckpointManager>,
     pub clarifications: SharedClarificationHub,
@@ -749,6 +751,7 @@ impl AgentRuntime {
         );
 
         let cron_notify = Arc::new(Notify::new());
+        let local_runtimes = Arc::new(LocalRuntimeSupervisor::new(http.clone(), logs.clone()));
         let clarifications = ClarificationHub::new(store.clone(), events.clone());
         let checkpoints = CheckpointManager::new(data_dir.clone(), store.clone(), events.clone());
         let subagents = Arc::new(SubagentSupervisor::new());
@@ -856,6 +859,7 @@ impl AgentRuntime {
             logs: logs.clone(),
             log_sink,
             jobs,
+            local_runtimes,
             subagents,
             checkpoints,
             clarifications,
@@ -1494,6 +1498,62 @@ impl AgentRuntime {
         }
     }
 
+    pub fn has_active_turns(&self) -> bool {
+        self.active_cancels
+            .lock()
+            .map(|m| !m.is_empty())
+            .unwrap_or(false)
+    }
+
+    /// Synchronizes the Local Model Runtime Supervisor with the currently active provider/model:
+    /// starts/switches to any matching configured local launcher (stopping any previous managed
+    /// local server first), stops a managed local server if switching to a cloud provider, and
+    /// forces a live `/props` + `/v1/models` metadata refresh so `context_length` is accurate.
+    pub async fn sync_active_local_runtime(&self) -> Result<zenko_core::LocalRuntimeSnapshot> {
+        let cfg = self.config();
+        let resolved_id = self
+            .local_runtimes
+            .ensure_for_provider_model(&cfg, &cfg.provider.kind, &cfg.provider.lead_model)
+            .await?;
+
+        if let Some(live_id) = resolved_id {
+            let matched = cfg
+                .provider
+                .find_local_runtime(&cfg.provider.kind, &cfg.provider.lead_model)
+                .cloned();
+            if let Some(entry) = matched {
+                let needs_url_sync = !entry.base_url.trim().is_empty()
+                    && entry.base_url.trim() != cfg.provider.base_url.trim();
+                let needs_model_sync = cfg.provider.lead_model.trim().is_empty()
+                    || (entry.model_id.trim().is_empty()
+                        && cfg.provider.lead_model.eq_ignore_ascii_case(&entry.id));
+                if needs_url_sync || needs_model_sync {
+                    let _ = self.update_config(|c| {
+                        if needs_url_sync {
+                            c.provider.base_url = entry.base_url.clone();
+                        }
+                        if needs_model_sync {
+                            c.provider.lead_model = live_id.clone();
+                            c.provider.fast_model = live_id.clone();
+                        }
+                    });
+                }
+            }
+            let fresh_cfg = self.config();
+            let _ = self
+                .list_models_for(
+                    &fresh_cfg.provider.kind,
+                    Some(&fresh_cfg.provider.base_url),
+                    true,
+                )
+                .await;
+        }
+
+        Ok(self
+            .local_runtimes
+            .snapshot(&self.config().provider.local_runtimes))
+    }
+
     pub async fn list_models_cached(&self) -> Result<Vec<ModelInfo>> {
         let cfg = self.config();
         self.list_models_for(&cfg.provider.kind, Some(&cfg.provider.base_url), false)
@@ -1501,7 +1561,8 @@ impl AgentRuntime {
     }
 
     /// Discovers live working models for any provider (FREE models sorted first),
-    /// hydrating exact context/pricing via live `models.dev` + Ollama `/api/show`,
+    /// hydrating exact context/pricing via live `models.dev` + Ollama `/api/show` + llama.cpp `/props`,
+    /// merging user-configured `local_runtimes` launchers so stopped local models remain selectable,
     /// with SQLite `kv_store` persistence for offline resilience (zero hardcoded models).
     pub async fn list_models_for(
         &self,
@@ -1522,7 +1583,11 @@ impl AgentRuntime {
                     && ts.elapsed() < Duration::from_secs(MODEL_CACHE_TTL_SECS)
                         && !models.is_empty()
                     {
-                        return Ok(models.clone());
+                        return Ok(merge_local_runtime_models(
+                            models.clone(),
+                            desc.id,
+                            &cfg.provider.local_runtimes,
+                        ));
                     }
 
         let effective_url = base_url_override
@@ -1556,26 +1621,38 @@ impl AgentRuntime {
             .await
         {
             Ok(models) => {
+                let merged =
+                    merge_local_runtime_models(models, desc.id, &cfg.provider.local_runtimes);
                 if is_active
                     && let Ok(mut guard) = self.cached_models.lock() {
-                        *guard = Some((Instant::now(), models.clone()));
+                        *guard = Some((Instant::now(), merged.clone()));
                     }
-                if let Ok(serialized) = serde_json::to_string(&models) {
+                if let Ok(serialized) = serde_json::to_string(&merged) {
                     let _ = self.store.set_kv(&kv_key, &serialized);
                 }
                 if let Some(reg) = self.provider.cached_metadata_registry()
                     && let Some(reg_str) = reg.to_compact_json() {
                         let _ = self.store.set_kv(MODEL_KV_COMPACT_REGISTRY_KEY, &reg_str);
                     }
-                Ok(models)
+                Ok(merged)
             }
             Err(err) => {
-                if let Ok(Some(cached_json)) = self.store.get_kv(&kv_key)
-                    && let Ok(cached_models) = serde_json::from_str::<Vec<ModelInfo>>(&cached_json)
-                        && !cached_models.is_empty() {
-                            return Ok(cached_models);
-                        }
-                Err(err)
+                let cached_models = self
+                    .store
+                    .get_kv(&kv_key)
+                    .ok()
+                    .flatten()
+                    .and_then(|raw| serde_json::from_str::<Vec<ModelInfo>>(&raw).ok())
+                    .unwrap_or_default();
+                let merged = merge_local_runtime_models(
+                    cached_models,
+                    desc.id,
+                    &cfg.provider.local_runtimes,
+                );
+                match merged.is_empty() {
+                    false => Ok(merged),
+                    true => Err(err),
+                }
             }
         }
     }
@@ -6270,6 +6347,47 @@ fn build_script_command(script_path: &std::path::Path) -> String {
         Some("js" | "mjs" | "cjs") => format!("node {quoted}"),
         _ => format!("{SHELL_BIN_UNIX} {quoted}"),
     }
+}
+
+/// Merges user-configured `local_runtimes` launchers for `provider_id` into live/cached
+/// discovered models so stopped local models remain visible & selectable in pickers, while
+/// preserving live `/props` / `/api/show` metadata and enriching raw file-path names with
+/// the launcher's human-friendly label.
+fn merge_local_runtime_models(
+    mut models: Vec<ModelInfo>,
+    provider_id: &str,
+    entries: &[zenko_core::LocalModelRuntimeConfig],
+) -> Vec<ModelInfo> {
+    for entry in entries
+        .iter()
+        .filter(|e| e.provider.eq_ignore_ascii_case(provider_id))
+    {
+        let target_id = entry.effective_model_id().to_string();
+        if let Some(existing) = models.iter_mut().find(|m| {
+            m.id.eq_ignore_ascii_case(&target_id) || m.id.eq_ignore_ascii_case(&entry.id)
+        }) {
+            if !entry.label.trim().is_empty()
+                && (existing.name == existing.id || existing.name.contains('/'))
+            {
+                existing.name = entry.label.clone();
+            }
+            existing.is_free = true;
+            continue;
+        }
+        models.push(ModelInfo {
+            id: target_id,
+            name: entry.label.clone(),
+            context_length: None,
+            max_output_tokens: None,
+            prompt_price_per_m: Some(0.0),
+            completion_price_per_m: Some(0.0),
+            is_free: true,
+            supports_tools: true,
+            supports_reasoning: false,
+            source: zenko_core::LOCAL_RUNTIME_SOURCE_TAG.to_string(),
+        });
+    }
+    models
 }
 
 /// Pure deterministic fallback USD cost calculation applying `PROMPT_CACHE_READ_COST_MULTIPLIER`

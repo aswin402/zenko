@@ -3369,6 +3369,7 @@ export interface BootstrapResponse {
   providers?: ProviderDescriptor[]
   cli_agents?: CliAgentStatus[]
   openai_codex_oauth?: OpenAiOAuthStatus
+  local_runtime?: LocalRuntimeSnapshot
   concise_modes?: ConciseModeDescriptor[]
   zmodes?: ZModeDescriptor[]
   thinking_levels?: ThinkingLevelDescriptor[]
@@ -3410,6 +3411,46 @@ export interface OpenAiOAuthStatus {
   has_refresh_token: boolean
   pending_flow: boolean
   last_error?: string | null
+}
+
+export type LocalRuntimeStateKind =
+  | 'stopped'
+  | 'starting'
+  | 'running'
+  | 'attached'
+  | 'stopping'
+  | 'failed'
+
+export interface LocalModelRuntimeConfig {
+  id: string
+  provider: string
+  label: string
+  model_id: string
+  base_url: string
+  command: string
+  working_dir: string
+  health_path: string
+  startup_timeout_secs: number
+  idle_unload_secs: number
+  stop_on_switch: boolean
+  env?: Record<string, string>
+}
+
+export interface LocalRuntimeSnapshot {
+  status: LocalRuntimeStateKind
+  active_entry_id?: string | null
+  active_provider?: string | null
+  active_label?: string | null
+  active_base_url?: string | null
+  resolved_model_id?: string | null
+  pid?: number | null
+  managed: boolean
+  started_at?: string | null
+  last_used_at?: string | null
+  last_error?: string | null
+  idle_unload_secs: number
+  log_tail: string[]
+  entries: LocalModelRuntimeConfig[]
 }
 
 export interface CliAgentStatus {

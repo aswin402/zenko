@@ -33,6 +33,7 @@ import type {
 } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { ProviderLogo } from './ProviderLogo'
+import { LocalRuntimesSection } from './LocalRuntimesSection'
 import { ZenkoSelect } from '@/components/ui/ZenkoSelect'
 import { SettingsBadge, SettingsSwitch } from './settingsPrimitives'
 
@@ -910,6 +911,17 @@ export function ProvidersSettingsPanel({
           </div>
         </div>
       </section>
+
+      {/* 2.5 Local Model Runtime Launchers (for Local / Custom Providers) */}
+      {activeDesc?.is_local_free || providerKind === 'custom' ? (
+        <LocalRuntimesSection
+          providerKind={providerKind}
+          providerLabel={activeDesc?.label || providerKind}
+          defaultBaseUrl={baseUrl || activeDesc?.default_base_url || 'http://127.0.0.1:8080/v1'}
+          onRuntimeChanged={onVaultChanged}
+          toast={toast}
+        />
+      ) : null}
 
       {/* 3. Fallbacks Configuration Card (Cross-Provider & Same-Provider Failover) */}
       <section className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">

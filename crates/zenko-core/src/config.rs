@@ -224,6 +224,171 @@ pub struct ProviderConfig {
     /// `max`=Max). `None` delegates to Zenko's adaptive orchestrator (`Auto`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<crate::types::ReasoningEffort>,
+    /// User-configured managed local model launchers (`llama_cpp`, `ollama`, `custom`)
+    /// so selecting a local model automatically starts its server script and stops the previous one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_runtimes: Vec<LocalModelRuntimeConfig>,
+}
+
+/// Declarative user-configured local server launcher for `llama_cpp`, `ollama`, or `custom` providers.
+/// Human-only config (editable via Settings UI or `zenko.toml`; never exposed to AI agent tools).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalModelRuntimeConfig {
+    pub id: String,
+    pub provider: String,
+    pub label: String,
+    /// Optional explicit model ID sent to `/v1/chat/completions` (auto-discovered from `/v1/models` if blank).
+    #[serde(default)]
+    pub model_id: String,
+    /// Loopback OpenAI-compatible base URL (e.g. `http://127.0.0.1:8080/v1`).
+    pub base_url: String,
+    /// Shell command or multi-line launch script (e.g. `lfm3 server 8080`).
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub working_dir: String,
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
+    #[serde(default = "default_local_runtime_health_path")]
+    pub health_path: String,
+    #[serde(default = "default_local_runtime_startup_timeout")]
+    pub startup_timeout_secs: u64,
+    /// Optional inactivity auto-unload in seconds (`0` = always on 24/7, recommended default).
+    #[serde(default = "default_local_runtime_idle_unload")]
+    pub idle_unload_secs: u64,
+    /// Terminate previously running Zenko-managed local server before starting this model.
+    #[serde(default = "default_true")]
+    pub stop_on_switch: bool,
+}
+
+impl LocalModelRuntimeConfig {
+    /// Effective selectable model identifier (explicit `model_id` when set, else launcher `id`).
+    pub fn effective_model_id(&self) -> &str {
+        let m = self.model_id.trim();
+        match m.is_empty() {
+            true => self.id.trim(),
+            false => m,
+        }
+    }
+
+    pub fn matches_model_or_id(&self, needle: &str) -> bool {
+        let q = needle.trim();
+        if q.is_empty() {
+            return false;
+        }
+        self.id.eq_ignore_ascii_case(q)
+            || (!self.model_id.trim().is_empty() && self.model_id.trim().eq_ignore_ascii_case(q))
+    }
+
+    pub fn clamped_startup_timeout_secs(&self) -> u64 {
+        self.startup_timeout_secs.clamp(
+            LOCAL_RUNTIME_MIN_STARTUP_TIMEOUT_SECS,
+            LOCAL_RUNTIME_MAX_STARTUP_TIMEOUT_SECS,
+        )
+    }
+}
+
+/// Explicit FSM state for Zenko's Local Model Runtime Supervisor (zero `if/else` ladders).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalRuntimeStateKind {
+    #[default]
+    Stopped,
+    Starting,
+    Running,
+    Attached,
+    Stopping,
+    Failed,
+}
+
+/// Live serializable supervisor status snapshot shared by WebUI, Desktop, and `/api/bootstrap`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LocalRuntimeSnapshot {
+    pub status: LocalRuntimeStateKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_entry_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    pub managed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub idle_unload_secs: u64,
+    #[serde(default)]
+    pub log_tail: Vec<String>,
+    #[serde(default)]
+    pub entries: Vec<LocalModelRuntimeConfig>,
+}
+
+/// Deterministic zero-regex check verifying `url` targets an HTTP loopback host
+/// (`127.0.0.1`, `localhost`, or `[::1]`) so local process management never touches remote URLs.
+pub fn is_loopback_http_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    let rest = match trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("HTTP://"))
+    {
+        Some(r) => r,
+        None => return false,
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(ipv6) => ipv6.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    LOCAL_RUNTIME_LOOPBACK_HOSTS
+        .iter()
+        .any(|allowed| host.eq_ignore_ascii_case(allowed))
+}
+
+/// Deterministic zero-regex slug normalizer for local runtime entry IDs (`a-z0-9-_.`).
+pub fn sanitize_local_runtime_id(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(64));
+    let mut prev_dash = false;
+    for ch in raw.trim().chars() {
+        let lower = ch.to_ascii_lowercase();
+        match lower {
+            'a'..='z' | '0'..='9' | '.' | '_' => {
+                out.push(lower);
+                prev_dash = false;
+            }
+            _ => {
+                if !out.is_empty() && !prev_dash {
+                    out.push('-');
+                    prev_dash = true;
+                }
+            }
+        }
+        if out.len() >= 64 {
+            break;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+fn default_local_runtime_health_path() -> String {
+    LOCAL_RUNTIME_DEFAULT_HEALTH_PATH.to_string()
+}
+fn default_local_runtime_startup_timeout() -> u64 {
+    LOCAL_RUNTIME_DEFAULT_STARTUP_TIMEOUT_SECS
+}
+fn default_local_runtime_idle_unload() -> u64 {
+    LOCAL_RUNTIME_DEFAULT_IDLE_UNLOAD_SECS
 }
 
 impl Default for ProviderConfig {
@@ -245,14 +410,36 @@ impl Default for ProviderConfig {
             temperature: default_temperature(),
             max_tokens: default_max_tokens(),
             reasoning_effort: None,
+            local_runtimes: Vec::new(),
         }
     }
 }
 
 impl ProviderConfig {
+    /// Finds a configured local model launcher matching `(provider_kind, model_or_id)`.
+    pub fn find_local_runtime(
+        &self,
+        provider_kind: &str,
+        model_or_id: &str,
+    ) -> Option<&LocalModelRuntimeConfig> {
+        let desc = find_provider(provider_kind);
+        self.local_runtimes
+            .iter()
+            .find(|e| e.provider.eq_ignore_ascii_case(desc.id) && e.matches_model_or_id(model_or_id))
+    }
+
+    /// Finds a configured local model launcher by its unique `id`.
+    pub fn find_local_runtime_by_id(&self, id: &str) -> Option<&LocalModelRuntimeConfig> {
+        let needle = id.trim();
+        self.local_runtimes
+            .iter()
+            .find(|e| e.id.eq_ignore_ascii_case(needle))
+    }
+
     /// Unified single-source-of-truth provider switch logic shared by WebUI Composer,
     /// Setup API, and Ratatui TUI wizard. Resets cross-provider model slots whenever
-    /// switching to a different provider kind so stale models never leak across providers.
+    /// switching to a different provider kind so stale models never leak across providers,
+    /// and adopts a matching local launcher's `base_url` / canonical `model_id` automatically.
     pub fn switch_provider(
         &mut self,
         kind: &str,
@@ -261,10 +448,17 @@ impl ProviderConfig {
         sync_fast_model: bool,
     ) -> bool {
         let desc = find_provider(kind);
+        let matched_launcher = lead_model_override
+            .and_then(|m| self.find_local_runtime(desc.id, m))
+            .cloned();
         let switched = !self.kind.eq_ignore_ascii_case(desc.id);
         self.kind = desc.id.to_string();
         if let Some(url) = base_url_override.map(str::trim).filter(|s| !s.is_empty()) {
             self.base_url = url.to_string();
+        } else if let Some(ref launcher) = matched_launcher
+            && !launcher.base_url.trim().is_empty()
+        {
+            self.base_url = launcher.base_url.trim().to_string();
         } else if switched {
             self.base_url = desc.default_base_url.to_string();
         }
@@ -281,9 +475,13 @@ impl ProviderConfig {
             }
         }
         if let Some(m) = lead_model_override.map(str::trim).filter(|s| !s.is_empty()) {
-            self.lead_model = m.to_string();
+            let effective = matched_launcher
+                .as_ref()
+                .map(|l| l.effective_model_id().to_string())
+                .unwrap_or_else(|| m.to_string());
+            self.lead_model = effective.clone();
             if sync_fast_model {
-                self.fast_model = m.to_string();
+                self.fast_model = effective;
             }
         }
         switched
@@ -1993,5 +2191,42 @@ mod tests {
                 .expect("zenko.example.toml should parse cleanly");
         assert_eq!(example.policy.mode, super::PermissionMode::Autonomous);
         assert_eq!(example.telegram.default_permission, super::PermissionMode::Autonomous);
+    }
+
+    #[test]
+    fn local_runtime_config_defaults_to_24_7_always_on_and_loopback_validation() {
+        assert!(super::is_loopback_http_url("http://127.0.0.1:8080/v1"));
+        assert!(super::is_loopback_http_url("http://localhost:11434/v1"));
+        assert!(super::is_loopback_http_url("http://[::1]:8080/v1"));
+        assert!(!super::is_loopback_http_url("https://api.openai.com/v1"));
+        assert!(!super::is_loopback_http_url("http://192.168.1.50:8080/v1"));
+        assert!(!super::is_loopback_http_url("http://127.0.0.1@evil.com/v1"));
+
+        assert_eq!(super::sanitize_local_runtime_id("LFM3 1.7B (ik_llama.cpp)"), "lfm3-1.7b-ik_llama.cpp");
+
+        let toml_src = r#"
+            id = "lfm3-1.7b"
+            provider = "llama_cpp"
+            label = "LFM3 1.7B"
+            base_url = "http://127.0.0.1:8080/v1"
+            command = "lfm3 server 8080"
+        "#;
+        let entry: super::LocalModelRuntimeConfig = toml::from_str(toml_src).expect("parse entry");
+        assert_eq!(entry.idle_unload_secs, 0, "default must be 0 (24/7 always-on)");
+        assert!(entry.stop_on_switch);
+        assert_eq!(entry.health_path, crate::LOCAL_RUNTIME_DEFAULT_HEALTH_PATH);
+        assert_eq!(entry.effective_model_id(), "lfm3-1.7b");
+
+        let mut prov = super::ProviderConfig::default();
+        prov.local_runtimes.push(super::LocalModelRuntimeConfig {
+            model_id: "/models/LFM3-1.7B.gguf".into(),
+            base_url: "http://127.0.0.1:8081/v1".into(),
+            ..entry
+        });
+        prov.switch_provider("llama_cpp", None, Some("lfm3-1.7b"), true);
+        assert_eq!(prov.kind, "llama_cpp");
+        assert_eq!(prov.base_url, "http://127.0.0.1:8081/v1");
+        assert_eq!(prov.lead_model, "/models/LFM3-1.7B.gguf");
+        assert_eq!(prov.fast_model, "/models/LFM3-1.7B.gguf");
     }
 }

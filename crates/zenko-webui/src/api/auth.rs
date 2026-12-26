@@ -498,6 +498,15 @@ pub async fn api_bootstrap(
             "openai_codex_oauth".into(),
             json!(state.oauth.status(&state.runtime.vault)),
         );
+        obj.insert(
+            "local_runtime".into(),
+            json!(
+                state
+                    .runtime
+                    .local_runtimes
+                    .snapshot(&cfg.provider.local_runtimes)
+            ),
+        );
         if !lite {
             let static_schemas = cached_full_static_schemas_value();
             if let Some(s) = static_schemas.get("global_theme_schema") {

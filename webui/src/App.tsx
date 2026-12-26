@@ -2420,22 +2420,39 @@ export default function App() {
                     setActiveSessionId(created.id)
                     sid = created.id
                   }
-                  const res = await api<{ ok: boolean; config?: any }>(
+                  const targetProvider = providers.find((p) => p.id === providerId)
+                  const isLocalTarget =
+                    Boolean(targetProvider?.is_local_free) || providerId === 'custom'
+                  if (isLocalTarget) {
+                    toast(`Starting / switching ${targetProvider?.label || providerId}…`, 'info')
+                  }
+                  const res = await api<{
+                    ok: boolean
+                    config?: any
+                    session?: Session
+                  }>(
                     `/api/sessions/${encodeURIComponent(sid)}`,
                     {
                       method: 'PATCH',
                       body: JSON.stringify({ provider_kind: providerId, model_override: modelId }),
                     },
                   )
+                  const resolvedModel =
+                    res.session?.model_override || res.config?.provider?.lead_model || modelId
                   if (res.config) setConfig(res.config)
                   setSessions((prev) =>
-                    prev.map((s) => (s.id === sid ? { ...s, model_override: modelId } : s)),
+                    prev.map((s) => (s.id === sid ? { ...s, model_override: resolvedModel } : s)),
                   )
-                  api<ModelInfo[]>(`/api/models?provider=${encodeURIComponent(providerId)}`)
+                  api<ModelInfo[]>(
+                    `/api/models?provider=${encodeURIComponent(providerId)}&refresh=true`,
+                  )
                     .then(setModels)
                     .catch(() => {})
-                  const label = providers.find((p) => p.id === providerId)?.label || providerId
-                  toast(`Active: ${label} · ${modelId}`, 'success')
+                  const label = targetProvider?.label || providerId
+                  const displayModel = resolvedModel.includes('/')
+                    ? resolvedModel.split('/').pop() || resolvedModel
+                    : resolvedModel
+                  toast(`Active: ${label} · ${displayModel}`, 'success')
                 } catch (e: any) {
                   toast(e?.message || 'Failed to switch model', 'error')
                 }

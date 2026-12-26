@@ -137,6 +137,10 @@ pub async fn run_ask(config_path: &Path, params: AskParams) -> Result<()> {
                 if let Some(handle) = stream_task {
                     let _ = handle.await;
                 }
+                let _ = runtime
+                    .local_runtimes
+                    .stop_active(&cfg.provider.local_runtimes)
+                    .await;
                 runtime.logs.flush();
                 anyhow::bail!("turn timed out after {}s", dur.as_secs());
             }
@@ -150,6 +154,10 @@ pub async fn run_ask(config_path: &Path, params: AskParams) -> Result<()> {
     if let Some(handle) = stream_task {
         let _ = handle.await;
     }
+    let _ = runtime
+        .local_runtimes
+        .stop_active(&cfg.provider.local_runtimes)
+        .await;
 
     let turn = turn_res?;
     runtime.logs.flush();

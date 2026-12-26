@@ -208,11 +208,14 @@ export function ModelPicker({
   const activeDesc = providers.find((p) => p.id === activeProvider)
   const browsingModels = cache[browsingProvider] || (browsingProvider === activeProvider ? activeModels : [])
   const activeMeta = activeModels.find((m) => m.id === activeModel)
-  const shortModel = activeModel
-    ? activeModel.includes('/')
-      ? activeModel.split('/').pop()
+  const shortModel =
+    activeMeta?.name && !activeMeta.name.includes('/')
+      ? activeMeta.name
       : activeModel
-    : 'Select model'
+        ? activeModel.includes('/')
+          ? activeModel.split('/').pop()
+          : activeModel
+        : 'Select model'
 
   const freeCount = useMemo(
     () => browsingModels.filter((m) => m.is_free).length,

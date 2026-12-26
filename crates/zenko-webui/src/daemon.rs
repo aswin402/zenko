@@ -63,6 +63,17 @@ pub fn spawn_background_services(
         reaper_rt.run_external_tool_reaper(reaper_cancel).await;
     });
 
+    // Optional local model idle-unload watcher (no-op when idle_unload_secs == 0, the 24/7 default)
+    let local_reaper_rt = runtime.clone();
+    let local_reaper_cancel = cancel.clone();
+    tokio::spawn(async move {
+        let check_rt = local_reaper_rt.clone();
+        local_reaper_rt
+            .local_runtimes
+            .run_idle_reaper(move || check_rt.has_active_turns(), local_reaper_cancel)
+            .await;
+    });
+
     // Non-blocking startup sweep removing crash-orphaned git worktrees under ~/.zenko/worktrees/
     let prune_rt = runtime.clone();
     tokio::spawn(async move {
@@ -149,13 +160,18 @@ pub fn spawn_background_services(
         tg_gw.run(tg_cancel).await;
     });
 
-    // Non-blocking one-shot warmup of provider models & compact catalog
+    // Non-blocking boot warmup: auto-start active configured local launcher (24/7 ready)
+    // and warm provider models & compact catalog.
     let warm_rt = runtime;
     let warm_cancel = cancel;
     tokio::spawn(async move {
         tokio::select! {
+            biased;
             _ = warm_cancel.cancelled() => {}
-            _ = warm_rt.list_models_cached() => {}
+            _ = async {
+                let _ = warm_rt.sync_active_local_runtime().await;
+                let _ = warm_rt.list_models_cached().await;
+            } => {}
         }
     });
 }
@@ -219,6 +235,8 @@ pub async fn shutdown_runtime(
     runtime.subagents.kill_all(runtime).await;
     runtime.shutdown_external_tools().await;
     runtime.jobs.stop_all().await;
+    let local_entries = runtime.config().provider.local_runtimes;
+    let _ = runtime.local_runtimes.stop_active(&local_entries).await;
     let stopped_entry = emit_hono_line(
         LogDirection::Out,
         LogChannel::System,
