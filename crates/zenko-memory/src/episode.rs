@@ -9,9 +9,10 @@
 
 use crate::algorithms::{is_stopword, shingle_jaccard, tokenize_terms};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use zenko_core::{
-    EPISODE_MAX_TURNS, EPISODE_MIN_TURNS, EPISODE_SURPRISE_GAMMA, compact_preview,
+    CAUSAL_TRACE_MAX_DEPTH, EPISODE_MAX_TURNS, EPISODE_MIN_TURNS, EPISODE_SURPRISE_GAMMA,
+    compact_preview,
 };
 
 /// Minimal turn input for surprise-boundary segmentation and causal trajectory tracing.
@@ -437,5 +438,282 @@ mod tests {
         assert!(first_chain.iter().any(|s| s.phase == CausalPhase::Outcome && s.caused_by.is_some()));
         let md = format_episodes_overview(&episodes);
         assert!(md.contains("Episodic Segments & Causal Trajectory"));
+    }
+
+    #[test]
+    fn ama_state_dataflow_recovers_zero_overlap_root_cause_across_40_distractors() {
+        let mut steps = Vec::new();
+        // Step 1 mutates `envoy_cipher_suite` (zero lexical overlap with "handshake alert 70").
+        steps.push(StateTrajectoryStep {
+            step_idx: 1,
+            action: "patch_proxy_yaml".into(),
+            observation: "Updated cipher list to strict ChaCha20-only profile.".into(),
+            state_reads: vec!["repo_head".into()],
+            state_writes: vec!["envoy_cipher_suite".into()],
+            succeeded: true,
+            timestamp: 100,
+        });
+        for i in 2..=40 {
+            steps.push(StateTrajectoryStep {
+                step_idx: i,
+                action: format!("lint_module_{i}"),
+                observation: format!("Formatting clean in module {i}."),
+                state_reads: vec![format!("mod_{i}")],
+                state_writes: vec![format!("lint_ok_{i}")],
+                succeeded: true,
+                timestamp: 100 + i as u64 * 5,
+            });
+        }
+        // Step 41 reads `envoy_cipher_suite` and fails with completely different terminology.
+        steps.push(StateTrajectoryStep {
+            step_idx: 41,
+            action: "probe_tls_endpoint".into(),
+            observation: "fatal error: handshake alert 70 from upstream peer".into(),
+            state_reads: vec!["envoy_cipher_suite".into()],
+            state_writes: Vec::new(),
+            succeeded: false,
+            timestamp: 400,
+        });
+
+        let graph = build_state_dataflow_graph("run-tls", &steps);
+        assert!(graph.edges.iter().any(|e| e.from_step == 1 && e.to_step == 41));
+        let diagnosis = trace_failure_root_cause(&graph, 41, CAUSAL_TRACE_MAX_DEPTH);
+        let root = diagnosis.earliest_root_cause.expect("root cause");
+        assert_eq!(root.step_idx, 1);
+        assert_eq!(root.via_state_key, "envoy_cipher_suite");
+        assert_eq!(root.hops_back, 1);
+    }
+
+    #[test]
+    fn extract_step_state_keys_identifies_env_vars_and_file_paths_without_regex() {
+        let keys = extract_step_state_keys(
+            "Updated TLS_MIN_VERSION=1.3 in config/proxy.yaml and crates/zenko-core/src/lib.rs",
+        );
+        assert!(keys.contains(&"tls_min_version".to_string()));
+        assert!(keys.contains(&"config/proxy.yaml".to_string()));
+        assert!(keys.contains(&"crates/zenko-core/src/lib.rs".to_string()));
+    }
+}
+
+// ─── AMA-Bench Objective Action–Observation State-Dataflow Causality Graph ───
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StateTrajectoryStep {
+    pub step_idx: usize,
+    pub action: String,
+    pub observation: String,
+    #[serde(default)]
+    pub state_reads: Vec<String>,
+    #[serde(default)]
+    pub state_writes: Vec<String>,
+    pub succeeded: bool,
+    pub timestamp: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CausalDataflowEdge {
+    pub from_step: usize,
+    pub to_step: usize,
+    pub state_key: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StateDataflowGraph {
+    pub run_id: String,
+    pub steps: Vec<StateTrajectoryStep>,
+    pub edges: Vec<CausalDataflowEdge>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CausalRootCauseHop {
+    pub step_idx: usize,
+    pub action: String,
+    pub observation_preview: String,
+    pub hops_back: usize,
+    pub via_state_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FailureRootCauseReport {
+    pub run_id: String,
+    pub failed_step_idx: usize,
+    pub causal_ancestors: Vec<CausalRootCauseHop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earliest_root_cause: Option<CausalRootCauseHop>,
+    pub rendered: String,
+}
+
+/// Zero-regex deterministic extractor identifying file paths (`dir/file.ext`) and
+/// `UPPER_SNAKE_CASE` environment/config keys from raw tool arguments or observations.
+pub fn extract_step_state_keys(text: &str) -> Vec<String> {
+    let mut keys: BTreeSet<String> = BTreeSet::new();
+    for raw_tok in text.split(|c: char| {
+        c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}')
+    }) {
+        let tok = raw_tok.trim_matches(|c: char| matches!(c, '.' | ':' | '!' | '?'));
+        if tok.len() < 3 {
+            continue;
+        }
+        // Env / config key assignment `TLS_MIN_VERSION=1.3` or bare `UPPER_SNAKE`
+        let lhs = tok.split_once('=').map(|(k, _)| k).unwrap_or(tok);
+        let is_env_key = lhs.len() >= 4
+            && lhs.contains('_')
+            && lhs
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            && lhs.bytes().next().is_some_and(|b| b.is_ascii_uppercase());
+        if is_env_key {
+            keys.insert(lhs.to_ascii_lowercase());
+            continue;
+        }
+        // Workspace-style file path `foo/bar.ext`
+        if tok.contains('/')
+            && !tok.starts_with("http://")
+            && !tok.starts_with("https://")
+            && tok
+                .rsplit('/')
+                .next()
+                .is_some_and(|base| base.contains('.') && base.len() >= 3)
+        {
+            keys.insert(tok.trim_start_matches("./").to_ascii_lowercase());
+        }
+    }
+    keys.into_iter().take(24).collect()
+}
+
+/// Builds an objective write->read state-dataflow causality graph across arbitrary step distances.
+pub fn build_state_dataflow_graph(
+    run_id: impl Into<String>,
+    steps: &[StateTrajectoryStep],
+) -> StateDataflowGraph {
+    let mut sorted = steps.to_vec();
+    sorted.sort_by_key(|s| (s.timestamp, s.step_idx));
+
+    let mut last_writer_by_key: BTreeMap<String, usize> = BTreeMap::new();
+    let mut edges = Vec::new();
+    let mut seen_edges: BTreeSet<(usize, usize, String)> = BTreeSet::new();
+
+    for step in &sorted {
+        for raw_key in &step.state_reads {
+            let norm = raw_key.trim().to_ascii_lowercase();
+            if norm.is_empty() {
+                continue;
+            }
+            if let Some(&writer_step) = last_writer_by_key.get(&norm)
+                && writer_step != step.step_idx
+                && seen_edges.insert((writer_step, step.step_idx, norm.clone()))
+            {
+                edges.push(CausalDataflowEdge {
+                    from_step: writer_step,
+                    to_step: step.step_idx,
+                    state_key: norm,
+                });
+            }
+        }
+        for raw_key in &step.state_writes {
+            let norm = raw_key.trim().to_ascii_lowercase();
+            if !norm.is_empty() {
+                last_writer_by_key.insert(norm, step.step_idx);
+            }
+        }
+    }
+
+    StateDataflowGraph {
+        run_id: run_id.into(),
+        steps: sorted,
+        edges,
+    }
+}
+
+/// Traces backward along `state_caused` write->read dataflow edges from `failed_step_idx`,
+/// enforcing strict temporal monotonicity (`ancestor.timestamp <= cur.timestamp`).
+pub fn trace_failure_root_cause(
+    graph: &StateDataflowGraph,
+    failed_step_idx: usize,
+    max_depth: usize,
+) -> FailureRootCauseReport {
+    let depth_cap = max_depth.clamp(1, CAUSAL_TRACE_MAX_DEPTH);
+    let step_map: BTreeMap<usize, &StateTrajectoryStep> =
+        graph.steps.iter().map(|s| (s.step_idx, s)).collect();
+    let mut rev_adj: BTreeMap<usize, Vec<&CausalDataflowEdge>> = BTreeMap::new();
+    for edge in &graph.edges {
+        rev_adj.entry(edge.to_step).or_default().push(edge);
+    }
+
+    let mut visited: BTreeSet<usize> = BTreeSet::new();
+    visited.insert(failed_step_idx);
+    let mut queue: VecDeque<(usize, usize)> = VecDeque::new();
+    queue.push_back((failed_step_idx, 0));
+    let mut causal_ancestors: Vec<CausalRootCauseHop> = Vec::new();
+
+    while let Some((cur_idx, depth)) = queue.pop_front() {
+        if depth >= depth_cap {
+            continue;
+        }
+        let cur_ts = step_map
+            .get(&cur_idx)
+            .map(|s| s.timestamp)
+            .unwrap_or(u64::MAX);
+        if let Some(incoming) = rev_adj.get(&cur_idx) {
+            for edge in incoming {
+                if visited.contains(&edge.from_step) {
+                    continue;
+                }
+                let Some(anc) = step_map.get(&edge.from_step) else {
+                    continue;
+                };
+                if anc.timestamp > cur_ts {
+                    continue;
+                }
+                visited.insert(edge.from_step);
+                causal_ancestors.push(CausalRootCauseHop {
+                    step_idx: anc.step_idx,
+                    action: anc.action.clone(),
+                    observation_preview: compact_preview(&anc.observation, 120),
+                    hops_back: depth + 1,
+                    via_state_key: edge.state_key.clone(),
+                });
+                queue.push_back((edge.from_step, depth + 1));
+            }
+        }
+    }
+
+    let earliest_root_cause = causal_ancestors
+        .iter()
+        .max_by(|a, b| {
+            a.hops_back
+                .cmp(&b.hops_back)
+                .then_with(|| b.step_idx.cmp(&a.step_idx))
+        })
+        .cloned();
+
+    let mut rendered = format!(
+        "# AMA-Bench Causal Root-Cause Trace (`{}` · failed step #{})\n",
+        graph.run_id, failed_step_idx
+    );
+    match &earliest_root_cause {
+        Some(rc) => {
+            rendered.push_str(&format!(
+                "Earliest root cause: step #{} `{}` via state key `{}` ({} hop(s) back) — {}\n",
+                rc.step_idx, rc.action, rc.via_state_key, rc.hops_back, rc.observation_preview
+            ));
+        }
+        None => {
+            rendered.push_str("No upstream state-dataflow mutators found for this failure step.\n");
+        }
+    }
+    for hop in &causal_ancestors {
+        rendered.push_str(&format!(
+            "- [hop -{}] step #{} `{}` (via `{}`): {}\n",
+            hop.hops_back, hop.step_idx, hop.action, hop.via_state_key, hop.observation_preview
+        ));
+    }
+
+    FailureRootCauseReport {
+        run_id: graph.run_id.clone(),
+        failed_step_idx,
+        causal_ancestors,
+        earliest_root_cause,
+        rendered,
     }
 }

@@ -1,10 +1,12 @@
 pub mod algorithms;
 pub mod belief;
 pub mod brain;
+pub mod branch;
 pub mod builtin_skills;
 pub mod compress;
 pub mod context_fs;
 pub mod context_tiers;
+pub mod datalog;
 pub mod episode;
 pub mod greeting;
 pub mod host_probe;
@@ -12,6 +14,7 @@ pub mod knowledge_graph;
 pub mod mental_model;
 pub mod modal_extract;
 pub mod model2vec;
+pub mod motif;
 pub mod okf;
 pub mod packer;
 pub mod packs;
@@ -46,6 +49,11 @@ pub use belief::{
     BeliefRevisionDecision, Opinion, SourceTrust, canonical_claim_key,
     evaluate_structured_claim_revision,
 };
+pub use branch::{
+    BranchDiffDelta, BranchDiffReport, BranchInfo, BranchMemoryRecord, BranchMergeAction,
+    BranchMergeReport, CherryPickReport, MemoryBranchRegistry, MemoryBranchSnapshot, MergeStrategy,
+    ShadowCanaryVerdict,
+};
 pub use builtin_skills::builtin_skills;
 pub use compress::{MarkdownCompressionOutcome, compress_markdown_doc};
 pub use context_fs::{
@@ -55,9 +63,15 @@ pub use context_fs::{
 pub use context_tiers::{
     extract_context_links, render_context_tier, synthesize_l0_abstract, synthesize_l1_overview,
 };
+pub use datalog::{
+    DatalogAtom, DatalogEvalReport, DatalogFact, DatalogLiteral, DatalogRule, DatalogTerm,
+    DerivationStep, evaluate_datalog, parse_datalog_rules, project_knowledge_graph_to_edb,
+};
 pub use episode::{
-    CausalPhase, CausalStep, EpisodeSegment, EpisodeTurnInput, extract_causal_trajectory,
-    format_episodes_overview, segment_turns_by_surprise,
+    CausalDataflowEdge, CausalPhase, CausalRootCauseHop, CausalStep, EpisodeSegment,
+    EpisodeTurnInput, FailureRootCauseReport, StateDataflowGraph, StateTrajectoryStep,
+    build_state_dataflow_graph, extract_causal_trajectory, extract_step_state_keys,
+    format_episodes_overview, segment_turns_by_surprise, trace_failure_root_cause,
 };
 pub use greeting::{PersonaGreetingSnapshot, clean_greeting_line, derive_persona_greeting};
 pub use host_probe::{
@@ -76,6 +90,9 @@ pub use modal_extract::{
     extract_markdown_tables,
 };
 pub use model2vec::{Model2VecModel, discover_local_model2vec, global_model2vec};
+pub use motif::{
+    MotifEdge, MotifMatch, MotifNode, MotifPattern, MotifSearchReport, find_motif_matches,
+};
 pub use packs::{
     export_capability_pack, export_skill_with_adapter, import_capability_pack,
 };

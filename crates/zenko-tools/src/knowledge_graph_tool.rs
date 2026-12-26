@@ -9,20 +9,23 @@ use std::path::Path;
 use std::sync::{Arc, RwLock};
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
-    ContextRelationKind, GraphEdgeConfidence, KNOWLEDGE_GRAPH_ACTIONS,
+    ContextRelationKind, DATALOG_MAX_DERIVED_FACTS, GraphEdgeConfidence, KNOWLEDGE_GRAPH_ACTIONS,
     KNOWLEDGE_GRAPH_CONCEPT_KINDS, KNOWLEDGE_GRAPH_DEFAULT_MAX_NODES,
     KNOWLEDGE_GRAPH_DOMAIN_TABLE, KNOWLEDGE_GRAPH_MAX_NODES, KnowledgeGraphAction,
-    KnowledgeGraphEdge, KnowledgeGraphNode, KnowledgeNodeDomain, MEMORY_SCOPE_GLOBAL, Result,
-    RiskLevel, SecretVault, SkillsConfig, TOOL_KNOWLEDGE_GRAPH, Tool, ToolConcurrency, ToolContext,
-    ToolExposure, ToolOutput, ToolSet, ToolSpec, ZenkoError, find_knowledge_domain_descriptor,
-    is_knowledge_graph_args_mutating,
+    KnowledgeGraphEdge, KnowledgeGraphNode, KnowledgeNodeDomain, MEMORY_SCOPE_GLOBAL,
+    MOTIF_MAX_MATCHES, Result, RiskLevel, SecretVault, SkillsConfig, TOOL_KNOWLEDGE_GRAPH, Tool,
+    ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet, ToolSpec, ZenkoError,
+    find_knowledge_domain_descriptor, is_knowledge_graph_args_mutating,
 };
 use zenko_memory::knowledge_graph::{
     KnowledgeGraphBuildOptions, build_unified_knowledge_graph, explain_knowledge_node,
     query_knowledge_graph, render_graph_report_markdown, shortest_knowledge_path,
     upsert_knowledge_concept,
 };
-use zenko_memory::{SnapshotManager, SqliteStore, project_scope_for_workspace};
+use zenko_memory::{
+    MotifPattern, SnapshotManager, SqliteStore, evaluate_datalog, find_motif_matches,
+    parse_datalog_rules, project_knowledge_graph_to_edb, project_scope_for_workspace,
+};
 
 /// Extracts live codebase subsystem nodes (`code://<subsystem>`) and cross-subsystem dependency
 /// edges from Phase 2's pure-Rust `arch_graph` scanner so code topology unifies seamlessly with
@@ -176,7 +179,7 @@ impl Tool for KnowledgeGraphTool {
         let domains: Vec<&str> = KNOWLEDGE_GRAPH_DOMAIN_TABLE.iter().map(|d| d.id).collect();
         ToolSpec {
             name: TOOL_KNOWLEDGE_GRAPH.into(),
-            description: "Query and evolve Zenko's semantic Knowledge Graph (`overview`, `query`, `explain`, `neighbors`, `shortest_path`, `god_nodes`, `communities`, `surprising`, `report`, `upsert_concept`, `link`, `unlink`) across linked entities and subsystems.".into(),
+            description: "Query and evolve Zenko's semantic Knowledge Graph (`overview`, `query`, `explain`, `neighbors`, `shortest_path`, `god_nodes`, `communities`, `surprising`, `report`, `datalog` stratified recursive Horn-clause reasoning with proof trees, `motif` VF2 subgraph pattern matching with positive & forbidden edges, `upsert_concept`, `link`, `unlink`).".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -248,6 +251,26 @@ impl Tool for KnowledgeGraphTool {
                         "type": "string",
                         "enum": zenko_core::KNOWLEDGE_GRAPH_SCOPES,
                         "description": "Storage scope for `upsert_concept` (default `project`)"
+                    },
+                    "rules": {
+                        "type": "string",
+                        "description": "Stratified Datalog Horn-clause rules separated by `.` (for `datalog`, e.g. `reaches(X, Y) :- depends_on(X, Y). reaches(X, Z) :- reaches(X, Y), depends_on(Y, Z).`)"
+                    },
+                    "query_predicate": {
+                        "type": "string",
+                        "description": "Optional predicate name to filter & explain in `datalog`"
+                    },
+                    "explain_limit": {
+                        "type": "integer",
+                        "description": "Max derivation proof trees to render in `datalog` (default 5)"
+                    },
+                    "pattern": {
+                        "type": "string",
+                        "description": "VF2 subgraph motif DSL (for `motif`, e.g. `(?svc:code) -[depends_on]-> (?db:code[god=true]); (?svc) -![cites]-> (?doc:brain)`)"
+                    },
+                    "max_matches": {
+                        "type": "integer",
+                        "description": format!("Max matches for `motif` (default 20, cap {MOTIF_MAX_MATCHES})")
                     },
                     "limit": {
                         "type": "integer",
@@ -609,6 +632,87 @@ impl Tool for KnowledgeGraphTool {
                     metadata: serde_json::to_value(&snap.surprising_bridges).ok(),
                 })
             }
+            KnowledgeGraphAction::Datalog => {
+                let rules_src = args
+                    .get("rules")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ZenkoError::Tool("`knowledge_graph(action=\"datalog\")` requires `rules`".into())
+                    })?;
+                let query_pred = args
+                    .get("query_predicate")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let explain_limit = args
+                    .get("explain_limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(5)
+                    .clamp(0, 25) as usize;
+                let parsed = parse_datalog_rules(rules_src)?;
+                let edb = project_knowledge_graph_to_edb(&snap);
+                let report = evaluate_datalog(edb, &parsed, DATALOG_MAX_DERIVED_FACTS)?;
+
+                let selected = match query_pred {
+                    Some(pred) => report.query_predicate(pred),
+                    None => report.derived_facts.clone(),
+                };
+                let mut out = format!(
+                    "# Datalog Evaluation (EDB={} | derived={} | strata={} | iterations={}{})\n",
+                    report.edb_fact_count,
+                    report.derived_facts.len(),
+                    report.strata_count,
+                    report.iterations,
+                    match report.truncated {
+                        true => " | truncated",
+                        false => "",
+                    }
+                );
+                if selected.is_empty() {
+                    out.push_str("Matched 0 facts.\n");
+                } else {
+                    for f in selected.iter().take(40) {
+                        out.push_str(&format!("- {}\n", f.display()));
+                    }
+                    if explain_limit > 0 {
+                        out.push_str("\n## Derivation Proofs\n");
+                        for f in selected.iter().take(explain_limit) {
+                            out.push_str(&report.explain_fact(f, 5));
+                        }
+                    }
+                }
+                Ok(ToolOutput {
+                    content: out,
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&report).ok(),
+                })
+            }
+            KnowledgeGraphAction::Motif => {
+                let dsl = args
+                    .get("pattern")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ZenkoError::Tool("`knowledge_graph(action=\"motif\")` requires `pattern`".into())
+                    })?;
+                let max_matches = args
+                    .get("max_matches")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(20)
+                    .clamp(1, MOTIF_MAX_MATCHES as u64) as usize;
+                let pat = MotifPattern::parse_dsl(dsl)?;
+                let report = find_motif_matches(&snap, &pat, max_matches);
+                Ok(ToolOutput {
+                    content: report.rendered.clone(),
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&report).ok(),
+                })
+            }
             KnowledgeGraphAction::UpsertConcept
             | KnowledgeGraphAction::Link
             | KnowledgeGraphAction::Unlink => Ok(ToolOutput::err(
@@ -812,6 +916,42 @@ mod tests {
             .expect("report");
         assert!(!report.is_error);
         assert!(report.content.contains("# Zenko Unified Knowledge Graph Report"));
+
+        // Wave 6: Datalog recursive reasoning + proof tree & VF2 Motif matcher (both read-only)
+        assert!(!is_knowledge_graph_args_mutating(&json!({ "action": "datalog", "rules": "r(X,Y) :- implements(X,Y)." })));
+        assert!(!is_knowledge_graph_args_mutating(&json!({ "action": "motif", "pattern": "(?a) -[implements]-> (?b)" })));
+
+        let dl = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "datalog",
+                    "rules": "impl_chain(X, Y) :- implements(X, Y). impl_chain(X, Z) :- impl_chain(X, Y), implements(Y, Z).",
+                    "query_predicate": "impl_chain",
+                    "include_code": false
+                }),
+                cancel.clone(),
+            )
+            .await
+            .expect("datalog");
+        assert!(!dl.is_error, "{}", dl.content);
+        assert!(dl.content.contains("impl_chain("));
+        assert!(dl.content.contains("## Derivation Proofs"));
+
+        let mf = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "motif",
+                    "pattern": "(?impl:concept) -[implements]-> (?policy:concept)",
+                    "include_code": false
+                }),
+                cancel.clone(),
+            )
+            .await
+            .expect("motif");
+        assert!(!mf.is_error, "{}", mf.content);
+        assert!(mf.content.contains("VF2 Motif Matches (1 match(es)"));
 
         // 3. Unlink cleanly.
         let unlinked = tool

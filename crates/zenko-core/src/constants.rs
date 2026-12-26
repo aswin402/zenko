@@ -1404,6 +1404,10 @@ pub const MEMORY_MUTATING_ACTIONS: &[&str] = &[
     "set_immutable",
     "faq_upsert",
     "faq_delete",
+    "branch_fork",
+    "branch_merge",
+    "branch_cherry_pick",
+    "branch_delete",
 ];
 
 pub fn is_memory_mutating_action(action: &str) -> bool {
@@ -2066,6 +2070,13 @@ pub const MEMORY_TOOL_ACTIONS: &[&str] = &[
     "faq_delete",
     "profile",
     "rewrite_query",
+    "branch_fork",
+    "branch_list",
+    "branch_diff",
+    "branch_merge",
+    "branch_cherry_pick",
+    "branch_delete",
+    "trace_causality",
 ];
 pub const TOOL_COERCE_MAX_DEPTH: usize = 8;
 pub const TOOL_COERCE_MAX_JSON_REPAIR_BYTES: usize = 256 * 1024;
@@ -3956,6 +3967,7 @@ pub const BRAIN_ACTIONS: &[&str] = &[
     "impact",
     "ingest_raw",
     "lint",
+    "forest_search",
 ];
 
 // ── Chisel / Chisle Precision File I/O, Context Diet & Prose Yield ───────────
@@ -5581,6 +5593,8 @@ pub const KNOWLEDGE_GRAPH_ACTIONS: &[&str] = &[
     "upsert_concept",
     "link",
     "unlink",
+    "datalog",
+    "motif",
 ];
 pub const KNOWLEDGE_GRAPH_CONCEPT_KINDS: &[&str] = &[
     "feature",
@@ -6209,3 +6223,13 @@ pub const PAGEINDEX_FOREST_TOP_DOCS: usize = 4;
 pub const MODAL_MAX_TABLES: usize = 64;
 pub const MODAL_MAX_EQUATIONS: usize = 64;
 pub const MODAL_MAX_DIAGRAMS: usize = 48;
+
+/// Wave 6: Stratified Datalog, VF2 Subgraph Motifs, AMA-Bench Objective State Causality,
+/// Git-Style Copy-on-Write Memory Branching & 3-Way Epistemic AGM Merge Constants.
+pub const DATALOG_MAX_DERIVED_FACTS: usize = 4_096;
+pub const DATALOG_MAX_ITERATIONS: usize = 64;
+pub const MOTIF_MAX_MATCHES: usize = 100;
+pub const MOTIF_MAX_STATES: usize = 50_000;
+pub const MEMORY_BRANCHES_FILE: &str = "memory_branches.json";
+pub const MEMORY_MAX_BRANCHES: usize = 32;
+pub const CAUSAL_TRACE_MAX_DEPTH: usize = 24;

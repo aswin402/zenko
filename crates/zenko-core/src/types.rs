@@ -6602,6 +6602,7 @@ pub enum BrainAction {
     Impact,
     IngestRaw,
     Lint,
+    ForestSearch,
 }
 
 impl BrainAction {
@@ -6620,6 +6621,7 @@ impl BrainAction {
             "impact" | "graph" | "links" => Some(Self::Impact),
             "ingest_raw" | "ingest" | "raw" => Some(Self::IngestRaw),
             "lint" | "audit" | "health" => Some(Self::Lint),
+            "forest_search" | "forest" | "pageindex" => Some(Self::ForestSearch),
             _ => None,
         }
     }
@@ -11372,6 +11374,8 @@ pub enum KnowledgeGraphAction {
     UpsertConcept,
     Link,
     Unlink,
+    Datalog,
+    Motif,
 }
 
 impl KnowledgeGraphAction {
@@ -11389,6 +11393,8 @@ impl KnowledgeGraphAction {
             "upsert_concept" | "create_concept" | "concept" => Some(Self::UpsertConcept),
             "link" | "connect" => Some(Self::Link),
             "unlink" | "disconnect" => Some(Self::Unlink),
+            "datalog" | "rules" | "reason" => Some(Self::Datalog),
+            "motif" | "pattern" | "subgraph" => Some(Self::Motif),
             _ => None,
         }
     }
@@ -11407,6 +11413,8 @@ impl KnowledgeGraphAction {
             Self::UpsertConcept => "upsert_concept",
             Self::Link => "link",
             Self::Unlink => "unlink",
+            Self::Datalog => "datalog",
+            Self::Motif => "motif",
         }
     }
 

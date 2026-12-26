@@ -8,15 +8,17 @@ use tokio_util::sync::CancellationToken;
 use zenko_core::{
     BRAIN_ACTIONS, BRAIN_DEFAULT_SEARCH_LIMIT, BRAIN_MAX_SEARCH_LIMIT, BRAIN_PAGE_CATEGORIES,
     BRAIN_PAGE_STATUSES, BRAIN_ROOT_SLOT_SLUGS, BRAIN_SCOPES, BRAIN_TIMELINE_KINDS, BrainAction,
-    BrainPageCategory, BrainPageStatus, BrainRootSlot, BrainScope, BrainTimelineKind, Result,
-    RiskLevel, SecretVault, TOOL_PROJECT_BRAIN, Tool, ToolConcurrency, ToolContext, ToolExposure,
-    ToolOutput, ToolSet, ToolSpec, ZenkoError, is_brain_tool_args_mutating,
+    BrainPageCategory, BrainPageStatus, BrainRootSlot, BrainScope, BrainTimelineKind,
+    PAGEINDEX_FOREST_TOP_DOCS, Result, RiskLevel, SecretVault, TOOL_PROJECT_BRAIN, Tool,
+    ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet, ToolSpec, ZenkoError,
+    is_brain_tool_args_mutating,
 };
 use zenko_memory::brain::{
     append_brain_timeline_scoped, archive_brain_page_scoped, compute_brain_impact_graph_scoped,
     create_brain_page_scoped, ingest_raw_source, init_brain_scoped, lint_brain,
     list_brain_pages_scoped, read_brain_page_scoped, read_brain_root_slot_scoped,
-    search_brain_pages_scoped, update_brain_page_truth_scoped, update_brain_root_slot_scoped,
+    search_brain_forest_scoped, search_brain_pages_scoped, update_brain_page_truth_scoped,
+    update_brain_root_slot_scoped,
 };
 
 pub struct ProjectBrainTool {
@@ -101,7 +103,7 @@ impl Tool for ProjectBrainTool {
                     "action": {
                         "type": "string",
                         "enum": BRAIN_ACTIONS,
-                        "description": "Read-only (`list_pages`, `read_page`, `read_root`, `search`, `impact`, `lint`) or atomic mutating (`init`, `create_page`, `update_truth`, `append_timeline`, `archive_page`, `update_root`, `ingest_raw`)."
+                        "description": "Read-only (`list_pages`, `read_page`, `read_root`, `search`, `forest_search` vectorless PageIndexForest tree search across slots/pages/raw, `impact`, `lint`) or atomic mutating (`init`, `create_page`, `update_truth`, `append_timeline`, `archive_page`, `update_root`, `ingest_raw`)."
                     },
                     "id": { "type": "string", "description": "Kebab-case page ID (e.g. `auth-session-strategy`)." },
                     "title": { "type": "string", "description": "One-line page title (for `create_page`)." },
@@ -118,7 +120,10 @@ impl Tool for ProjectBrainTool {
                     "content": { "type": "string", "description": "Markdown body for `update_root`." },
                     "query": { "type": "string", "description": "Search query (for `search`)." },
                     "include_archived": { "type": "boolean", "description": "Include archived/reversed pages in `search` (default: true)." },
-                    "limit": { "type": "integer", "description": "Max search results (default: 8, cap: 24)." }
+                    "limit": { "type": "integer", "description": "Max search results (default: 8, cap: 24)." },
+                    "top_docs": { "type": "integer", "description": format!("Stage-1 document beam width for `forest_search` (default {PAGEINDEX_FOREST_TOP_DOCS}).") },
+                    "token_budget": { "type": "integer", "description": "Max section token budget for `forest_search` (default 2400)." },
+                    "reasoned": { "type": "boolean", "description": "Enable UCB1/MCTS summary-guided fallback descent in `forest_search` (default true)." }
                 },
                 "required": ["action"]
             }),
@@ -707,6 +712,62 @@ impl Tool for ProjectBrainTool {
                 Ok(ok_meta(
                     lines.join("\n"),
                     serde_json::to_value(&report).unwrap_or(Value::Null),
+                ))
+            }
+            BrainAction::ForestSearch => {
+                let query = args
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ZenkoError::Tool("`forest_search` requires non-empty `query`".into())
+                    })?
+                    .to_string();
+                let top_docs = args
+                    .get("top_docs")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(PAGEINDEX_FOREST_TOP_DOCS as u64)
+                    .clamp(1, 16) as usize;
+                let top_k = args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(5)
+                    .clamp(1, BRAIN_MAX_SEARCH_LIMIT as u64) as usize;
+                let token_budget = args
+                    .get("token_budget")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(2_400)
+                    .clamp(200, 16_000) as usize;
+                let reasoned = args
+                    .get("reasoned")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let res = tokio::task::spawn_blocking(move || {
+                    search_brain_forest_scoped(
+                        &ws,
+                        &hub,
+                        scope,
+                        &query,
+                        top_docs,
+                        top_k,
+                        token_budget,
+                        reasoned,
+                    )
+                })
+                .await
+                .map_err(|e| ZenkoError::Tool(format!("project_brain forest_search error: {e}")))?;
+
+                let content = match res.hits.is_empty() {
+                    true => format!(
+                        "No hierarchical sections matched in {scope_label} ({} doc(s) indexed).",
+                        res.docs_total
+                    ),
+                    false => res.rendered.clone(),
+                };
+                Ok(ok_meta(
+                    content,
+                    serde_json::to_value(&res).unwrap_or(Value::Null),
                 ))
             }
         }

@@ -1788,6 +1788,139 @@ pub fn build_project_brain_index(workspace_dir: &Path) -> (usize, Vec<String>, V
     (total_active, populated_slots, lines)
 }
 
+/// Runs two-stage vectorless [`crate::pageindex::PageIndexForest`] retrieval across all active
+/// root slots, compiled pages (`pages/*.md`), and raw sources (`raw/*.md`) inside the scoped
+/// Project Brain (`workspace`) or Hub Wiki (`hub`).
+pub fn search_brain_forest_scoped(
+    workspace_dir: &Path,
+    hub_dir: &Path,
+    scope: BrainScope,
+    query: &str,
+    top_docs: usize,
+    top_k: usize,
+    token_budget: usize,
+    reasoned: bool,
+) -> crate::pageindex::ForestSearchResult {
+    let root = resolve_scoped_brain_root(workspace_dir, hub_dir, scope);
+    let mut forest = crate::pageindex::PageIndexForest::new();
+    if !root.is_dir() {
+        return forest.search(query, top_docs, top_k, token_budget);
+    }
+
+    // 1. Root slots (`architecture.md`, `stack.md`, `decisions.md`, ...)
+    for desc in BRAIN_ROOT_SLOTS {
+        let p = root.join(desc.filename);
+        if let Ok(raw) = std::fs::read_to_string(&p)
+            && !raw.trim().is_empty()
+        {
+            forest.add_document(format!("root:{}", desc.slug), desc.title, &raw);
+        }
+    }
+
+    // 2. Compiled wiki pages (`pages/*.md`)
+    let pages_dir = root.join(BRAIN_PAGES_DIR_NAME);
+    if let Ok(entries) = std::fs::read_dir(&pages_dir) {
+        let mut paths: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("md"))
+            .collect();
+        paths.sort();
+        for p in paths {
+            if let Ok(raw) = std::fs::read_to_string(&p)
+                && !raw.trim().is_empty()
+            {
+                let stem = p
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("page")
+                    .to_string();
+                let title = raw
+                    .lines()
+                    .find_map(|l| l.trim().strip_prefix("# "))
+                    .unwrap_or(&stem)
+                    .to_string();
+                forest.add_document(format!("page:{stem}"), title, &raw);
+            }
+        }
+    }
+
+    // 3. Immutable raw drop-box markdown sources (`raw/*.md`)
+    let raw_dir = root.join(BRAIN_RAW_DIR_NAME);
+    if let Ok(entries) = std::fs::read_dir(&raw_dir) {
+        let mut paths: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| matches!(e, "md" | "txt"))
+            })
+            .collect();
+        paths.sort();
+        for p in paths.into_iter().take(64) {
+            if let Ok(raw) = std::fs::read_to_string(&p)
+                && !raw.trim().is_empty()
+            {
+                let name = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("raw.md")
+                    .to_string();
+                forest.add_document(format!("raw:{name}"), &name, &raw);
+            }
+        }
+    }
+
+    let mut res = forest.search(query, top_docs, top_k, token_budget);
+    if reasoned && res.hits.is_empty() && !forest.is_empty() {
+        // Fallback to UCB1/MCTS summary-guided descent across top documents when exact keywords miss!
+        let mut reasoned_hits = Vec::new();
+        let mut visited = 0usize;
+        let mut pruned = 0usize;
+        for doc in forest.documents.iter().take(top_docs.max(4)) {
+            let r = doc.tree.search_reasoned(query, top_k.max(2), token_budget, 12);
+            visited += r.base.nodes_visited;
+            pruned += r.base.subtrees_pruned;
+            for h in r.base.hits {
+                reasoned_hits.push(crate::pageindex::ForestHit {
+                    doc_id: doc.doc_id.clone(),
+                    doc_title: doc.tree.doc_title.clone(),
+                    section_id: h.section_id,
+                    breadcrumb: h.breadcrumb,
+                    line_span: h.line_span,
+                    physical_page_start: h.physical_page_start,
+                    doc_score: h.score,
+                    section_score: h.score,
+                    combined_score: h.score,
+                    tokens: h.tokens,
+                    body: h.body,
+                });
+            }
+        }
+        reasoned_hits.sort_by(|a, b| b.combined_score.total_cmp(&a.combined_score));
+        reasoned_hits.truncate(top_k.max(1));
+        res.total_nodes_visited += visited;
+        res.total_subtrees_pruned += pruned;
+        if !reasoned_hits.is_empty() {
+            let mut md = format!(
+                "# PageIndexForest Reasoned Fallback (docs={}, hits={})\n\n",
+                forest.len(),
+                reasoned_hits.len()
+            );
+            for h in &reasoned_hits {
+                md.push_str(&format!(
+                    "## [{}] {} [L{}-L{}, score={:.3}, ~{}t]\n{}\n\n",
+                    h.doc_id, h.breadcrumb, h.line_span.0, h.line_span.1, h.combined_score, h.tokens, h.body
+                ));
+            }
+            res.hits = reasoned_hits;
+            res.rendered = md;
+        }
+    }
+    res
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1818,6 +1951,28 @@ mod tests {
         .expect("create auth page");
         assert_eq!(p1.id, "auth-session-strategy");
         assert!(!p1.compiled_truth.contains("sk-secret-12345678901234567890"));
+
+        // Wave 6: PageIndexForest search across workspace Project Brain
+        let forest_res = search_brain_forest_scoped(
+            &base,
+            &base,
+            BrainScope::Workspace,
+            "HMAC cookies Redis sessions",
+            4,
+            3,
+            1200,
+            true,
+        );
+        assert!(
+            !forest_res.hits.is_empty(),
+            "PageIndexForest should locate auth-session-strategy section"
+        );
+        assert!(
+            forest_res
+                .hits
+                .iter()
+                .any(|h| h.doc_id.contains("auth-session-strategy"))
+        );
 
         let _ = create_brain_page(
             &base,

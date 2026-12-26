@@ -6,22 +6,24 @@ use std::sync::{Arc, RwLock};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
-    CONCISE_MODES, CONTEXT_MANIFEST_DEFAULT_MAX_TOKENS, CONTEXT_RELATION_MAX_PER_URI,
-    CONTEXT_RESOURCE_MAX_FILES, CONTEXT_RETRIEVE_DEFAULT_LIMIT, CONTEXT_URI_SCHEME, ConciseMode,
-    ContextRelationKind, ContextRetrieveMode, ContextTier, CronJob, CronKind,
-    MEMORY_DEFAULT_SEARCH_LIMIT, MEMORY_KINDS, MEMORY_SCOPE_GLOBAL, MEMORY_TOOL_ACTIONS,
-    MemoryDedupVerdict, MemoryKind, PROJECT_MEMORY_DOC_NAME, Result, RiskLevel,
-    SESSION_CONTEXT_DEFAULT_WINDOW, SESSION_CONTEXT_MAX_WINDOW, SESSION_SEARCH_DEFAULT_LIMIT,
-    SESSION_SEARCH_MAX_LIMIT, SecretVault, SessionSearchFilter, SkillsConfig, TOOL_CRON,
-    TOOL_MEMORY, TOOL_SESSION_SEARCH, Tool, ToolConcurrency, ToolContext, ToolExposure,
-    ToolOutput, ToolSpec, ZenkoError, new_id,
+    CAUSAL_TRACE_MAX_DEPTH, CONCISE_MODES, CONTEXT_MANIFEST_DEFAULT_MAX_TOKENS,
+    CONTEXT_RELATION_MAX_PER_URI, CONTEXT_RESOURCE_MAX_FILES, CONTEXT_RETRIEVE_DEFAULT_LIMIT,
+    CONTEXT_URI_SCHEME, ConciseMode, ContextRelationKind, ContextRetrieveMode, ContextTier,
+    CronJob, CronKind, MEMORY_BRANCHES_FILE, MEMORY_DEFAULT_SEARCH_LIMIT, MEMORY_KINDS,
+    MEMORY_SCOPE_GLOBAL, MEMORY_TOOL_ACTIONS, MemoryDedupVerdict, MemoryKind,
+    PROJECT_MEMORY_DOC_NAME, Result, RiskLevel, SESSION_CONTEXT_DEFAULT_WINDOW,
+    SESSION_CONTEXT_MAX_WINDOW, SESSION_SEARCH_DEFAULT_LIMIT, SESSION_SEARCH_MAX_LIMIT,
+    SecretVault, SessionSearchFilter, SkillsConfig, TOOL_CRON, TOOL_MEMORY, TOOL_SESSION_SEARCH,
+    Tool, ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSpec, ZenkoError, new_id,
 };
 use zenko_memory::{
-    SnapshotManager, SourceTrust, SqliteStore, assess_cousin_entity_abstention,
-    audit_claim_faithfulness, build_context_manifest, build_static_dynamic_profile,
-    commit_session_window, get_or_refresh_mental_model, hierarchical_retrieve, mount_resource_tree,
-    parse_since_window, project_scope_for_workspace, resolve_context_uri, resolve_git_root,
-    rewrite_followup_query, sanitize_resource_slug,
+    BranchMemoryRecord, BranchMergeAction, MemoryBranchRegistry, MergeStrategy, SnapshotManager,
+    SourceTrust, SqliteStore, StateTrajectoryStep, assess_cousin_entity_abstention,
+    audit_claim_faithfulness, build_context_manifest, build_state_dataflow_graph,
+    build_static_dynamic_profile, commit_session_window, extract_step_state_keys,
+    get_or_refresh_mental_model, hierarchical_retrieve, mount_resource_tree, parse_since_window,
+    project_scope_for_workspace, resolve_context_uri, resolve_git_root, rewrite_followup_query,
+    sanitize_resource_slug, trace_failure_root_cause,
 };
 
 fn parse_bitemporal_timestamp(raw: &str, end_of_day: bool) -> Result<DateTime<Utc>> {
@@ -135,7 +137,7 @@ impl Tool for MemoryTool {
                 "search" | "list" | "list_entries" | "read_snapshot" | "history" | "get_var"
                 | "list_vars" | "browse" | "manifest" | "outcomes" | "retrieve" | "relations"
                 | "mental_model" | "audit_faithfulness" | "faq_match" | "faq_list" | "profile"
-                | "rewrite_query",
+                | "rewrite_query" | "branch_list" | "branch_diff" | "trace_causality",
             ) => ToolConcurrency::Shared,
             _ => ToolConcurrency::Global,
         }
@@ -203,7 +205,15 @@ impl Tool for MemoryTool {
             "notes": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit durable takeaways to extract during `session_commit`" },
             "evidence": { "type": "array", "items": { "type": "string" }, "description": "Optional raw evidence snippets to verify `content` against during `audit_faithfulness`" },
             "force_refresh": { "type": "boolean", "description": "When true on `mental_model`, bypasses the standing O(1) cache and resynthesizes" },
-            "limit": { "type": "integer", "description": "Max entries to return (default 10; for `mount_resource`: max files to index)" }
+            "limit": { "type": "integer", "description": "Max entries to return (default 10; for `mount_resource`: max files to index)" },
+            "branch": { "type": "string", "description": "Named Git-style CoW memory branch (for `branch_fork`, `branch_diff`, `branch_merge`, `branch_cherry_pick`, `branch_delete`, or staging an isolated `add_entry`)" },
+            "description": { "type": "string", "description": "Human-readable purpose for `branch_fork`" },
+            "strategy": { "type": "string", "enum": ["agm_trust", "strict_conflict", "ours", "theirs"], "description": "Conflict-resolution strategy for 3-way `branch_merge` (default `agm_trust`)" },
+            "selectors": { "type": "array", "items": { "type": "string" }, "description": "Slot keys, titles, claim_keys, or IDs to import in `branch_cherry_pick`" },
+            "steps": { "type": "array", "items": { "type": "object" }, "description": "Optional explicit `AMA-Bench` trajectory steps `{step_idx, action, observation, state_reads, state_writes, succeeded, timestamp}` for `trace_causality` (defaults to current session events)" },
+            "failed_step": { "type": "integer", "description": "Optional failed step index to diagnose backward in `trace_causality` (defaults to last failed step)" },
+            "run_id": { "type": "string", "description": "Optional run label for `trace_causality`" },
+            "max_depth": { "type": "integer", "description": format!("Maximum causal backward BFS depth for `trace_causality` (default {CAUSAL_TRACE_MAX_DEPTH})") }
         }) {
             props.extend(extra);
         }
@@ -394,6 +404,62 @@ impl Tool for MemoryTool {
                         _ => proj_scope,
                     },
                 };
+                if let Some(branch_name) = args
+                    .get("branch")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let salience = args
+                        .get("salience")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(1.0)
+                        .clamp(0.1, 3.0);
+                    let trust = args
+                        .get("source_trust")
+                        .and_then(Value::as_str)
+                        .map(SourceTrust::parse)
+                        .unwrap_or(SourceTrust::AgentInferred);
+                    let opinion = trust.default_opinion();
+                    let claim_key = args
+                        .get("claim_key")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let rec = BranchMemoryRecord {
+                        id: new_id(),
+                        scope: scope.clone(),
+                        kind: policy_kind.to_string(),
+                        category: Some(policy_kind.to_string()),
+                        title: title.to_string(),
+                        content: content.to_string(),
+                        salience,
+                        claim_key,
+                        belief: opinion.belief,
+                        uncertainty: opinion.uncertainty,
+                        immutable: args
+                            .get("immutable")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        archived: false,
+                        trust,
+                        updated_at: Utc::now(),
+                    };
+                    let b_path = ctx.data_dir.join(MEMORY_BRANCHES_FILE);
+                    let mut reg = MemoryBranchRegistry::load_or_default(&b_path);
+                    let slot = rec.slot_key();
+                    reg.upsert_on_branch(branch_name, rec.clone())?;
+                    reg.save_atomic(&b_path)?;
+                    return Ok(ToolOutput {
+                        content: format!(
+                            "Staged memory `{title}` [{slot}] on isolated branch `{branch_name}` (live SQLite untouched)."
+                        ),
+                        is_error: false,
+                        diff: None,
+                        metadata: serde_json::to_value(&rec).ok(),
+                    });
+                }
                 let salience = args.get("salience").and_then(Value::as_f64).unwrap_or(1.0);
                 let secrets = self.known_secrets();
 
@@ -1749,6 +1815,298 @@ impl Tool for MemoryTool {
                     metadata: serde_json::to_value(&res).ok(),
                 })
             }
+            "branch_fork" => {
+                let branch = args
+                    .get("branch")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| ZenkoError::Tool("`branch_fork` requires `branch`".into()))?;
+                let desc = args
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Experimental memory branch");
+                let live = self
+                    .store
+                    .list_memories_scoped(Some(&proj_scope), true, false, 500)?;
+                let b_path = ctx.data_dir.join(MEMORY_BRANCHES_FILE);
+                let mut reg = MemoryBranchRegistry::load_or_default(&b_path);
+                let info = reg.fork_branch(branch, &proj_scope, desc, &live)?;
+                reg.save_atomic(&b_path)?;
+                Ok(ToolOutput {
+                    content: format!(
+                        "Forked CoW memory branch `{}` ({} snapshotted record(s)) from `main`.",
+                        info.name, info.record_count
+                    ),
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&info).ok(),
+                })
+            }
+            "branch_list" => {
+                let b_path = ctx.data_dir.join(MEMORY_BRANCHES_FILE);
+                let reg = MemoryBranchRegistry::load_or_default(&b_path);
+                let branches = reg.list_branches();
+                let text = match branches.is_empty() {
+                    true => "No memory branches exist (active: `main`).".into(),
+                    false => {
+                        let mut lines = vec![format!("Memory Branches ({}):", branches.len())];
+                        for b in &branches {
+                            lines.push(format!(
+                                "- `{}` ({} records, scope=`{}`): {}",
+                                b.name, b.record_count, b.scope, b.description
+                            ));
+                        }
+                        lines.join("\n")
+                    }
+                };
+                Ok(ToolOutput {
+                    content: text,
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&branches).ok(),
+                })
+            }
+            "branch_diff" => {
+                let branch = args
+                    .get("branch")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| ZenkoError::Tool("`branch_diff` requires `branch`".into()))?;
+                let live = self
+                    .store
+                    .list_memories_scoped(Some(&proj_scope), true, false, 500)?;
+                let b_path = ctx.data_dir.join(MEMORY_BRANCHES_FILE);
+                let reg = MemoryBranchRegistry::load_or_default(&b_path);
+                let diff = reg.diff_against_live(branch, &live)?;
+                Ok(ToolOutput {
+                    content: diff.rendered.clone(),
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&diff).ok(),
+                })
+            }
+            "branch_merge" => {
+                let branch = args
+                    .get("branch")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| ZenkoError::Tool("`branch_merge` requires `branch`".into()))?;
+                let strategy = args
+                    .get("strategy")
+                    .and_then(Value::as_str)
+                    .map(MergeStrategy::parse)
+                    .unwrap_or(MergeStrategy::AgmTrust);
+                let dry_run = args
+                    .get("dry_run")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let live = self
+                    .store
+                    .list_memories_scoped(Some(&proj_scope), true, false, 500)?;
+                let b_path = ctx.data_dir.join(MEMORY_BRANCHES_FILE);
+                let reg = MemoryBranchRegistry::load_or_default(&b_path);
+                let report = reg.plan_merge_3way(branch, &live, strategy)?;
+                if !dry_run {
+                    let secrets = self.known_secrets();
+                    for act in &report.actions {
+                        match act {
+                            BranchMergeAction::AddRecord { record } => {
+                                let _ = self.store.upsert_memory_dedup_with_secrets(
+                                    &record.scope,
+                                    &record.kind,
+                                    &record.title,
+                                    &record.content,
+                                    record.salience,
+                                    Some(&ctx.session_id),
+                                    None,
+                                    false,
+                                    &secrets,
+                                );
+                            }
+                            BranchMergeAction::UpdateRecord {
+                                target_id, record, ..
+                            } => {
+                                let _ = self.store.update_memory_with_secrets(
+                                    target_id,
+                                    Some(&record.title),
+                                    Some(&record.content),
+                                    Some(&record.kind),
+                                    Some(record.salience),
+                                    Some(&record.scope),
+                                    &secrets,
+                                );
+                            }
+                            BranchMergeAction::QuarantineDisputed { .. }
+                            | BranchMergeAction::ProtectedImmutable { .. } => {}
+                        }
+                    }
+                }
+                let prefix = match dry_run {
+                    true => "[dry-run] ",
+                    false => "",
+                };
+                Ok(ToolOutput {
+                    content: format!("{prefix}{}", report.rendered),
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&report).ok(),
+                })
+            }
+            "branch_cherry_pick" => {
+                let branch = args
+                    .get("branch")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ZenkoError::Tool("`branch_cherry_pick` requires `branch`".into())
+                    })?;
+                let selectors: Vec<String> = args
+                    .get("selectors")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if selectors.is_empty() {
+                    return Err(ZenkoError::Tool(
+                        "`branch_cherry_pick` requires non-empty `selectors`".into(),
+                    ));
+                }
+                let dry_run = args
+                    .get("dry_run")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let live = self
+                    .store
+                    .list_memories_scoped(Some(&proj_scope), true, false, 500)?;
+                let b_path = ctx.data_dir.join(MEMORY_BRANCHES_FILE);
+                let reg = MemoryBranchRegistry::load_or_default(&b_path);
+                let report = reg.plan_cherry_pick(branch, &selectors, &live)?;
+                if !dry_run {
+                    let secrets = self.known_secrets();
+                    for record in &report.picked {
+                        let _ = self.store.upsert_memory_dedup_with_secrets(
+                            &record.scope,
+                            &record.kind,
+                            &record.title,
+                            &record.content,
+                            record.salience,
+                            Some(&ctx.session_id),
+                            None,
+                            false,
+                            &secrets,
+                        );
+                    }
+                }
+                Ok(ToolOutput {
+                    content: report.rendered.clone(),
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&report).ok(),
+                })
+            }
+            "branch_delete" => {
+                let branch = args
+                    .get("branch")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| ZenkoError::Tool("`branch_delete` requires `branch`".into()))?;
+                let b_path = ctx.data_dir.join(MEMORY_BRANCHES_FILE);
+                let mut reg = MemoryBranchRegistry::load_or_default(&b_path);
+                let deleted = reg.delete_branch(branch);
+                if deleted {
+                    reg.save_atomic(&b_path)?;
+                }
+                Ok(ToolOutput::ok(match deleted {
+                    true => format!("Deleted memory branch `{branch}`."),
+                    false => format!("Memory branch `{branch}` not found."),
+                }))
+            }
+            "trace_causality" => {
+                let run_id = args
+                    .get("run_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&ctx.session_id)
+                    .to_string();
+                let max_depth = args
+                    .get("max_depth")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(CAUSAL_TRACE_MAX_DEPTH as u64)
+                    .clamp(1, CAUSAL_TRACE_MAX_DEPTH as u64) as usize;
+
+                let steps: Vec<StateTrajectoryStep> = match args.get("steps") {
+                    Some(val) => serde_json::from_value(val.clone()).map_err(|e| {
+                        ZenkoError::Tool(format!("invalid `steps` trajectory payload: {e}"))
+                    })?,
+                    None => {
+                        let events = self.store.get_active_branch(&ctx.session_id)?;
+                        events
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, ev)| {
+                                let txt = ev.content_json.to_string();
+                                let keys = extract_step_state_keys(&txt);
+                                let low = txt.to_ascii_lowercase();
+                                let is_write = low.contains("write_file")
+                                    || low.contains("hash_edit")
+                                    || low.contains("apply_patch")
+                                    || low.contains("updated")
+                                    || low.contains("patched");
+                                let is_err = ev
+                                    .content_json
+                                    .get("is_error")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false)
+                                    || low.contains("error:")
+                                    || low.contains("failed");
+                                StateTrajectoryStep {
+                                    step_idx: idx + 1,
+                                    action: format!("{:?}", ev.kind),
+                                    observation: txt.chars().take(240).collect(),
+                                    state_reads: keys.clone(),
+                                    state_writes: match is_write {
+                                        true => keys,
+                                        false => Vec::new(),
+                                    },
+                                    succeeded: !is_err,
+                                    timestamp: ev.created_at.timestamp().max(0) as u64,
+                                }
+                            })
+                            .collect()
+                    }
+                };
+
+                let graph = build_state_dataflow_graph(&run_id, &steps);
+                let failed_step = args
+                    .get("failed_step")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize)
+                    .or_else(|| {
+                        graph
+                            .steps
+                            .iter()
+                            .rev()
+                            .find(|s| !s.succeeded)
+                            .map(|s| s.step_idx)
+                    })
+                    .or_else(|| graph.steps.last().map(|s| s.step_idx))
+                    .unwrap_or(0);
+                let report = trace_failure_root_cause(&graph, failed_step, max_depth);
+                Ok(ToolOutput {
+                    content: report.rendered.clone(),
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&report).ok(),
+                })
+            }
             other => Ok(ToolOutput::err(format!(
                 "Unknown memory action `{other}`. Valid actions: {}.",
                 MEMORY_TOOL_ACTIONS.join(", ")
@@ -2185,5 +2543,148 @@ impl Tool for CronTool {
             }
             other => Ok(ToolOutput::err(format!("Unknown cron action: {other}"))),
         }
+    }
+}
+
+#[cfg(test)]
+mod wave6_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn memory_tool_cow_branch_lifecycle_and_ama_causality_e2e() {
+        let dir = std::env::temp_dir().join(format!("zenko_mem_w6_{}", new_id()));
+        let data = dir.join("data");
+        let hub = dir.join("hub");
+        std::fs::create_dir_all(&data).expect("mkdir data");
+        std::fs::create_dir_all(&hub).expect("mkdir hub");
+
+        let store = SqliteStore::open(&data.join("zenko.db")).expect("sqlite");
+        let snaps = Arc::new(SnapshotManager::new(&data, &dir).with_hub_dir(&hub));
+        let tool = MemoryTool::new(store.clone(), snaps);
+        let ctx = ToolContext {
+            session_id: "sess-w6".into(),
+            workspace_dir: dir.clone(),
+            data_dir: data.clone(),
+            hub_dir: hub.clone(),
+            shell_timeout_secs: 10,
+            auto_background_after_secs: 30,
+            max_output_bytes: 32_768,
+            headless_no_wait: true,
+            demote_bg: Arc::new(Notify::new()),
+            file_state: None,
+        };
+        let cancel = CancellationToken::new();
+
+        // 1. Seed live memory & fork CoW branch
+        let seed = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "add_entry",
+                    "title": "SQLite Mode",
+                    "content": "WAL mode enabled",
+                    "scope": "project"
+                }),
+                cancel.clone(),
+            )
+            .await
+            .expect("seed");
+        assert!(!seed.is_error, "{}", seed.content);
+
+        let fork = tool
+            .execute(
+                &ctx,
+                json!({ "action": "branch_fork", "branch": "exp/canary", "description": "Canary test" }),
+                cancel.clone(),
+            )
+            .await
+            .expect("fork");
+        assert!(!fork.is_error && fork.content.contains("exp/canary"));
+
+        // 2. Stage isolated edit on `exp/canary` (must not mutate live SQLite yet)
+        let staged = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "add_entry",
+                    "branch": "exp/canary",
+                    "title": "Cache Size",
+                    "content": "16 MiB bounded",
+                    "scope": "project"
+                }),
+                cancel.clone(),
+            )
+            .await
+            .expect("stage");
+        assert!(!staged.is_error && staged.content.contains("isolated branch"));
+
+        let diff = tool
+            .execute(
+                &ctx,
+                json!({ "action": "branch_diff", "branch": "exp/canary" }),
+                cancel.clone(),
+            )
+            .await
+            .expect("diff");
+        assert!(!diff.is_error && diff.content.contains("Added: 1"));
+
+        // 3. Merge `exp/canary` into live SQLite via 3-way AGM merge & delete branch
+        let merged = tool
+            .execute(
+                &ctx,
+                json!({ "action": "branch_merge", "branch": "exp/canary", "strategy": "agm_trust" }),
+                cancel.clone(),
+            )
+            .await
+            .expect("merge");
+        assert!(!merged.is_error && merged.content.contains("Added: 1") && merged.content.contains("PASS"));
+
+        let del = tool
+            .execute(
+                &ctx,
+                json!({ "action": "branch_delete", "branch": "exp/canary" }),
+                cancel.clone(),
+            )
+            .await
+            .expect("delete");
+        assert!(!del.is_error && del.content.contains("Deleted memory branch"));
+
+        // 4. AMA-Bench zero-lexical-overlap causal root-cause trace
+        let trace = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "trace_causality",
+                    "run_id": "tls-e2e",
+                    "steps": [
+                        {
+                            "step_idx": 1,
+                            "action": "edit_tls_config",
+                            "observation": "Restricted cipher list",
+                            "state_reads": [],
+                            "state_writes": ["envoy_cipher_suite"],
+                            "succeeded": true,
+                            "timestamp": 10
+                        },
+                        {
+                            "step_idx": 2,
+                            "action": "run_smoke_probe",
+                            "observation": "handshake alert 70",
+                            "state_reads": ["envoy_cipher_suite"],
+                            "state_writes": [],
+                            "succeeded": false,
+                            "timestamp": 50
+                        }
+                    ]
+                }),
+                cancel,
+            )
+            .await
+            .expect("trace");
+        assert!(!trace.is_error, "{}", trace.content);
+        assert!(trace.content.contains("edit_tls_config"));
+        assert!(trace.content.contains("envoy_cipher_suite"));
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

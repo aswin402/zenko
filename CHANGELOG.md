@@ -4,6 +4,21 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.305] - 2026-12-26
+
+Shipped **Wave 6 Stratified Datalog, VF2 Subgraph Motifs, AMA-Bench Objective Causality, Git-Style CoW Memory Branching & Brain `PageIndexForest` Search** (final wave of the `agent_wiki_rs` `v0.26.0` architecture leap — 100% pure Rust, zero new external crates, zero regex, zero production `.unwrap()`/`.expect()`).
+
+### Stratified Semi-Naive Datalog Engine & VF2 Subgraph Motif Matcher (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-memory/src/{datalog,motif,lib}.rs`, `crates/zenko-tools/src/knowledge_graph_tool.rs`)
+- **Stratified Semi-Naive Recursive Datalog (`knowledge_graph(action="datalog")`):** Automatically projects Zenko's unified `KnowledgeGraphSnapshot` (nodes, domains, tags, communities, god-nodes, parent hierarchies, and typed edges) into an Extensional Database (`EDB`), validates stratification via Bellman-Ford (rejecting unstratifiable negative recursion), evaluates recursive Horn-clause rules with stratified `!pred(...)` negation to finite fixpoint via semi-naive delta propagation, and emits verifiable recursive derivation proof trees (`explain_fact`).
+- **VF2 Typed Subgraph Motif Isomorphism (`knowledge_graph(action="motif")`):** Concise structural DSL parser (`(?svc:code) -[depends_on]-> (?db:code[god=true]); (?svc) -![cites]-> (?doc:brain)`) supporting domain/tag/title/god/degree vertex constraints, directed & undirected positive edges, and **forbidden (negative) edge constraints** (`-![...]->`) for architectural invariant and security-gap auditing with MRV-ordered injective VF2 backtracking.
+
+### `AMA-Bench` Objective State-Dataflow Causality & Git-Style CoW Memory Branching (`crates/zenko-memory/src/{episode,branch,lib}.rs`, `crates/zenko-tools/src/memory_cron.rs`)
+- **Objective Action–Observation State-Dataflow Graph (`memory(action="trace_causality")`):** Links every step's `state_reads` back to the most recent upstream step writing that exact state key (via explicit steps or zero-regex file-path & `UPPER_SNAKE` key extraction from session events) and runs temporally monotonic backward BFS (`trace_failure_root_cause`) to recover root causes across 40+ distractor steps even with zero lexical overlap.
+- **Git-Style CoW Memory Branching & 3-Way Epistemic AGM Merge (`memory(action="branch_fork" | "branch_list" | "branch_diff" | "branch_merge" | "branch_cherry_pick" | "branch_delete")` + isolated `add_entry(branch=...)`):** Snapshots scoped memories with FNV-1a fork-ancestor fingerprints, diffs branches structurally, resolves two-sided conflicts using Subjective Logic + AGM trust dominance (`agm_trust` | `strict_conflict` | `ours` | `theirs`), enforces `immutable` invariant locks, emits a `ShadowCanaryVerdict` promotion gate, and supports selective cherry-picking into live SQLite.
+
+### `PageIndexForest` Vectorless Search in Project Brain & Hub Wiki (`crates/zenko-memory/src/brain.rs`, `crates/zenko-tools/src/brain_tool.rs`)
+- **Two-Stage Hierarchical Wiki Retrieval (`project_brain(action="forest_search")`):** Builds a live `PageIndexForest` across all active Brain root slots, compiled pages (`pages/*.md`), and raw sources (`raw/*.md`), combining Stage-1 IDF document routing with Stage-2 intra-document tree descent and optional UCB1/MCTS summary-guided fallback (`reasoned: true`) for exact line-cited section retrieval.
+
 ## [0.1.304] - 2026-12-25
 
 Shipped **Wave 5 Semantic SQL, Structural Code Intelligence & Vectorless Document Trees** (inspired by `agent_wiki_rs` `v0.26.0` — 100% pure Rust, zero new external crates, zero regex, zero production `.unwrap()`/`.expect()`).
