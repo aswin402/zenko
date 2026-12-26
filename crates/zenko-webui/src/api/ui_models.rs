@@ -34,6 +34,50 @@ pub async fn api_models(
     }
 }
 
+#[derive(Deserialize)]
+pub struct ToggleFavoriteModelReq {
+    pub provider_id: String,
+    pub model_id: String,
+    #[serde(default)]
+    pub label: String,
+}
+
+pub async fn api_toggle_favorite_model(
+    State(state): State<WebState>,
+    Json(req): Json<ToggleFavoriteModelReq>,
+) -> Response {
+    let provider_id = req.provider_id.trim();
+    let model_id = req.model_id.trim();
+    if provider_id.is_empty() || model_id.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "provider_id and model_id are required" })),
+        )
+            .into_response();
+    }
+    let entry = zenko_core::FavoriteModelEntry {
+        provider_id: provider_id.to_string(),
+        model_id: model_id.to_string(),
+        label: req.label.trim().to_string(),
+    };
+    let mut favorited = false;
+    match state.runtime.update_config(|c| {
+        favorited = c.provider.toggle_favorite_model(entry.clone());
+    }) {
+        Ok(updated) => Json(json!({
+            "ok": true,
+            "favorited": favorited,
+            "favorite_models": updated.provider.favorite_models,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 // ─── UI Customization API ─────────────────────────────────────────────────────
 
 pub async fn api_update_active_ui(

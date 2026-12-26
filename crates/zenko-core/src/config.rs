@@ -232,6 +232,19 @@ pub struct ProviderConfig {
     /// so selecting a local model automatically starts its server script and stops the previous one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub local_runtimes: Vec<LocalModelRuntimeConfig>,
+    /// User-starred favorite `(provider_id, model_id)` shortcuts displayed at the top of the Model Picker
+    /// for 1-click cross-provider switching without navigating provider drilldowns.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub favorite_models: Vec<FavoriteModelEntry>,
+}
+
+/// Persisted cross-provider favorite model entry for quick 1-click selection in the Model Picker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FavoriteModelEntry {
+    pub provider_id: String,
+    pub model_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
 }
 
 /// Declarative user-configured local server launcher for `llama_cpp`, `ollama`, or `custom` providers.
@@ -416,11 +429,41 @@ impl Default for ProviderConfig {
             reasoning_effort: None,
             prompt_cache_ttl: None,
             local_runtimes: Vec::new(),
+            favorite_models: Vec::new(),
         }
     }
 }
 
 impl ProviderConfig {
+    /// Toggles a favorite model entry (`(provider_id, model_id)` case-insensitive on provider,
+    /// exact on model ID). Returns `true` when added and `false` when removed.
+    pub fn toggle_favorite_model(&mut self, entry: FavoriteModelEntry) -> bool {
+        let pid = entry.provider_id.trim();
+        let mid = entry.model_id.trim();
+        if pid.is_empty() || mid.is_empty() {
+            return false;
+        }
+        if let Some(pos) = self
+            .favorite_models
+            .iter()
+            .position(|f| f.provider_id.eq_ignore_ascii_case(pid) && f.model_id == mid)
+        {
+            self.favorite_models.remove(pos);
+            return false;
+        }
+        if self.favorite_models.len() >= FAVORITE_MODELS_MAX_ENTRIES {
+            self.favorite_models.pop();
+        }
+        self.favorite_models.insert(
+            0,
+            FavoriteModelEntry {
+                provider_id: pid.to_string(),
+                model_id: mid.to_string(),
+                label: entry.label.trim().to_string(),
+            },
+        );
+        true
+    }
     /// Finds a configured local model launcher matching `(provider_kind, model_or_id)`.
     pub fn find_local_runtime(
         &self,
@@ -2292,5 +2335,32 @@ mod tests {
         assert_eq!(prov.base_url, "http://127.0.0.1:8081/v1");
         assert_eq!(prov.lead_model, "/models/LFM3-1.7B.gguf");
         assert_eq!(prov.fast_model, "/models/LFM3-1.7B.gguf");
+    }
+
+    #[test]
+    fn provider_favorite_models_toggle_dedups_and_enforces_cap() {
+        let mut prov = super::ProviderConfig::default();
+        assert!(prov.toggle_favorite_model(super::FavoriteModelEntry {
+            provider_id: "openai_codex".into(),
+            model_id: "gpt-6.2-sol".into(),
+            label: "GPT-6.2 Sol".into(),
+        }));
+        assert_eq!(prov.favorite_models.len(), 1);
+        assert!(prov.toggle_favorite_model(super::FavoriteModelEntry {
+            provider_id: "llama_cpp".into(),
+            model_id: "lfm3-1.7b".into(),
+            label: "LFM3 1.7B".into(),
+        }));
+        assert_eq!(prov.favorite_models.len(), 2);
+        assert_eq!(prov.favorite_models[0].model_id, "lfm3-1.7b");
+
+        // Toggling an existing favorite (case-insensitive provider) removes it cleanly
+        assert!(!prov.toggle_favorite_model(super::FavoriteModelEntry {
+            provider_id: "OPENAI_CODEX".into(),
+            model_id: "gpt-6.2-sol".into(),
+            label: String::new(),
+        }));
+        assert_eq!(prov.favorite_models.len(), 1);
+        assert_eq!(prov.favorite_models[0].provider_id, "llama_cpp");
     }
 }

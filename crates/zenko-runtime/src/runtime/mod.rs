@@ -3162,6 +3162,18 @@ impl AgentRuntime {
             false => (raw_messages, Default::default()),
         };
 
+        let has_conversation_events = ckpt_slice
+            .kept_events
+            .iter()
+            .any(|ev| matches!(ev.role, EventRole::User | EventRole::Assistant))
+            || ckpt_slice.checkpoint.is_some();
+        let last_turn_context_tokens = ckpt_slice
+            .kept_events
+            .iter()
+            .rev()
+            .find(|ev| ev.role == EventRole::Assistant && ev.tokens_in > 0)
+            .map(|ev| ev.tokens_in.saturating_add(ev.tokens_out))
+            .unwrap_or(0);
         let history_tokens = estimate_messages_tokens_calibrated(&mc_messages, calibrated_bpt);
         let total_tokens = prefix_tokens + history_tokens;
         let utilization_pct = match context_window > 0 {
@@ -3259,6 +3271,8 @@ impl AgentRuntime {
             microcompact_trigger_ratio: cfg.context.microcompact_trigger_ratio,
             compaction_trigger_ratio: cfg.context.compaction_trigger_ratio,
             proactive_compaction_window: proactive_window,
+            has_conversation_events,
+            last_turn_context_tokens,
         })
     }
 

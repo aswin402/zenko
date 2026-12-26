@@ -97,6 +97,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     show_active_context: true,
     show_zoom_controls: true,
     zoom_style: 'bordered_pill',
+    window_border_style: 'transparent',
     show_in_browser: false,
   },
   chat_page: {

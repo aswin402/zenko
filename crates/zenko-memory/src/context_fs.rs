@@ -1597,38 +1597,78 @@ fn resolve_host_node(
         let app = store
             .get_host_app(app_id)?
             .ok_or_else(|| ZenkoError::NotFound(format!("host app `{app_id}` not found")))?;
-        let raw = format!(
+        let mut raw = format!(
             "# {}\n\n- **ID:** `{}`\n- **Category:** `{}`\n- **Command:** `{}`\n- **Description:** {}\n- **Companion CLIs:** {}\n- **Keywords:** {}\n- **GUI:** {}\n- **Default Handler:** {}\n- **Pinned:** {}\n- **Verified:** {}\n- **Use Count:** {}\n- **MIME Types:** {}\n",
             app.name,
             app.id,
             app.category.as_str(),
             app.exec_argv.join(" "),
-            if app.description.is_empty() {
-                "none".into()
-            } else {
-                app.description.clone()
+            match app.description.is_empty() {
+                true => "none".to_string(),
+                false => app.description.clone(),
             },
-            if app.companion_clis.is_empty() {
-                "none".into()
-            } else {
-                app.companion_clis.join(", ")
+            match app.companion_clis.is_empty() {
+                true => "none".to_string(),
+                false => app.companion_clis.join(", "),
             },
-            if app.keywords.is_empty() {
-                "none".into()
-            } else {
-                app.keywords.join(", ")
+            match app.keywords.is_empty() {
+                true => "none".to_string(),
+                false => app.keywords.join(", "),
             },
             app.is_gui,
             app.is_default,
             app.pinned,
             app.verified,
             app.use_count,
-            if app.mime_types.is_empty() {
-                "none".into()
-            } else {
-                app.mime_types.join(", ")
+            match app.mime_types.is_empty() {
+                true => "none".to_string(),
+                false => app.mime_types.join(", "),
             }
         );
+        // Surface verified learned usage patterns & bookmarked directories directly on the app's
+        // L2 card so both LLMs and local SLMs reuse known launch/control flows on Step 1.
+        if let Ok(all_patterns) = store.list_host_app_patterns(None, zenko_core::HOST_MAX_PATTERNS) {
+            let app_patterns: Vec<_> = all_patterns
+                .into_iter()
+                .filter(|p| p.app_id.eq_ignore_ascii_case(&app.id) && p.success_count > 0)
+                .take(zenko_core::HOST_APP_L2_MAX_PATTERNS)
+                .collect();
+            if !app_patterns.is_empty() {
+                raw.push_str("\n## Learned Usage Patterns\n");
+                for pat in app_patterns {
+                    let dir_suffix = match pat.dir_alias.as_deref() {
+                        Some(alias) if !alias.is_empty() => {
+                            let resolved_dir = store
+                                .get_host_dir(alias)
+                                .ok()
+                                .flatten()
+                                .map(|d| format!(" (`{}`)", d.path))
+                                .unwrap_or_default();
+                            format!(" | dir: `{alias}`{resolved_dir}")
+                        }
+                        _ => String::new(),
+                    };
+                    raw.push_str(&format!(
+                        "- **`{}`** ({}, ok={}{}): `{}`\n",
+                        pat.intent_key,
+                        pat.label,
+                        pat.success_count,
+                        dir_suffix,
+                        pat.command_template.join(" "),
+                    ));
+                    let trimmed_notes = pat.notes.trim();
+                    if !trimmed_notes.is_empty() {
+                        raw.push_str(&format!(
+                            "  - Notes: {}\n",
+                            zenko_core::compact_preview(
+                                trimmed_notes,
+                                zenko_core::HOST_APP_PATTERN_NOTE_PREVIEW_CHARS
+                            )
+                        ));
+                    }
+                }
+            }
+        }
         return Ok(build_node_view(
             store,
             host_uri(&format!("apps/{}", app.id)),
@@ -4270,6 +4310,73 @@ mod tests {
             res.hits.iter().any(|h| h.uri == prior_uri),
             "prior matching sessions should still be recalled"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn host_app_l2_card_embeds_learned_usage_patterns_and_dir_bookmarks() {
+        let dir = std::env::temp_dir().join(format!("zenko_host_l2_pat_{}", zenko_core::new_id()));
+        let music = dir.join("FavSongs");
+        std::fs::create_dir_all(&music).expect("mkdir");
+        let store = SqliteStore::open(dir.join("zenko.db")).expect("open");
+        let snapshots = SnapshotManager::new(&dir, &dir);
+        let skills_cfg = SkillsConfig::default();
+
+        store
+            .replace_probed_host_apps(&[zenko_core::HostApp {
+                id: "zuno".into(),
+                name: "Zuno".into(),
+                category: zenko_core::HostAppCategory::Music,
+                exec_argv: vec!["/usr/local/bin/zuno".into()],
+                mime_types: Vec::new(),
+                description: "Offline music player".into(),
+                keywords: vec!["music".into()],
+                companion_clis: vec!["zuno-mcp".into()],
+                is_gui: true,
+                is_default: false,
+                pinned: false,
+                source: "xdg-user".into(),
+                use_count: 2,
+                verified: true,
+                verified_at: chrono::Utc::now(),
+            }])
+            .expect("insert app");
+        store
+            .upsert_host_dir(&zenko_core::HostDirBookmark {
+                alias: "favsongs".into(),
+                path: music.display().to_string(),
+                category: "music".into(),
+                tags: vec!["fav".into()],
+                trust_tier: zenko_core::HostDirTrustTier::ReadWrite,
+                source: zenko_core::HostDirSource::User,
+                description: "Favorite music".into(),
+                use_count: 1,
+                exists: true,
+                verified_at: chrono::Utc::now(),
+            })
+            .expect("insert dir");
+        store
+            .record_host_app_pattern(
+                "play-fav-music",
+                "Play favorite tracks via zuno + zuno-mcp",
+                "audio",
+                "zuno",
+                Some("favsongs"),
+                &["/usr/local/bin/zuno".into(), "{target}".into()],
+                "Launch GUI then call zuno-mcp play",
+                true,
+                true,
+            )
+            .expect("insert pattern");
+
+        let view = resolve_context_uri(&store, &snapshots, &skills_cfg, "zenko://host/apps/zuno", ContextTier::L2)
+            .expect("read app card");
+        assert!(view.body.contains("Companion CLIs:** zuno-mcp"));
+        assert!(view.body.contains("## Learned Usage Patterns"));
+        assert!(view.body.contains("play-fav-music"));
+        assert!(view.body.contains("zuno-mcp play"));
+        assert!(view.body.contains(&music.display().to_string()));
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

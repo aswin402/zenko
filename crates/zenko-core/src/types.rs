@@ -968,6 +968,14 @@ pub struct ContextBreakdown {
     pub compaction_trigger_ratio: f64,
     #[serde(default)]
     pub proactive_compaction_window: u64,
+    /// True when the active session branch contains at least one user or assistant message
+    /// (prevents blank newly-created chats from displaying non-zero base prompt fill before Turn 1).
+    #[serde(default)]
+    pub has_conversation_events: bool,
+    /// Exact provider-reported active context fill (`tokens_in + tokens_out`) from the latest
+    /// assistant iteration on the active branch (`0` before the first model response).
+    #[serde(default)]
+    pub last_turn_context_tokens: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

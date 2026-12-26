@@ -320,12 +320,15 @@ export const PromptComposer = memo(function PromptComposer({
   configuredProviders,
   models,
   onSelectProviderModel,
+  favoriteModels = [],
+  onToggleFavoriteModel,
   permissionMode,
   onChangePermission,
   streamingEnabled = true,
   onToggleStreaming,
   activeSessionId,
-  totalTokens,
+  liveContextTokens = 0,
+  liveContextRev = 0,
   branchEditBanner,
   onCancelBranchEdit,
   composerStyle,
@@ -367,12 +370,16 @@ export const PromptComposer = memo(function PromptComposer({
   configuredProviders: Record<string, boolean>
   models: ModelInfo[]
   onSelectProviderModel: (providerId: string, modelId: string) => void
+  favoriteModels?: readonly import('@/lib/types').FavoriteModelEntry[]
+  onToggleFavoriteModel?: (entry: import('@/lib/types').FavoriteModelEntry) => void
   permissionMode: ZenkoPermissionMode
   onChangePermission: (p: ZenkoPermissionMode) => void
   streamingEnabled?: boolean
   onToggleStreaming?: () => void
   activeSessionId?: string | null
-  totalTokens: number
+  totalTokens?: number
+  liveContextTokens?: number
+  liveContextRev?: number
   branchEditBanner: boolean
   onCancelBranchEdit: () => void
   onOpenSettings?: () => void
@@ -400,6 +407,7 @@ export const PromptComposer = memo(function PromptComposer({
   const [conciseOpen, setConciseOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const [contextData, setContextData] = useState<ContextBreakdown | null>(null)
+  const contextCacheRef = useRef<Map<string, ContextBreakdown>>(new Map())
   const [internalAttachments, setInternalAttachments] = useState<ComposerAttachmentItem[]>([])
   const [wsQuery, setWsQuery] = useState('')
   const [wsKind, setWsKind] = useState<'all' | 'files' | 'dirs'>('all')
@@ -515,21 +523,32 @@ export const PromptComposer = memo(function PromptComposer({
   }, [wsSearchActive, wsQuery, wsKind])
 
   useEffect(() => {
-    setContextData(null)
+    if (!activeSessionId) {
+      setContextData(null)
+      return
+    }
+    const cached = contextCacheRef.current.get(activeSessionId) ?? null
+    setContextData(cached)
   }, [activeSessionId])
 
   useEffect(() => {
-    if (!activeSessionId || isRunning) return
+    if (!activeSessionId) return
     let alive = true
-    api<ContextBreakdown>(`/api/sessions/${encodeURIComponent(activeSessionId)}/context`)
-      .then((data) => {
-        if (alive) setContextData(data)
-      })
-      .catch(() => {})
+    const delayMs = isRunning ? 220 : 0
+    const timer = window.setTimeout(() => {
+      api<ContextBreakdown>(`/api/sessions/${encodeURIComponent(activeSessionId)}/context`)
+        .then((data) => {
+          if (!alive) return
+          contextCacheRef.current.set(activeSessionId, data)
+          setContextData(data)
+        })
+        .catch(() => {})
+    }, delayMs)
     return () => {
       alive = false
+      window.clearTimeout(timer)
     }
-  }, [activeSessionId, activeProvider, activeModel, isRunning, totalTokens])
+  }, [activeSessionId, activeProvider, activeModel, isRunning, liveContextRev])
 
   const activeModelMeta = useMemo(
     () => models.find((m) => m.id === activeModel),
@@ -537,8 +556,25 @@ export const PromptComposer = memo(function PromptComposer({
   )
   const contextLimit =
     contextData?.context_window ?? activeModelMeta?.context_length ?? 128_000
-  const activeContextTokens =
-    contextData?.total_tokens ?? (totalTokens > 0 ? totalTokens : 0)
+  const isBlankSession =
+    !activeSessionId ||
+    (!isRunning &&
+      liveContextTokens <= 0 &&
+      contextData !== null &&
+      contextData.has_conversation_events === false)
+  const activeContextTokens = isBlankSession
+    ? 0
+    : isRunning && liveContextTokens > 0
+      ? liveContextTokens
+      : contextData
+        ? contextData.last_turn_context_tokens &&
+          contextData.last_turn_context_tokens > 0 &&
+          contextData.history_tokens > 0
+          ? contextData.last_turn_context_tokens
+          : contextData.total_tokens
+        : liveContextTokens > 0
+          ? liveContextTokens
+          : 0
 
   const rawComposerVariant = chatSlot?.chatcn_composer_variant || 'default'
   const isFabricKitMinimal = rawComposerVariant === 'fabrickit_textarea'
@@ -887,14 +923,22 @@ export const PromptComposer = memo(function PromptComposer({
     : 'idle'
 
   const contextSegments = useMemo(() => {
-    if (!contextData) return undefined
-    return [
+    if (!contextData || isBlankSession || activeContextTokens <= 0) return undefined
+    const baseSegs = [
       { key: 'system', label: 'System (KV frozen)', tokens: contextData.tier1_tokens },
       { key: 'memory', label: 'Memory & Skills', tokens: contextData.tier2_tokens },
       { key: 'tools', label: 'Tools', tokens: contextData.tool_schema_tokens },
       { key: 'messages', label: 'History', tokens: contextData.history_tokens },
     ].filter((s) => s.tokens > 0)
-  }, [contextData])
+    const segSum = baseSegs.reduce((acc, s) => acc + s.tokens, 0)
+    if (segSum > 0 && activeContextTokens > segSum + 128) {
+      return [
+        ...baseSegs,
+        { key: 'live_delta', label: 'Current turn', tokens: activeContextTokens - segSum },
+      ]
+    }
+    return baseSegs
+  }, [contextData, isBlankSession, activeContextTokens])
 
   const mergedDrawerData = useMemo<ComposerDrawerData>(
     () => ({
@@ -1081,6 +1125,8 @@ export const PromptComposer = memo(function PromptComposer({
               configuredProviders={configuredProviders}
               activeModels={models}
               onSelectProviderModel={onSelectProviderModel}
+              favoriteModels={favoriteModels}
+              onToggleFavoriteModel={onToggleFavoriteModel}
               open={modelOpen}
               onOpenChange={(next) => {
                 setModelOpen(next)

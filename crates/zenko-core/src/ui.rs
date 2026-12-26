@@ -2923,6 +2923,10 @@ pub struct DesktopTitlebarSlotConfig {
     /// Visual variant for the top bar zoom button control: `bordered_pill` | `borderless` | `soft_surface` | `minimal_ghost` | `segmented`
     #[serde(default = "default_desktop_titlebar_zoom_style")]
     pub zoom_style: String,
+    /// Outer border stroke for the floating rounded Zenko Desktop window:
+    /// `transparent` (borderless rounded, default) | `theme_subtle` | `theme_crisp` | `theme_accent`
+    #[serde(default = "default_desktop_window_border_style")]
+    pub window_border_style: String,
     /// Also display the themed top bar when opened in a regular web browser (always active in Zenko Desktop)
     #[serde(default)]
     pub show_in_browser: bool,
@@ -2942,6 +2946,7 @@ impl Default for DesktopTitlebarSlotConfig {
             show_active_context: true,
             show_zoom_controls: true,
             zoom_style: default_desktop_titlebar_zoom_style(),
+            window_border_style: default_desktop_window_border_style(),
             show_in_browser: false,
         }
     }
@@ -2952,6 +2957,9 @@ fn default_desktop_titlebar_style() -> String { "minimal".into() }
 fn default_desktop_titlebar_controls_style() -> String { "minimal_icons".into() }
 fn default_desktop_titlebar_controls_side() -> String { "right".into() }
 fn default_desktop_titlebar_zoom_style() -> String { "bordered_pill".into() }
+fn default_desktop_window_border_style() -> String {
+    crate::constants::DEFAULT_DESKTOP_WINDOW_BORDER_STYLE.into()
+}
 fn default_desktop_titlebar_height_px() -> u16 {
     crate::constants::DEFAULT_DESKTOP_TITLEBAR_HEIGHT_PX
 }

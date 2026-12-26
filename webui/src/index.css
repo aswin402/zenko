@@ -1296,9 +1296,18 @@
   position: fixed;
   inset: 0;
   border-radius: var(--zenko-window-radius);
-  border: 1px solid color-mix(in srgb, var(--border-strong) 88%, transparent);
+  border: 1px solid transparent;
   pointer-events: none;
   z-index: 455;
+}
+[data-zenko-desktop="true"]:not([data-zenko-maximized="true"])[data-zenko-window-border="theme_subtle"] .zenko-desktop-window-frame::after {
+  border-color: color-mix(in srgb, var(--border) 68%, transparent);
+}
+[data-zenko-desktop="true"]:not([data-zenko-maximized="true"])[data-zenko-window-border="theme_crisp"] .zenko-desktop-window-frame::after {
+  border-color: color-mix(in srgb, var(--border-strong) 85%, transparent);
+}
+[data-zenko-desktop="true"]:not([data-zenko-maximized="true"])[data-zenko-window-border="theme_accent"] .zenko-desktop-window-frame::after {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
 }
 [data-zenko-desktop="true"][data-zenko-maximized="true"] body {
   clip-path: none;

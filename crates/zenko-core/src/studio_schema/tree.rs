@@ -3321,6 +3321,12 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Choose Bordered Pill, Borderless, Soft Capsule, Quiet Ghost, or Segmented Micro style for the top bar zoom control.",
                         OPT_DESKTOP_TITLEBAR_ZOOM_STYLE,
                     ),
+                    cards_ctrl(
+                        "components.desktop_titlebar.window_border_style",
+                        "Window Outer Border",
+                        "Transparent borderless rounded corners by default, or sync a subtle hairline outer border to your active theme.",
+                        OPT_DESKTOP_WINDOW_BORDER_STYLE,
+                    ),
                     toggle_ctrl(
                         "components.desktop_titlebar.show_in_browser",
                         "Show Top Bar in Browser Too",

@@ -478,6 +478,8 @@ export const ChatCnModelPickerPanel = memo(function ChatCnModelPickerPanel({
   browsingProvider,
   onBrowseProvider,
   onSelect,
+  favoriteModels = [],
+  onToggleFavoriteModel,
   loading = false,
   footer,
   className,
@@ -491,12 +493,26 @@ export const ChatCnModelPickerPanel = memo(function ChatCnModelPickerPanel({
   browsingProvider: string
   onBrowseProvider: (providerId: string) => void
   onSelect: (providerId: string, modelId: string) => void
+  favoriteModels?: readonly { provider_id: string; model_id: string; label?: string }[]
+  onToggleFavoriteModel?: (entry: { provider_id: string; model_id: string; label?: string }) => void
   loading?: boolean
   footer?: ReactNode
   className?: string
   density?: 'compact' | 'comfortable'
 }) {
   const [search, setSearch] = useState('')
+  const [showingFavorites, setShowingFavorites] = useState(false)
+  const favoriteKeySet = useMemo(() => {
+    const set = new Set<string>()
+    for (const f of favoriteModels) set.add(`${f.provider_id.toLowerCase()}::${f.model_id}`)
+    return set
+  }, [favoriteModels])
+  const isFav = (pid: string, mid: string) => favoriteKeySet.has(`${pid.toLowerCase()}::${mid}`)
+  const providerLabels = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const p of providers) map.set(p.id.toLowerCase(), p.label)
+    return map
+  }, [providers])
   const browsingDesc = useMemo(
     () => providers.find((p) => p.id === browsingProvider),
     [providers, browsingProvider],
@@ -546,14 +562,31 @@ export const ChatCnModelPickerPanel = memo(function ChatCnModelPickerPanel({
       </div>
 
       <div className="mb-2 flex items-center gap-1 overflow-x-auto pb-1">
+        {favoriteModels.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setShowingFavorites((prev) => !prev)}
+            className={cn(
+              'inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] transition-colors',
+              showingFavorites
+                ? 'border-[var(--accent)]/60 bg-[color-mix(in_srgb,var(--accent)_12%,var(--card))] text-[var(--accent)]'
+                : 'border-[var(--border)] bg-[var(--card)]/50 text-[var(--muted)] hover:text-[var(--fg)]',
+            )}
+          >
+            <span>★ {favoriteModels.length}</span>
+          </button>
+        )}
         {orderedProviders.map((p) => {
-          const active = browsingProvider === p.id
+          const active = !showingFavorites && browsingProvider === p.id
           const configured = Boolean(configuredProviders[p.id])
           return (
             <button
               key={p.id}
               type="button"
-              onClick={() => onBrowseProvider(p.id)}
+              onClick={() => {
+                setShowingFavorites(false)
+                onBrowseProvider(p.id)
+              }}
               className={cn(
                 'inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] transition-colors',
                 active
@@ -579,7 +612,61 @@ export const ChatCnModelPickerPanel = memo(function ChatCnModelPickerPanel({
         viewportClassName="max-h-[210px] pr-2.5"
       >
         <div className="flex flex-col gap-0.5">
-        {loading ? (
+        {showingFavorites ? (
+          favoriteModels
+            .filter((f) => {
+              const q = search.trim().toLowerCase()
+              if (!q) return true
+              return (
+                f.model_id.toLowerCase().includes(q) ||
+                (f.label || '').toLowerCase().includes(q) ||
+                f.provider_id.toLowerCase().includes(q)
+              )
+            })
+            .map((fav) => {
+              const selected =
+                fav.provider_id.toLowerCase() === activeProvider.toLowerCase() &&
+                fav.model_id === activeModel
+              const label = fav.label?.trim() || fav.model_id
+              const pLabel = providerLabels.get(fav.provider_id.toLowerCase()) || fav.provider_id
+              return (
+                <div
+                  key={`${fav.provider_id}::${fav.model_id}`}
+                  className={cn(
+                    'group flex w-full items-center justify-between gap-1.5 rounded-[9px] px-2.5 transition-colors',
+                    density === 'comfortable' ? 'py-2' : 'py-1.5',
+                    selected
+                      ? 'bg-[var(--card)] text-[var(--fg)]'
+                      : 'text-[var(--fg)]/85 hover:bg-[var(--card)]/70',
+                  )}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelect(fav.provider_id, fav.model_id)}
+                    className="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 text-left"
+                  >
+                    <span className="truncate font-mono text-[11.5px] font-medium">{label}</span>
+                    <span className="shrink-0 font-mono text-[9.5px] text-[var(--muted)]">
+                      {pLabel}
+                    </span>
+                  </button>
+                  {onToggleFavoriteModel && (
+                    <button
+                      type="button"
+                      aria-label={`Remove ${label} from favorites`}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onToggleFavoriteModel(fav)
+                      }}
+                      className="cursor-pointer px-1 text-[11px] text-[var(--accent)] hover:opacity-80"
+                    >
+                      ★
+                    </button>
+                  )}
+                </div>
+              )
+            })
+        ) : loading ? (
           <div className="px-2 py-6 text-center font-mono text-[11px] text-[var(--muted)]">
             Loading live models…
           </div>
@@ -590,49 +677,76 @@ export const ChatCnModelPickerPanel = memo(function ChatCnModelPickerPanel({
         ) : (
           filtered.map((m) => {
             const selected = browsingProvider === activeProvider && m.id === activeModel
+            const starred = isFav(browsingProvider, m.id)
             return (
-              <button
+              <div
                 key={m.id}
-                type="button"
-                onClick={() => onSelect(browsingProvider, m.id)}
                 className={cn(
-                  'flex w-full cursor-pointer items-center justify-between gap-2 rounded-[9px] px-2.5 text-left transition-colors',
+                  'group flex w-full items-center justify-between gap-1.5 rounded-[9px] px-2.5 transition-colors',
                   density === 'comfortable' ? 'py-2' : 'py-1.5',
                   selected
                     ? 'bg-[var(--card)] text-[var(--fg)]'
                     : 'text-[var(--fg)]/85 hover:bg-[var(--card)]/70',
                 )}
               >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <Cpu
-                      size={11.5}
-                      className="shrink-0"
-                      style={{ color: selected ? 'var(--accent)' : 'var(--muted)' }}
-                    />
-                    <span className="truncate font-mono text-[11.5px] font-medium">{m.name}</span>
+                <button
+                  type="button"
+                  onClick={() => onSelect(browsingProvider, m.id)}
+                  className="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 text-left"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <Cpu
+                        size={11.5}
+                        className="shrink-0"
+                        style={{ color: selected ? 'var(--accent)' : 'var(--muted)' }}
+                      />
+                      <span className="truncate font-mono text-[11.5px] font-medium">{m.name}</span>
+                    </div>
                   </div>
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {m.context_length ? (
-                    <span className="font-mono text-[9.5px] tabular-nums text-[var(--muted)]">
-                      {formatCompactTokens(m.context_length)}
-                    </span>
-                  ) : null}
-                  {(browsingDesc?.uses_oauth || m.is_free) && (
-                    <span
-                      className="rounded px-1 py-px font-mono text-[9px] font-semibold"
-                      style={{
-                        backgroundColor: 'color-mix(in srgb, var(--accent) 14%, transparent)',
-                        color: 'var(--accent)',
-                      }}
-                    >
-                      {browsingDesc?.uses_oauth ? 'PLAN' : 'FREE'}
-                    </span>
-                  )}
-                  {selected && <Check size={12} style={{ color: 'var(--accent)' }} />}
-                </div>
-              </button>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {m.context_length ? (
+                      <span className="font-mono text-[9.5px] tabular-nums text-[var(--muted)]">
+                        {formatCompactTokens(m.context_length)}
+                      </span>
+                    ) : null}
+                    {(browsingDesc?.uses_oauth || m.is_free) && (
+                      <span
+                        className="rounded px-1 py-px font-mono text-[9px] font-semibold"
+                        style={{
+                          backgroundColor: 'color-mix(in srgb, var(--accent) 14%, transparent)',
+                          color: 'var(--accent)',
+                        }}
+                      >
+                        {browsingDesc?.uses_oauth ? 'PLAN' : 'FREE'}
+                      </span>
+                    )}
+                    {selected && <Check size={12} style={{ color: 'var(--accent)' }} />}
+                  </div>
+                </button>
+                {onToggleFavoriteModel && (
+                  <button
+                    type="button"
+                    aria-label={starred ? `Remove ${m.name} from favorites` : `Add ${m.name} to favorites`}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      onToggleFavoriteModel({
+                        provider_id: browsingProvider,
+                        model_id: m.id,
+                        label: m.name || m.id,
+                      })
+                    }}
+                    className={cn(
+                      'cursor-pointer px-1 text-[11px] transition-opacity',
+                      starred
+                        ? 'text-[var(--accent)] opacity-100'
+                        : 'text-[var(--muted)] opacity-0 group-hover:opacity-90',
+                    )}
+                  >
+                    {starred ? '★' : '☆'}
+                  </button>
+                )}
+              </div>
             )
           })
         )}

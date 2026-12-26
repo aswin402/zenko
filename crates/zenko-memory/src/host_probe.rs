@@ -929,17 +929,26 @@ pub fn probe_host_dirs(workspace_dir: &Path) -> Vec<HostDirBookmark> {
     dirs
 }
 
-/// Synchronizes the SQLite Host Environment Registry when stale (`HOST_PROBE_TTL_SECS`) or forced.
+/// Synchronizes the SQLite Host Environment Registry when stale (`HOST_PROBE_TTL_SECS`),
+/// upgraded to a newer Zenko version, or forced.
 pub fn sync_host_environment(
     store: &SqliteStore,
     workspace_dir: &Path,
     force: bool,
 ) -> Result<HostSnapshot> {
-    let needs_probe = match (force, store.get_host_profile()?) {
-        (true, _) => true,
-        (false, None) => true,
-        (false, Some(existing)) => {
-            Utc::now().signed_duration_since(existing.probed_at).num_seconds() >= HOST_PROBE_TTL_SECS
+    let version_changed = store
+        .get_kv(zenko_core::HOST_PROBE_KV_VERSION_KEY)
+        .ok()
+        .flatten()
+        .as_deref()
+        != Some(env!("CARGO_PKG_VERSION"));
+    let needs_probe = match (force, version_changed, store.get_host_profile()?) {
+        (true, _, _) | (_, true, _) | (_, _, None) => true,
+        (false, false, Some(existing)) => {
+            Utc::now()
+                .signed_duration_since(existing.probed_at)
+                .num_seconds()
+                >= HOST_PROBE_TTL_SECS
         }
     };
 
@@ -952,6 +961,7 @@ pub fn sync_host_environment(
         for d in &dirs {
             let _ = store.upsert_host_dir(d);
         }
+        let _ = store.set_kv(zenko_core::HOST_PROBE_KV_VERSION_KEY, env!("CARGO_PKG_VERSION"));
     } else if workspace_dir.is_dir() {
         let canonical_ws = workspace_dir
             .canonicalize()

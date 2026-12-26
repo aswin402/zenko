@@ -34,6 +34,9 @@ export type DesktopTitlebarControlsSide = NonNullable<
 export type DesktopTitlebarZoomStyle = NonNullable<
   ComponentSlots['desktop_titlebar']
 >['zoom_style']
+export type DesktopWindowBorderStyle = NonNullable<
+  ComponentSlots['desktop_titlebar']
+>['window_border_style']
 
 export interface ResolvedDesktopTitlebarConfig {
   layoutMode: NonNullable<DesktopTitlebarLayoutMode>
@@ -41,6 +44,7 @@ export interface ResolvedDesktopTitlebarConfig {
   controlsStyle: NonNullable<DesktopTitlebarControlsStyle>
   controlsSide: NonNullable<DesktopTitlebarControlsSide>
   zoomStyle: NonNullable<DesktopTitlebarZoomStyle>
+  windowBorderStyle: NonNullable<DesktopWindowBorderStyle>
   heightPx: number
   showLogo: boolean
   showTitle: boolean
@@ -61,6 +65,13 @@ const VALID_ZOOM_STYLES: Readonly<Record<string, NonNullable<DesktopTitlebarZoom
   soft_surface: 'soft_surface',
   minimal_ghost: 'minimal_ghost',
   segmented: 'segmented',
+}
+
+const VALID_WINDOW_BORDER_STYLES: Readonly<Record<string, NonNullable<DesktopWindowBorderStyle>>> = {
+  transparent: 'transparent',
+  theme_subtle: 'theme_subtle',
+  theme_crisp: 'theme_crisp',
+  theme_accent: 'theme_accent',
 }
 
 interface ZoomStyleSpec {
@@ -126,6 +137,8 @@ export function resolveDesktopTitlebarConfig(
     controlsStyle: slot?.controls_style || 'minimal_icons',
     controlsSide: slot?.controls_side === 'left' ? 'left' : 'right',
     zoomStyle: VALID_ZOOM_STYLES[slot?.zoom_style || 'bordered_pill'] || 'bordered_pill',
+    windowBorderStyle:
+      VALID_WINDOW_BORDER_STYLES[slot?.window_border_style || 'transparent'] || 'transparent',
     heightPx,
     showLogo: slot?.show_logo === undefined ? legacyBrand : slot.show_logo,
     showTitle: slot?.show_title === undefined ? legacyBrand : slot.show_title,
@@ -491,10 +504,11 @@ export function DesktopTitlebar({
     if (inlinePreview || typeof document === 'undefined') return
     const offset = effectiveMode === 'pinned' ? `${cfg.heightPx}px` : '0px'
     document.documentElement.style.setProperty('--zenko-topbar-offset', offset)
+    document.documentElement.dataset.zenkoWindowBorder = cfg.windowBorderStyle
     return () => {
       document.documentElement.style.setProperty('--zenko-topbar-offset', '0px')
     }
-  }, [inlinePreview, effectiveMode, cfg.heightPx])
+  }, [inlinePreview, effectiveMode, cfg.heightPx, cfg.windowBorderStyle])
 
   const clearHideTimer = useCallback(() => {
     if (hideTimerRef.current !== null) {

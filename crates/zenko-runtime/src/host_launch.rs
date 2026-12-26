@@ -215,6 +215,38 @@ fn normalize_virtual_target_uri(req: &mut HostDesktopOpenRequest) -> Result<()> 
     }
 }
 
+/// Matches a filesystem path passed in `desktop_open.target` (when `app_id` was omitted)
+/// against registered `host_apps` executables so invoking `desktop_open(target="/path/to/app")`
+/// launches the app cleanly instead of falling through to `xdg-open` on an executable binary.
+fn match_registered_app_by_target_binary(store: &SqliteStore, target: &str) -> Option<zenko_core::HostApp> {
+    if is_web_url(target) {
+        return None;
+    }
+    let target_path = Path::new(target);
+    if !target_path.is_file() {
+        return None;
+    }
+    let canon_target = std::fs::canonicalize(target_path).unwrap_or_else(|_| target_path.to_path_buf());
+    let path_dirs = zenko_core::augmented_user_path_dirs();
+    let apps = store
+        .list_host_apps(None, None, zenko_core::HOST_MAX_APPS)
+        .ok()?;
+    apps.into_iter().find(|app| {
+        let Some(first_bin) = app.exec_argv.first().map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        let candidate = match Path::new(first_bin).is_absolute() {
+            true => PathBuf::from(first_bin),
+            false => match zenko_memory::find_binary_on_path(first_bin, &path_dirs) {
+                Some(p) => p,
+                None => return false,
+            },
+        };
+        let canon_cand = std::fs::canonicalize(&candidate).unwrap_or(candidate);
+        canon_cand == canon_target
+    })
+}
+
 /// Resolves app + directory bookmark + learned pattern, audits via `ExecPolicy`, spawns cleanly
 /// detached (so GUI apps never block Zenko), and reinforces `host_app_patterns` + `zenko://host/` graph.
 pub async fn execute_desktop_open(
@@ -261,7 +293,7 @@ pub async fn execute_desktop_open(
         }
     }
 
-    let resolved_target: Option<String> = match (req.target.as_deref(), &resolved_dir_bookmark) {
+    let mut resolved_target: Option<String> = match (req.target.as_deref(), &resolved_dir_bookmark) {
         (Some(raw), Some(bm)) => {
             let expanded = expand_tilde(raw.trim());
             if is_web_url(&expanded) || Path::new(&expanded).is_absolute() {
@@ -274,6 +306,16 @@ pub async fn execute_desktop_open(
         (None, Some(bm)) => Some(bm.path.clone()),
         (None, None) => None,
     };
+
+    // If `app_id` was omitted and `target` points directly to a registered app's executable binary
+    // (e.g. `/home/user/.local/bin/zuno`), promote it to `app_id` instead of calling `xdg-open` on it.
+    if req.app_id.is_none()
+        && let Some(ref t) = resolved_target
+        && let Some(matched_app) = match_registered_app_by_target_binary(store, t)
+    {
+        req.app_id = Some(matched_app.id);
+        resolved_target = None;
+    }
 
     if let Some(ref t) = resolved_target {
         if !is_web_url(t) {
@@ -580,5 +622,42 @@ mod tests {
             detach: true,
         };
         assert!(normalize_virtual_target_uri(&mut bad_req).is_err());
+    }
+
+    #[test]
+    fn desktop_open_matches_registered_app_executable_passed_in_target() {
+        let dir = std::env::temp_dir().join(format!("zenko_launch_bin_{}", zenko_core::new_id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let bin = dir.join("demo-player");
+        let song = dir.join("track.mp3");
+        std::fs::write(&bin, b"#!/bin/sh\n").expect("write bin");
+        std::fs::write(&song, b"mp3").expect("write song");
+
+        let store = SqliteStore::open(dir.join("zenko.db")).expect("open");
+        store
+            .replace_probed_host_apps(&[zenko_core::HostApp {
+                id: "demo-player".into(),
+                name: "Demo Player".into(),
+                category: HostAppCategory::Music,
+                exec_argv: vec![bin.display().to_string()],
+                mime_types: Vec::new(),
+                description: "Test player".into(),
+                keywords: Vec::new(),
+                companion_clis: Vec::new(),
+                is_gui: true,
+                is_default: false,
+                pinned: false,
+                source: "xdg-user".into(),
+                use_count: 0,
+                verified: true,
+                verified_at: chrono::Utc::now(),
+            }])
+            .expect("seed host app");
+
+        let matched = match_registered_app_by_target_binary(&store, &bin.display().to_string());
+        assert_eq!(matched.map(|a| a.id), Some("demo-player".to_string()));
+        assert!(match_registered_app_by_target_binary(&store, &song.display().to_string()).is_none());
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

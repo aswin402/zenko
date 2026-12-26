@@ -670,6 +670,13 @@ pub(crate) const OPT_DESKTOP_TITLEBAR_ZOOM_STYLE: &[StudioOption] = &[
     StudioOption { value: "segmented", label: "Segmented Micro", hint: "Precision hairline-divided - | 100% | + compact keycap strip" },
 ];
 
+pub(crate) const OPT_DESKTOP_WINDOW_BORDER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "transparent", label: "Transparent", hint: "Clean borderless rounded outer corners with zero outline stroke (Default)" },
+    StudioOption { value: "theme_subtle", label: "Theme Hairline", hint: "Ultra-subtle 1px outer hairline synced to your active theme surface border" },
+    StudioOption { value: "theme_crisp", label: "Theme Crisp", hint: "Crisp 1px outer frame synced to your active theme strong border token" },
+    StudioOption { value: "theme_accent", label: "Theme Accent", hint: "Subtle 1px outer edge tinted gently with your active theme accent" },
+];
+
 pub(crate) const OPT_TURN_ARTIFACT_PLACEMENT: &[StudioOption] = &[
     StudioOption { value: "agent_activity", label: "Agent Activity", hint: "Fold cleanly into the turn's Agent Activity trace like a tool call, keeping chat output uncluttered (Default)" },
     StudioOption { value: "below_markdown", label: "Below Markdown", hint: "Render as a standalone card below the assistant's Markdown reply" },

@@ -8,11 +8,13 @@ import {
   KeyRound,
   RefreshCw,
   Search,
+  Star,
 } from 'lucide-react'
 import { api, formatCompactTokens } from '@/lib/api'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/chatcn/popover'
 import type {
   ComponentSlots,
+  FavoriteModelEntry,
   ModelInfo,
   ProviderDescriptor,
   ReasoningEffort,
@@ -99,6 +101,8 @@ interface ModelPickerProps {
   open: boolean
   onOpenChange: (next: boolean) => void
   onSelectProviderModel: (providerId: string, modelId: string) => void
+  favoriteModels?: readonly FavoriteModelEntry[]
+  onToggleFavoriteModel?: (entry: FavoriteModelEntry) => void
   onOpenSettings?: () => void
   thinkingLevels?: readonly ThinkingLevelDescriptor[]
   thinkingEffort?: ReasoningEffort | null
@@ -134,6 +138,8 @@ export function ModelPicker({
   open,
   onOpenChange,
   onSelectProviderModel,
+  favoriteModels = [],
+  onToggleFavoriteModel,
   onOpenSettings,
   thinkingLevels,
   thinkingEffort = null,
@@ -156,9 +162,26 @@ export function ModelPicker({
   const [cache, setCache] = useState<Record<string, ModelInfo[]>>({})
   const [loading, setLoading] = useState(false)
   const [query, setQuery] = useState('')
-  const [freeOnly, setFreeOnly] = useState(false)
+  const [modelFilter, setModelFilter] = useState<'all' | 'free' | 'favorites'>('all')
   const reqSeq = useRef(0)
   const portalScrollRef = useRef<HTMLDivElement>(null)
+
+  const favoriteKeySet = useMemo(() => {
+    const set = new Set<string>()
+    for (const fav of favoriteModels) {
+      set.add(`${fav.provider_id.toLowerCase()}::${fav.model_id}`)
+    }
+    return set
+  }, [favoriteModels])
+
+  const isFavorite = (providerId: string, modelId: string) =>
+    favoriteKeySet.has(`${providerId.toLowerCase()}::${modelId}`)
+
+  const providerLabelById = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const p of providers) map.set(p.id.toLowerCase(), p.label)
+    return map
+  }, [providers])
 
   // Seed cache with active provider models already bootstrapped
   useEffect(() => {
@@ -171,7 +194,7 @@ export function ModelPicker({
   useEffect(() => {
     if (open) {
       setQuery('')
-      setFreeOnly(false)
+      setModelFilter('all')
       setBrowsingProvider(activeProvider || providers[0]?.id || '')
       setStep(pickerStyle === 'drilldown' ? 'providers' : 'models')
     }
@@ -222,19 +245,25 @@ export function ModelPicker({
     [browsingModels],
   )
 
+  const browsingFavoritesCount = useMemo(
+    () => browsingModels.filter((m) => isFavorite(browsingProvider, m.id)).length,
+    [browsingModels, browsingProvider, favoriteKeySet],
+  )
+
   const filteredModels = useMemo(() => {
     const q = query.trim().toLowerCase()
     return browsingModels.filter((m) => {
-      if (freeOnly && !m.is_free) return false
+      if (modelFilter === 'free' && !m.is_free) return false
+      if (modelFilter === 'favorites' && !isFavorite(browsingProvider, m.id)) return false
       if (!q) return true
       return m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q)
     })
-  }, [browsingModels, query, freeOnly])
+  }, [browsingModels, query, modelFilter, browsingProvider, favoriteKeySet])
 
   const enterProvider = (providerId: string) => {
     setBrowsingProvider(providerId)
     setQuery('')
-    setFreeOnly(false)
+    setModelFilter('all')
     setStep('models')
     fetchProviderModels(providerId)
   }
@@ -245,8 +274,88 @@ export function ModelPicker({
     if (!inlinePreview) onOpenChange(false)
   }
 
+  const renderFavoritesStrip = (compact = false) => {
+    if (favoriteModels.length === 0) return null
+    return (
+      <div className="mb-1.5 border-b border-[var(--border)] pb-1.5">
+        <div className="mb-1 flex items-center justify-between px-2 pt-0.5">
+          <span className="inline-flex items-center gap-1 text-[10px] font-semibold tracking-wider text-[var(--muted)] uppercase">
+            <Star size={10} className="fill-current text-[var(--accent)]" />
+            Favorites
+          </span>
+          <span className="font-mono text-[9.5px] text-[var(--muted)]">
+            {favoriteModels.length}
+          </span>
+        </div>
+        <div className="flex flex-col gap-0.5">
+          {favoriteModels.map((fav) => {
+            const isCurrent =
+              fav.provider_id.toLowerCase() === activeProvider.toLowerCase() &&
+              fav.model_id === activeModel
+            const pLabel =
+              providerLabelById.get(fav.provider_id.toLowerCase()) || fav.provider_id
+            const displayLabel =
+              fav.label?.trim() ||
+              (fav.model_id.includes('/') ? fav.model_id.split('/').pop() || fav.model_id : fav.model_id)
+            return (
+              <div
+                key={`${fav.provider_id}::${fav.model_id}`}
+                className={cn(
+                  'group flex w-full items-center gap-1 rounded-lg px-2 py-1 transition-colors',
+                  isCurrent ? 'bg-[var(--card)] text-[var(--fg)]' : 'hover:bg-[var(--card)]/75',
+                )}
+              >
+                <button
+                  type="button"
+                  onClick={() => pickModel(fav.provider_id, fav.model_id)}
+                  className="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 text-left"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      {isCurrent && (
+                        <Check size={11} className="shrink-0" style={{ color: 'var(--accent)' }} />
+                      )}
+                      <span className="truncate text-[12px] font-medium text-[var(--fg)]">
+                        {displayLabel}
+                      </span>
+                    </div>
+                    {!compact && (
+                      <div className="truncate font-mono text-[9.5px] text-[var(--muted)]">
+                        {pLabel}
+                      </div>
+                    )}
+                  </div>
+                  {compact ? null : (
+                    <span className="shrink-0 rounded bg-[var(--bg)]/60 px-1.5 py-0.5 font-mono text-[9px] text-[var(--muted)]">
+                      {pLabel}
+                    </span>
+                  )}
+                </button>
+                {onToggleFavoriteModel && (
+                  <button
+                    type="button"
+                    aria-label={`Remove ${displayLabel} from favorites`}
+                    title="Remove from favorites"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      onToggleFavoriteModel(fav)
+                    }}
+                    className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--accent)] opacity-80 transition-opacity hover:bg-[var(--bg)]/70 hover:opacity-100"
+                  >
+                    <Star size={11} className="fill-current" />
+                  </button>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      </div>
+    )
+  }
+
   const renderProviderList = (compact = false) => (
     <div className="flex flex-col gap-0.5">
+      {renderFavoritesStrip(compact)}
       {!compact && (
         <div className="mb-1 flex items-center justify-between px-2 pt-0.5">
           <span className="text-[10.5px] font-semibold tracking-wider text-[var(--muted)] uppercase">
@@ -369,28 +478,50 @@ export function ModelPicker({
           <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => setFreeOnly(false)}
+              onClick={() => setModelFilter('all')}
               className={cn(
                 'cursor-pointer rounded-md px-2 py-0.5 font-mono text-[10.5px] transition-colors',
-                !freeOnly
+                modelFilter === 'all'
                   ? 'bg-[var(--card)] font-medium text-[var(--fg)]'
                   : 'text-[var(--muted)] hover:text-[var(--fg)]',
               )}
             >
               All ({browsingModels.length})
             </button>
-            {!isOAuthBrowsing ? (
+            {browsingFavoritesCount > 0 && (
               <button
                 type="button"
-                onClick={() => setFreeOnly(true)}
+                onClick={() =>
+                  setModelFilter((prev) => (prev === 'favorites' ? 'all' : 'favorites'))
+                }
                 className={cn(
-                  'cursor-pointer rounded-md px-2 py-0.5 font-mono text-[10.5px] transition-colors',
-                  freeOnly
+                  'inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[10.5px] transition-colors',
+                  modelFilter === 'favorites'
                     ? 'font-medium text-[var(--accent)]'
                     : 'text-[var(--muted)] hover:text-[var(--fg)]',
                 )}
                 style={
-                  freeOnly
+                  modelFilter === 'favorites'
+                    ? { backgroundColor: 'color-mix(in srgb, var(--accent) 13%, transparent)' }
+                    : undefined
+                }
+              >
+                <Star size={9.5} className={modelFilter === 'favorites' ? 'fill-current' : ''} />
+                <span>{browsingFavoritesCount}</span>
+              </button>
+            )}
+            {!isOAuthBrowsing ? (
+              <button
+                type="button"
+                onClick={() => setModelFilter((prev) => (prev === 'free' ? 'all' : 'free'))}
+                className={cn(
+                  'cursor-pointer rounded-md px-2 py-0.5 font-mono text-[10.5px] transition-colors',
+                  modelFilter === 'free'
+                    ? 'font-medium text-[var(--accent)]'
+                    : 'text-[var(--muted)] hover:text-[var(--fg)]',
+                )}
+                style={
+                  modelFilter === 'free'
                     ? { backgroundColor: 'color-mix(in srgb, var(--accent) 13%, transparent)' }
                     : undefined
                 }
@@ -439,50 +570,78 @@ export function ModelPicker({
           ) : (
             filteredModels.slice(0, 60).map((m) => {
               const selected = browsingProvider === activeProvider && m.id === activeModel
+              const starred = isFavorite(browsingProvider, m.id)
               const badgeLabel = isOAuthBrowsing ? 'PLAN' : m.is_free ? 'FREE' : ''
               return (
-                <button
+                <div
                   key={m.id}
-                  type="button"
-                  onClick={() => pickModel(browsingProvider, m.id)}
                   className={cn(
-                    'flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors',
+                    'group flex w-full items-center justify-between gap-1.5 rounded-lg px-2 py-1.5 transition-colors',
                     selected
                       ? 'bg-[var(--card)] text-[var(--fg)]'
                       : 'hover:bg-[var(--card)]/70',
                   )}
                 >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      {selected && (
-                        <Check size={11.5} className="shrink-0" style={{ color: 'var(--accent)' }} />
-                      )}
-                      <span className="truncate text-[12px] font-medium text-[var(--fg)]">
-                        {m.name}
-                      </span>
-                      {badgeLabel && (
-                        <span
-                          className="shrink-0 rounded px-1 font-mono text-[9.5px] font-semibold"
-                          style={{
-                            color: 'var(--accent)',
-                            backgroundColor: 'color-mix(in srgb, var(--accent) 14%, transparent)',
-                          }}
-                        >
-                          {badgeLabel}
+                  <button
+                    type="button"
+                    onClick={() => pickModel(browsingProvider, m.id)}
+                    className="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 text-left"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        {selected && (
+                          <Check size={11.5} className="shrink-0" style={{ color: 'var(--accent)' }} />
+                        )}
+                        <span className="truncate text-[12px] font-medium text-[var(--fg)]">
+                          {m.name}
                         </span>
+                        {badgeLabel && (
+                          <span
+                            className="shrink-0 rounded px-1 font-mono text-[9.5px] font-semibold"
+                            style={{
+                              color: 'var(--accent)',
+                              backgroundColor: 'color-mix(in srgb, var(--accent) 14%, transparent)',
+                            }}
+                          >
+                            {badgeLabel}
+                          </span>
+                        )}
+                      </div>
+                      <div className="truncate font-mono text-[10px] text-[var(--muted)]">{m.id}</div>
+                    </div>
+                    <div className="flex shrink-0 flex-col items-end font-mono text-[10px] text-[var(--muted)]">
+                      <span>
+                        {m.context_length != null ? formatCompactTokens(m.context_length) : '—'}
+                      </span>
+                      {!isOAuthBrowsing && !m.is_free && m.prompt_price_per_m != null && (
+                        <span className="text-[9.5px] opacity-75">{formatModelPrice(m)}</span>
                       )}
                     </div>
-                    <div className="truncate font-mono text-[10px] text-[var(--muted)]">{m.id}</div>
-                  </div>
-                  <div className="flex shrink-0 flex-col items-end font-mono text-[10px] text-[var(--muted)]">
-                    <span>
-                      {m.context_length != null ? formatCompactTokens(m.context_length) : '—'}
-                    </span>
-                    {!isOAuthBrowsing && !m.is_free && m.prompt_price_per_m != null && (
-                      <span className="text-[9.5px] opacity-75">{formatModelPrice(m)}</span>
-                    )}
-                  </div>
-                </button>
+                  </button>
+                  {onToggleFavoriteModel && (
+                    <button
+                      type="button"
+                      aria-label={starred ? `Remove ${m.name} from favorites` : `Add ${m.name} to favorites`}
+                      title={starred ? 'Remove from favorites' : 'Add to favorites'}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onToggleFavoriteModel({
+                          provider_id: browsingProvider,
+                          model_id: m.id,
+                          label: m.name || m.id,
+                        })
+                      }}
+                      className={cn(
+                        'flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md transition-all hover:bg-[var(--bg)]/70',
+                        starred
+                          ? 'text-[var(--accent)] opacity-100'
+                          : 'text-[var(--muted)] opacity-0 group-hover:opacity-90 focus:opacity-100',
+                      )}
+                    >
+                      <Star size={11.5} className={starred ? 'fill-current' : ''} />
+                    </button>
+                  )}
+                </div>
               )
             })
           )}
@@ -618,6 +777,8 @@ export function ModelPicker({
         browsingProvider={browsingProvider}
         onBrowseProvider={enterProvider}
         onSelect={pickModel}
+        favoriteModels={favoriteModels}
+        onToggleFavoriteModel={onToggleFavoriteModel}
         loading={loading}
         className={menuPanelClassName}
         density={menuDensity}
@@ -737,6 +898,7 @@ export function ModelPicker({
         </div>
       ) : pickerStyle === 'compact_inline' ? (
         <div className="flex flex-col gap-2">
+          {renderFavoritesStrip(false)}
           <div className="flex flex-wrap gap-1 border-b border-[var(--border)] pb-2">
             {providers.map((p) => {
               const active = p.id === browsingProvider

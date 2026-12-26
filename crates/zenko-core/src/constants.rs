@@ -4934,6 +4934,13 @@ pub const IPC_METHOD_HOST_PIN_APP: &str = "host.pin_app";
 pub const IPC_METHOD_HOST_FORGET_PATTERN: &str = "host.forget_pattern";
 
 pub const HOST_PROBE_TTL_SECS: i64 = 6 * 3_600;
+/// SQLite `kv_state` key storing the Zenko package version that produced the cached `host_apps`
+/// table so binary upgrades automatically re-probe once (e.g. picking up newly augmented `PATH` CLIs).
+pub const HOST_PROBE_KV_VERSION_KEY: &str = "host_probe_version";
+/// Maximum learned `host_app_patterns` embedded inside a `zenko://host/apps/<id>` L2 card.
+pub const HOST_APP_L2_MAX_PATTERNS: usize = 4;
+/// Maximum preview characters for a learned pattern note inside a `zenko://host/apps/<id>` L2 card.
+pub const HOST_APP_PATTERN_NOTE_PREVIEW_CHARS: usize = 320;
 pub const HOST_MAX_APPS: usize = 320;
 pub const HOST_MAX_DIRS: usize = 128;
 pub const HOST_MAX_PATTERNS: usize = 128;
@@ -6242,6 +6249,10 @@ pub const MAX_CHAT_ZOOM_PERCENT: u16 = 150;
 pub const DEFAULT_DESKTOP_TITLEBAR_HEIGHT_PX: u16 = 34;
 pub const MIN_DESKTOP_TITLEBAR_HEIGHT_PX: u16 = 28;
 pub const MAX_DESKTOP_TITLEBAR_HEIGHT_PX: u16 = 46;
+/// Default outer border style for the floating rounded Zenko Desktop window (`transparent` = clean borderless rounded corners).
+pub const DEFAULT_DESKTOP_WINDOW_BORDER_STYLE: &str = "transparent";
+/// Maximum number of starred cross-provider favorite models persisted in `ProviderConfig`.
+pub const FAVORITE_MODELS_MAX_ENTRIES: usize = 32;
 
 /// Generative Right Widget Sidebar (`ZWidgets`) storage, bounds & tool identifier.
 pub const TOOL_WIDGETS: &str = "widget_tool";

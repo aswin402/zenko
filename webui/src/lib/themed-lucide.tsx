@@ -143,6 +143,7 @@ import SparklesRaw from 'lucide-react/dist/esm/icons/sparkles.js'
 import SquarePenRaw from 'lucide-react/dist/esm/icons/square-pen.js'
 import SquareRaw from 'lucide-react/dist/esm/icons/square.js'
 import SquareTerminalRaw from 'lucide-react/dist/esm/icons/square-terminal.js'
+import StarRaw from 'lucide-react/dist/esm/icons/star.js'
 import Table2Raw from 'lucide-react/dist/esm/icons/table-2.js'
 import SunRaw from 'lucide-react/dist/esm/icons/sun.js'
 import TerminalRaw from 'lucide-react/dist/esm/icons/terminal.js'
@@ -490,6 +491,7 @@ export const Music = createDirectIcon('Music', MusicRaw)
 export const Settings2 = createThemedIcon('sliders', Settings2Raw)
 export const SkipBack = createDirectIcon('SkipBack', SkipBackRaw)
 export const SkipForward = createDirectIcon('SkipForward', SkipForwardRaw)
+export const Star = createDirectIcon('Star', StarRaw)
 export const StickyNote = createDirectIcon('StickyNote', StickyNoteRaw)
 export const Timer = createDirectIcon('Timer', TimerRaw)
 export const TrendingDown = createDirectIcon('TrendingDown', TrendingDownRaw)

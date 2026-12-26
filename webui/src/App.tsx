@@ -350,6 +350,9 @@ export default function App() {
   const [liveOrchestrator, setLiveOrchestrator] = useState<OrchestratorStatus | null>(null)
   const [models, setModels] = useState<ModelInfo[]>([])
   const [modelsProvider, setModelsProvider] = useState<string>('')
+  const [liveContextBySession, setLiveContextBySession] = useState<
+    Record<string, { used: number; rev: number }>
+  >({})
   const [logs, setLogs] = useState<LogEntry[]>([])
   const [jobs, setJobs] = useState<BackgroundJob[]>([])
   const [subagents, setSubagents] = useState<SubagentRecord[]>([])
@@ -958,6 +961,12 @@ export default function App() {
         }
       },
       user_message_accepted: (ev, sid) => {
+        if (ev.session_id) {
+          setLiveContextBySession((prev) => {
+            const cur = prev[ev.session_id]
+            return { ...prev, [ev.session_id]: { used: cur?.used ?? 0, rev: (cur?.rev ?? 0) + 1 } }
+          })
+        }
         if (!sid || ev.session_id !== sid) return
         setTurnStartedAt((prev) => prev ?? Date.now())
         loadSession(sid, { preserveLive: true })
@@ -1036,6 +1045,12 @@ export default function App() {
         })
       },
       tool_call_finished: (ev, sid) => {
+        if (ev.session_id) {
+          setLiveContextBySession((prev) => {
+            const cur = prev[ev.session_id]
+            return { ...prev, [ev.session_id]: { used: cur?.used ?? 0, rev: (cur?.rev ?? 0) + 1 } }
+          })
+        }
         if (!sid || ev.session_id !== sid) return
         const toolMeta = ev.call_id ? inFlightToolMeta.get(String(ev.call_id)) : undefined
         if (ev.call_id) inFlightToolMeta.delete(String(ev.call_id))
@@ -1112,6 +1127,21 @@ export default function App() {
         setPendingApprovals((prev) => prev.filter((a) => a.id !== ev.approval_id))
       },
       turn_completed: (ev, sid) => {
+        if (ev.session_id) {
+          const promptTok = Number(ev.usage?.prompt_tokens) || 0
+          const completionTok = Number(ev.usage?.completion_tokens) || 0
+          const activeFill = promptTok > 0 ? promptTok + completionTok : 0
+          setLiveContextBySession((prev) => {
+            const cur = prev[ev.session_id]
+            return {
+              ...prev,
+              [ev.session_id]: {
+                used: activeFill > 0 ? activeFill : (cur?.used ?? 0),
+                rev: (cur?.rev ?? 0) + 1,
+              },
+            }
+          })
+        }
         if (!sid || ev.session_id !== sid) return
         setLiveTurnError(null)
         api<DaemonTelemetry>('/api/telemetry').then(setTelemetry).catch(() => {})
@@ -2495,6 +2525,45 @@ export default function App() {
               onSelectThinkingEffort={applyThinkingEffort}
               configuredProviders={configuredProviders}
               models={activeProviderModels}
+              favoriteModels={config?.provider?.favorite_models || []}
+              onToggleFavoriteModel={async (entry) => {
+                try {
+                  const res = await api<{
+                    ok: boolean
+                    favorited: boolean
+                    favorite_models: Array<{
+                      provider_id: string
+                      model_id: string
+                      label?: string
+                    }>
+                  }>('/api/models/favorites/toggle', {
+                    method: 'POST',
+                    body: JSON.stringify(entry),
+                  })
+                  if (res.ok) {
+                    setConfig((prev: any) =>
+                      prev
+                        ? {
+                            ...prev,
+                            provider: {
+                              ...(prev.provider || {}),
+                              favorite_models: res.favorite_models,
+                            },
+                          }
+                        : prev,
+                    )
+                    const shortLabel = entry.label?.trim() || entry.model_id
+                    toast(
+                      res.favorited
+                        ? `Starred ${shortLabel}`
+                        : `Removed ${shortLabel} from favorites`,
+                      'success',
+                    )
+                  }
+                } catch (e: any) {
+                  toast(e?.message || 'Failed to update favorite model', 'error')
+                }
+              }}
               onSelectProviderModel={async (providerId, modelId) => {
                 try {
                   let sid = activeSessionId
@@ -2581,6 +2650,12 @@ export default function App() {
               onToggleStreaming={handleToggleStreaming}
               activeSessionId={activeSessionId}
               totalTokens={activeSession?.total_tokens ?? 0}
+              liveContextTokens={
+                activeSessionId ? (liveContextBySession[activeSessionId]?.used ?? 0) : 0
+              }
+              liveContextRev={
+                activeSessionId ? (liveContextBySession[activeSessionId]?.rev ?? 0) : 0
+              }
               branchEditBanner={branchParent !== undefined}
               onCancelBranchEdit={() => setBranchParent(undefined)}
               onOpenSettings={() => setActiveView('setup')}

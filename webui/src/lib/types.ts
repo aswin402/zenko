@@ -766,6 +766,7 @@ export interface ComponentSlots {
     show_active_context?: boolean
     show_zoom_controls?: boolean
     zoom_style?: 'bordered_pill' | 'borderless' | 'soft_surface' | 'minimal_ghost' | 'segmented'
+    window_border_style?: 'transparent' | 'theme_subtle' | 'theme_crisp' | 'theme_accent'
     show_in_browser?: boolean
   }
   chat_page: {
@@ -2660,6 +2661,12 @@ export interface ZModeDescriptor {
   p90_multiplier: number
 }
 
+export interface FavoriteModelEntry {
+  provider_id: string
+  model_id: string
+  label?: string
+}
+
 export interface ContextBreakdown {
   session_id: string
   model: string
@@ -2681,6 +2688,8 @@ export interface ContextBreakdown {
   checkpoints_count: number
   spilled_artifacts_count: number
   cache_hit_pct: number
+  has_conversation_events?: boolean
+  last_turn_context_tokens?: number
   zmode?: ZMode
   zmode_customized?: boolean
   concise_mode?: ConciseMode

@@ -4,6 +4,26 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.316] - 2026-12-26
+
+Shipped **Real-Time Context Window Meter Fixes, Cross-Provider Favorite Models, Transparent/Theme-Synced Desktop Outer Border & Host Registry Upgrades** (zero hardcoding, zero regex, zero production `.unwrap()`).
+
+### Real-Time Context Window Meter (`crates/zenko-core/src/types.rs`, `crates/zenko-runtime/src/runtime/mod.rs`, `webui/src/{App.tsx,lib/types.ts,components/chat/PromptComposer.tsx}`)
+- **Eliminated `114k / 33k` (`100%`) Cumulative Billing Bug:** Removed the erroneous fallback to cumulative `session.total_tokens` when switching sessions and added a per-session cached `ContextBreakdown` map so returning to any session renders accurate active context fill instantly.
+- **Live Streaming Context Updates:** Removed the `if (isRunning) return` blocker in `PromptComposer` and wired real-time WebSocket `turn_completed`, `tool_call_finished`, and `user_message_accepted` updates into per-session live context state so the meter updates on every intermediate tool iteration while the agent is working.
+- **Consistent Empty-Session Readout:** Added `has_conversation_events` and `last_turn_context_tokens` (scoped strictly post-checkpoint) to `ContextBreakdown` so blank New Chats consistently display `0%` both before and after switching models.
+
+### Cross-Provider Favorite Models (`crates/zenko-core/src/{constants,config}.rs`, `crates/zenko-webui/src/{lib,api/ui_models}.rs`, `webui/src/{App.tsx,lib/themed-lucide.tsx,components/chat/ModelPicker.tsx,components/chatcn/conversation-and-markdown.tsx}`)
+- **Persisted Starred Shortcuts:** Added `ProviderConfig.favorite_models` (`zenko.toml`, capped at `FAVORITE_MODELS_MAX_ENTRIES = 32`) and `POST /api/models/favorites/toggle` so starred models persist independently of UI theme profile switches.
+- **1-Click Model Picker Switching:** Added Star toggles on every model row, a `★` filter tab, and a top **Favorites** quick-switch section across `drilldown`, `split_pane`, `compact_inline`, and `chatcn_model_picker` (including automatic managed local server switching).
+
+### Transparent / Theme-Synced Desktop Outer Border (`crates/zenko-core/src/{constants,ui,studio_schema/mod,studio_schema/tree}.rs`, `webui/src/{index.css,lib/api.ts,lib/types.ts,components/desktop/DesktopTitlebar.tsx}`)
+- **Borderless Transparent Default + Theme Modes:** Switched the floating rounded `zenko-desktop` outer border default to `transparent` (clean clipped 14px rounded corners with zero visible colored outline) and added declarative **Window Outer Border** options in Appearance Studio (`Transparent`, `Theme Hairline`, `Theme Crisp`, `Theme Accent`) strictly inheriting active global theme tokens.
+
+### Host Registry & `desktop_open` Upgrades (`crates/zenko-core/src/constants.rs`, `crates/zenko-memory/src/{host_probe,context_fs}.rs`, `crates/zenko-runtime/src/host_launch.rs`)
+- **Version-Aware `host_probe` Auto-Refresh:** Persisted `HOST_PROBE_KV_VERSION_KEY` in SQLite `kv_state` so binary upgrades automatically re-probe `host_apps` once instead of waiting for the 6-hour TTL (immediately discovering user-bin companion CLIs like `zuno-mcp`).
+- **Executable-Path Promotion & Learned Pattern L2 Cards:** `desktop_open` now automatically promotes registered app executable paths passed in `target` (e.g. `/home/user/.local/bin/zuno`) to `app_id` instead of calling `xdg-open`, and `zenko://host/apps/<id>` L2 cards now embed top verified `host_app_patterns` with resolved directory bookmarks and notes.
+
 ## [0.1.315] - 2026-12-26
 
 Shipped **Unified Host-App Launch Reliability, Context & Search Hygiene, Accurate Failover Reporting & Rounded Zenko Desktop Window Border** (unified across all LLMs and local SLMs, zero hardcoding, zero regex, zero production `.unwrap()`).
