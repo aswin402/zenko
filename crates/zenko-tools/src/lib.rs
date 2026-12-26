@@ -52,6 +52,7 @@ pub mod tool_health;
 pub mod trigram;
 pub mod tscg;
 pub mod ui_greeting_tool;
+pub mod utcp;
 pub mod web;
 pub mod web_search;
 pub mod widgets;
@@ -90,6 +91,7 @@ pub use read_cache::{FileFingerprint, PrefetchSlotGuard, ReadCacheStats, WriteEp
 pub use tool_graph::ToolTransitionGraph;
 pub use tool_health::{ToolHealthState, ToolHealthTracker};
 pub use tscg::{TscgCompiledTool, compile_tool_tscg, compile_tool_tscg_for_query, format_tool_search_tscg_doc};
+pub use utcp::{UtcpClientManager, UtcpSyncSummary, UtcpToolBinding};
 
 struct CachedSearchIndex {
     generation: u64,

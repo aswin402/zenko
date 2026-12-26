@@ -1615,6 +1615,60 @@ pub async fn api_audit_chain(State(state): State<WebState>) -> Response {
     .into_response()
 }
 
+pub async fn api_get_traces(State(state): State<WebState>) -> Response {
+    let cfg = state.runtime.config().telemetry;
+    let stats = state
+        .runtime
+        .otlp
+        .stats(!cfg.otlp_endpoint.trim().is_empty());
+    let otlp = state.runtime.otlp.to_otlp_json();
+    Json(json!({
+        "enabled": cfg.enabled,
+        "stats": stats,
+        "otlp": otlp,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize, Default)]
+pub struct FlushTracesReq {
+    #[serde(default)]
+    endpoint: Option<String>,
+}
+
+pub async fn api_flush_traces(
+    State(state): State<WebState>,
+    body: Option<Json<FlushTracesReq>>,
+) -> Response {
+    let ep = body.and_then(|b| b.0.endpoint);
+    let report = state.runtime.flush_otlp_traces(ep.as_deref()).await;
+    let status = match report.ok {
+        true => StatusCode::OK,
+        false => StatusCode::BAD_GATEWAY,
+    };
+    (status, Json(report)).into_response()
+}
+
+pub async fn api_list_utcp_sources(State(state): State<WebState>) -> Response {
+    let configured = state.runtime.config().utcp_sources;
+    let statuses = state.runtime.utcp_clients.list_status();
+    Json(json!({
+        "configured": configured,
+        "statuses": statuses,
+    }))
+    .into_response()
+}
+
+pub async fn api_resync_utcp_sources(State(state): State<WebState>) -> Response {
+    let summaries = state.runtime.sync_all_utcp_sources().await;
+    let statuses = state.runtime.utcp_clients.list_status();
+    Json(json!({
+        "summaries": summaries,
+        "statuses": statuses,
+    }))
+    .into_response()
+}
+
 pub async fn api_audit_run(
     State(state): State<WebState>,
     Query(q): Query<AuditRunQuery>,

@@ -427,6 +427,42 @@ impl SubagentSupervisor {
             finished_at: None,
         };
         rt.store.upsert_subagent(&initial_record)?;
+        {
+            let mut attrs = std::collections::BTreeMap::new();
+            attrs.insert(
+                "gen_ai.agent.role".into(),
+                zenko_core::OtelAttrValue::Str(role.id.to_string()),
+            );
+            attrs.insert(
+                "zenko.session.id".into(),
+                zenko_core::OtelAttrValue::Str(parent_sid.clone()),
+            );
+            attrs.insert(
+                "zenko.child.id".into(),
+                zenko_core::OtelAttrValue::Str(child_id.clone()),
+            );
+            attrs.insert(
+                "zenko.workspace_mode".into(),
+                zenko_core::OtelAttrValue::Str(effective_mode.as_str().to_string()),
+            );
+            attrs.insert(
+                "zenko.run_in_background".into(),
+                zenko_core::OtelAttrValue::Bool(req.run_in_background),
+            );
+            attrs.insert(
+                "zenko.depth".into(),
+                zenko_core::OtelAttrValue::Int(i64::from(child_depth)),
+            );
+            rt.otlp.record_span(
+                "zenko.subagent_spawn",
+                0,
+                None,
+                attrs,
+                zenko_core::OtelStatusCode::Ok,
+                None,
+            );
+            rt.maybe_spawn_otlp_auto_flush(&cfg);
+        }
         rt.emit(AgentEvent::SubagentSpawned {
             agent: initial_record.clone(),
         });

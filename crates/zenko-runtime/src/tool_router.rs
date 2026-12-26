@@ -390,6 +390,16 @@ async fn authorize_and_invoke(
             "secret-leak pre-write guard blocked write",
             json!({ "guard": "pre_tool_secret_guard" }),
         );
+        record_otlp_tool_span(
+            rt,
+            cfg,
+            session_id,
+            "zenko.ifc_block",
+            &tc.name,
+            0,
+            true,
+            Some("secret-leak pre-write guard"),
+        );
         rt.emit(AgentEvent::OrchestratorUpdated {
             session_id: session_id.to_string(),
             stage: zenko_core::ORCH_STAGE_QUALITY_GATE.into(),
@@ -428,6 +438,16 @@ async fn authorize_and_invoke(
             &reason,
             json!({ "handles": touched_ifc_handles, "confidentiality": "secret" }),
         );
+        record_otlp_tool_span(
+            rt,
+            cfg,
+            session_id,
+            "zenko.ifc_block",
+            &tc.name,
+            0,
+            true,
+            Some(&reason),
+        );
         return Ok(ToolOutput::err(reason));
     }
     match ifc_verdict {
@@ -438,6 +458,16 @@ async fn authorize_and_invoke(
                 Some(&tc.name),
                 &reason,
                 json!({ "handles": touched_ifc_handles }),
+            );
+            record_otlp_tool_span(
+                rt,
+                cfg,
+                session_id,
+                "zenko.ifc_block",
+                &tc.name,
+                0,
+                true,
+                Some(&reason),
             );
             rt.emit(AgentEvent::OrchestratorUpdated {
                 session_id: session_id.to_string(),
@@ -483,6 +513,16 @@ async fn authorize_and_invoke(
                 Some(&tc.name),
                 &reason,
                 json!({}),
+            );
+            record_otlp_tool_span(
+                rt,
+                cfg,
+                session_id,
+                "zenko.ifc_block",
+                &tc.name,
+                0,
+                true,
+                Some(&reason),
             );
             rt.emit(AgentEvent::OrchestratorUpdated {
                 session_id: session_id.to_string(),
@@ -581,6 +621,16 @@ async fn authorize_and_invoke(
                 Some(&tc.name),
                 &reason,
                 json!({ "permission": effective_permission.as_str() }),
+            );
+            record_otlp_tool_span(
+                rt,
+                cfg,
+                session_id,
+                "zenko.policy_deny",
+                &tc.name,
+                0,
+                true,
+                Some(&reason),
             );
             return Ok(ToolOutput::err(format!("Denied by execpolicy: {reason}")));
         }
@@ -1083,10 +1133,136 @@ pub(crate) fn is_speculatively_safe_prefetch(
     )
 }
 
-/// Non-blocking cross-turn Markov speculative read-only prefetch driver:
+/// Records a GenAI/tool span into the runtime's zero-dependency OTLP collector and triggers
+/// non-blocking background auto-flush when the configured batch threshold is reached.
+#[allow(clippy::too_many_arguments)]
+fn record_otlp_tool_span(
+    rt: &AgentRuntime,
+    cfg: &ZenkoConfig,
+    session_id: &str,
+    span_name: &str,
+    tool_name: &str,
+    duration_ms: u64,
+    is_error: bool,
+    detail: Option<&str>,
+) {
+    let mut attrs = std::collections::BTreeMap::new();
+    attrs.insert(
+        "gen_ai.tool.name".into(),
+        zenko_core::OtelAttrValue::Str(tool_name.to_string()),
+    );
+    attrs.insert(
+        "zenko.session.id".into(),
+        zenko_core::OtelAttrValue::Str(session_id.to_string()),
+    );
+    attrs.insert(
+        "zenko.duration_ms".into(),
+        zenko_core::OtelAttrValue::Int(duration_ms.min(i64::MAX as u64) as i64),
+    );
+    attrs.insert(
+        "zenko.is_error".into(),
+        zenko_core::OtelAttrValue::Bool(is_error),
+    );
+    if let Some(d) = detail.map(str::trim).filter(|s| !s.is_empty()) {
+        attrs.insert(
+            "zenko.detail".into(),
+            zenko_core::OtelAttrValue::Str(truncate_preview(d, 200)),
+        );
+    }
+    let status = match is_error {
+        true => zenko_core::OtelStatusCode::Error,
+        false => zenko_core::OtelStatusCode::Ok,
+    };
+    rt.otlp.record_span(
+        span_name,
+        duration_ms,
+        None,
+        attrs,
+        status,
+        is_error
+            .then(|| detail.map(|d| truncate_preview(d, 160)))
+            .flatten(),
+    );
+    rt.maybe_spawn_otlp_auto_flush(cfg);
+}
+
+/// Pure-Rust zero-regex extractor that harvests up to `TOOL_PREFETCH_MAX_EXTRACTED_PATHS`
+/// verified, non-sensitive, existing workspace-relative file paths from `code_search`,
+/// `glob_find`, or `list_dir` output for path-aware Markov speculative `read_file` prefetching.
+pub(crate) fn extract_prefetch_paths_from_search_output(
+    completed_tool: &str,
+    output: &str,
+    workspace_dir: &Path,
+) -> Vec<String> {
+    let canonical = resolve_tool_name_alias(completed_tool);
+    if !matches!(
+        canonical,
+        TOOL_CODE_SEARCH | zenko_core::TOOL_GLOB_FIND | zenko_core::TOOL_LIST_DIR
+    ) {
+        return Vec::new();
+    }
+    let max_paths = zenko_core::TOOL_PREFETCH_MAX_EXTRACTED_PATHS;
+    let mut out = Vec::with_capacity(max_paths);
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+
+    for raw_line in output.lines().take(80) {
+        if out.len() >= max_paths {
+            break;
+        }
+        let line = raw_line.trim();
+        if line.is_empty()
+            || line.starts_with("---")
+            || line.starts_with("Matches")
+            || line.starts_with("Matched ")
+            || line.starts_with("Found ")
+            || line.starts_with("No ")
+            || line.starts_with('[') && !line.starts_with("[file]")
+        {
+            continue;
+        }
+        let stripped = line
+            .strip_prefix("[file]")
+            .or_else(|| line.strip_prefix("- "))
+            .or_else(|| line.strip_prefix("* "))
+            .unwrap_or(line)
+            .trim();
+        // Extract path candidate before `:line:col` (`code_search`) or trailing size metadata.
+        let token = match stripped.split_once(':') {
+            Some((lhs, rhs))
+                if rhs
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_digit()) =>
+            {
+                lhs
+            }
+            _ => stripped.split_whitespace().next().unwrap_or(""),
+        };
+        let clean = token
+            .trim_matches(|c| matches!(c, '`' | '"' | '\'' | ',' | ';'))
+            .trim_start_matches("./");
+        if clean.is_empty()
+            || clean.starts_with('/')
+            || clean.starts_with(HUB_PATH_PREFIX)
+            || clean.starts_with(ARTIFACT_PATH_PREFIX)
+            || clean.split('/').any(|seg| seg == "..")
+            || zenko_core::is_sensitive_confidential_path(clean)
+        {
+            continue;
+        }
+        if workspace_dir.join(clean).is_file() && seen.insert(clean.to_string()) {
+            out.push(clean.to_string());
+        }
+    }
+    out
+}
+
+/// Non-blocking cross-turn Path-Aware Markov speculative read-only prefetch driver:
 /// Predicts likely next workspace read-only tools from `ToolTransitionGraph::top_successors`,
-/// verifies all 6 safety invariants, snapshots `write_epoch` + `FileFingerprint`, and warms
-/// `WriteEpochReadCache` in bounded background Tokio tasks (auto-discarded on any concurrent write).
+/// extracts freshly discovered workspace file paths from `code_search`/`glob_find`/`list_dir`
+/// outputs when prefetching `read_file`, verifies all 6 safety invariants, snapshots
+/// `write_epoch` + `FileFingerprint`, and warms `WriteEpochReadCache` in bounded background
+/// Tokio tasks (auto-discarded on any concurrent write).
 fn maybe_spawn_markov_speculative_prefetch(
     rt: &AgentRuntime,
     cfg: &ZenkoConfig,
@@ -1094,6 +1270,7 @@ fn maybe_spawn_markov_speculative_prefetch(
     permission: PermissionMode,
     tool_ctx: &ToolContext,
     completed_tool: &str,
+    completed_output: &str,
 ) {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return;
@@ -1113,60 +1290,84 @@ fn maybe_spawn_markov_speculative_prefetch(
         let Some(succ_tool) = rt.tools.get(&succ_name) else {
             continue;
         };
-        let Some(pred_args) = rt
-            .read_cache
-            .last_safe_args(session_id, &succ_name)
-            .or_else(|| default_speculative_args_for_tool(&succ_name))
-        else {
-            continue;
+        let candidate_args_list: Vec<Value> = match succ_name.as_str() == TOOL_READ_FILE {
+            true => {
+                let discovered = extract_prefetch_paths_from_search_output(
+                    completed_tool,
+                    completed_output,
+                    &tool_ctx.workspace_dir,
+                );
+                match discovered.is_empty() {
+                    false => discovered
+                        .into_iter()
+                        .map(|path| json!({ "path": path }))
+                        .collect(),
+                    true => rt
+                        .read_cache
+                        .last_safe_args(session_id, &succ_name)
+                        .or_else(|| default_speculative_args_for_tool(&succ_name))
+                        .into_iter()
+                        .collect(),
+                }
+            }
+            false => rt
+                .read_cache
+                .last_safe_args(session_id, &succ_name)
+                .or_else(|| default_speculative_args_for_tool(&succ_name))
+                .into_iter()
+                .collect(),
         };
         let succ_spec = succ_tool.spec();
-        if !is_speculatively_safe_prefetch(
-            rt,
-            cfg,
-            session_id,
-            permission,
-            succ_tool.as_ref(),
-            &succ_spec,
-            &pred_args,
-        ) {
-            rt.read_cache.record_speculative_rejected_unsafe();
-            continue;
-        }
-        let args_hash = zenko_core::compute_tool_args_hash(&succ_spec.name, &pred_args);
-        let epoch_snap = rt.read_cache.current_epoch(session_id);
-        if rt.read_cache.has_fresh(session_id, &args_hash, epoch_snap) {
-            continue;
-        }
-        let Some(slot_guard) = rt.read_cache.try_acquire_prefetch_slot(session_id) else {
-            break;
-        };
-        let fp = resolve_cache_file_fingerprint(&tool_ctx.workspace_dir, &succ_spec.name, &pred_args);
-        let cache = rt.read_cache.clone();
-        let ctx_clone = tool_ctx.clone();
-        let sid = session_id.to_string();
-        let secrets = vault_secrets.clone();
-        handle.spawn(async move {
-            let _slot = slot_guard;
-            let cancel = CancellationToken::new();
-            let res = tokio::time::timeout(
-                std::time::Duration::from_secs(zenko_core::TOOL_PREFETCH_TIMEOUT_SECS),
-                succ_tool.execute(&ctx_clone, pred_args, cancel),
-            )
-            .await;
-            if let Ok(Ok(out)) = res
-                && !out.is_error
-                && !zenko_core::contains_high_confidence_secret(&out.content, &secrets)
-            {
-                cache.put_speculative_if_epoch_matches_with_fingerprint(
-                    &sid,
-                    args_hash,
-                    epoch_snap,
-                    &out,
-                    fp,
-                );
+        for pred_args in candidate_args_list {
+            if !is_speculatively_safe_prefetch(
+                rt,
+                cfg,
+                session_id,
+                permission,
+                succ_tool.as_ref(),
+                &succ_spec,
+                &pred_args,
+            ) {
+                rt.read_cache.record_speculative_rejected_unsafe();
+                continue;
             }
-        });
+            let args_hash = zenko_core::compute_tool_args_hash(&succ_spec.name, &pred_args);
+            let epoch_snap = rt.read_cache.current_epoch(session_id);
+            if rt.read_cache.has_fresh(session_id, &args_hash, epoch_snap) {
+                continue;
+            }
+            let Some(slot_guard) = rt.read_cache.try_acquire_prefetch_slot(session_id) else {
+                return;
+            };
+            let fp =
+                resolve_cache_file_fingerprint(&tool_ctx.workspace_dir, &succ_spec.name, &pred_args);
+            let cache = rt.read_cache.clone();
+            let ctx_clone = tool_ctx.clone();
+            let sid = session_id.to_string();
+            let secrets = vault_secrets.clone();
+            let tool_clone = succ_tool.clone();
+            handle.spawn(async move {
+                let _slot = slot_guard;
+                let cancel = CancellationToken::new();
+                let res = tokio::time::timeout(
+                    std::time::Duration::from_secs(zenko_core::TOOL_PREFETCH_TIMEOUT_SECS),
+                    tool_clone.execute(&ctx_clone, pred_args, cancel),
+                )
+                .await;
+                if let Ok(Ok(out)) = res
+                    && !out.is_error
+                    && !zenko_core::contains_high_confidence_secret(&out.content, &secrets)
+                {
+                    cache.put_speculative_if_epoch_matches_with_fingerprint(
+                        &sid,
+                        args_hash,
+                        epoch_snap,
+                        &out,
+                        fp,
+                    );
+                }
+            });
+        }
     }
 }
 
@@ -1848,6 +2049,7 @@ pub(crate) async fn dispatch_tool_call_with_options(
                 effective_permission,
                 tool_ctx,
                 &tc.name,
+                &tool_output.content,
             );
         }
     }
@@ -2314,6 +2516,19 @@ pub(crate) async fn dispatch_tool_call_with_options(
 
     let duration_ms = start_ts.elapsed().as_millis() as u64;
 
+    record_otlp_tool_span(
+        rt,
+        cfg,
+        session_id,
+        "zenko.tool_exec",
+        &tc.name,
+        duration_ms,
+        tool_output.is_error,
+        tool_output
+            .is_error
+            .then_some(tool_output.content.as_str()),
+    );
+
     let _ = run_hooks(
         &cfg.hooks,
         &cfg.policy,
@@ -2725,6 +2940,36 @@ mod tests {
                 &json!({"action": "rename", "path": ".zenko/config.toml", "line": 1, "column": 1, "new_name": "x", "dry_run": true})
             )
             .is_none()
+        );
+
+        let _ = std::fs::remove_dir_all(ws);
+    }
+
+    #[test]
+    fn path_aware_prefetch_extracts_safe_workspace_files_and_skips_secrets() {
+        let ws = std::env::temp_dir().join(format!("zenko_prefetch_{}", zenko_core::new_id()));
+        std::fs::create_dir_all(ws.join("src")).expect("mkdir");
+        std::fs::write(ws.join("src/a.rs"), "pub fn a() {}").expect("write a");
+        std::fs::write(ws.join("src/b.rs"), "pub fn b() {}").expect("write b");
+        std::fs::write(ws.join("src/c.rs"), "pub fn c() {}").expect("write c");
+        std::fs::write(ws.join(".env"), "API_KEY=secret").expect("write env");
+
+        let search_out = "\
+Matches found:
+.env:1:API_KEY=secret
+../outside.rs:4:nope
+src/a.rs:12:pub fn a() {}
+src/a.rs:20:// duplicate
+src/b.rs:5:pub fn b() {}
+src/c.rs:9:pub fn c() {}
+";
+        let extracted =
+            extract_prefetch_paths_from_search_output(TOOL_CODE_SEARCH, search_out, &ws);
+        assert_eq!(extracted, vec!["src/a.rs".to_string(), "src/b.rs".to_string()]);
+
+        // Non-search tools return empty
+        assert!(
+            extract_prefetch_paths_from_search_output(TOOL_READ_FILE, search_out, &ws).is_empty()
         );
 
         let _ = std::fs::remove_dir_all(ws);

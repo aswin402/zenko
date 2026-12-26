@@ -4,6 +4,21 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.310] - 2026-12-26
+
+Shipped **Tool-Lattice Wave 3 — Zero-Proxy Protocols, Speed & Observability** (100% pure Rust, zero new external crates, zero regex, zero production `.unwrap()`): native proxy-free UTCP discovery & direct execution with shared `TP1`–`TP4` poisoning/rug-pull pinning, dynamic ready-frontier `batch_tools` DAG scheduling with `.len()` projection, path-aware Markov speculative prefetch, and a zero-dependency OpenTelemetry OTLP/HTTP JSON trace exporter with W3C `traceparent` propagation.
+
+### Native Proxy-Free UTCP Discovery & Direct Executor (`crates/zenko-core/src/{constants,config}.rs`, `crates/zenko-tools/src/{utcp,lib}.rs`, `crates/zenko-runtime/src/runtime/mod.rs`, `crates/zenko-webui/src/{lib,api/memory_skills_automation}.rs`)
+- **Direct UTCP Manuals (`UtcpClientManager`):** Discovers `/.well-known/utcp` JSON manuals and invokes HTTP REST endpoints (RFC 3986 path/query parameter encoding, Vault secret header injection, W3C `traceparent` propagation) and opt-in local CLI templates (`allow_cli_templates = false` fail-closed default) directly from Zenko with zero MCP wrapper processes or extra daemon RAM.
+- **Shared `TP1`–`TP4` Poisoning & Atomic Rug-Pull Revocation:** Reuses `mcp_security.rs` + SQLite `mcp_tool_pins` (`utcp:<source>`) to block prompt-hijacking / Unicode-deception / schema-drift tools and atomically revokes drifted routes via `registry.unregister_prefix` on hot-resync (`GET /api/utcp`, `POST /api/utcp/resync`), with SQLite `kv_state` cold-boot hydration.
+
+### Dynamic Ready-Frontier `batch_tools` DAG & Path-Aware Markov Prefetch (`crates/zenko-tools/src/batch.rs`, `crates/zenko-runtime/src/{runtime/bridges,tool_router}.rs`)
+- **Zero-Barrier `JoinSet` DAG Scheduler:** Replaced synchronous topological level-barriers in `RuntimeBatchBridge::execute_batch` with an event-driven ready-frontier `JoinSet` scheduler powered by `compute_batch_dag_deps`, dispatching any dependent step the instant its own `${var}` producers finish while preserving 3-state lock algebra (`Shared` / disjoint `Keyed` / exclusive `Global`) and adding `${var.len}` / `${var.len()}` projection.
+- **Path-Aware Markov Speculative Prefetch (`extract_prefetch_paths_from_search_output`):** Extracts up to 2 verified, non-sensitive, existing workspace-relative paths from `code_search`/`glob_find`/`list_dir` outputs to pre-warm `read_file` directly into `WriteEpochReadCache` under all 6 speculative safety invariants + `write_epoch` ABA guard.
+
+### Zero-Dependency OpenTelemetry OTLP/HTTP JSON Traces (`crates/zenko-core/src/{otlp,config,lib}.rs`, `crates/zenko-runtime/src/{runtime/mod,tool_router,agents}.rs`, `crates/zenko-webui/src/{daemon,lib,api/memory_skills_automation}.rs`)
+- **Proto3-JSON `OtlpTraceCollector` + W3C `traceparent`:** Emits compliant `resourceSpans[].scopeSpans[].spans[]` payloads accepted by Jaeger, Grafana Tempo, OTel Collector, Phoenix, and Langfuse across `zenko.tool_exec`, `zenko.ifc_block`, `zenko.policy_deny`, and `zenko.subagent_spawn` spans, with non-blocking batch auto-flush, graceful shutdown flush in `daemon.rs`, and `GET /api/traces` / `POST /api/traces/flush`.
+
 ## [0.1.309] - 2026-12-26
 
 Shipped **Tool-Lattice Wave 2 — Security & Multi-Agent Hardening** (100% pure Rust, zero new external crates, zero regex, zero production `.unwrap()`): value-level opaque IFC handles (`$ref_N` / `$child_<role>_<N>`), bounded recursive nested-JSON `ResourceScope` inspection, tamper-evident SHA-256 hash-chained `security_audit.jsonl`, vault-keyed HMAC + session/TTL-bound HITL capability tickets, and restart-proof SQLite-persisted subagent `MiniScope` with cross-agent IFC taint conservation.

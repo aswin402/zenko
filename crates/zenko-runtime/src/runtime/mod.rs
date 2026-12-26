@@ -626,6 +626,9 @@ pub struct AgentRuntime {
     pub browser: Arc<zenko_browser::BrowserManager>,
     pub lsp: Arc<LspPoolManager>,
     pub mcp_clients: Arc<McpClientManager>,
+    pub utcp_clients: Arc<zenko_tools::UtcpClientManager>,
+    pub otlp: Arc<zenko_core::OtlpTraceCollector>,
+    otlp_flushing: Arc<AtomicBool>,
     pub file_state: Arc<SessionFileTracker>,
     pub prefix_cache: Arc<SessionPrefixTracker>,
     pub tool_health: Arc<zenko_tools::ToolHealthTracker>,
@@ -796,6 +799,16 @@ impl AgentRuntime {
             vault.clone(),
             http.clone(),
         );
+        let otlp = Arc::new(zenko_core::OtlpTraceCollector::new(
+            &config.telemetry.service_name,
+            env!("CARGO_PKG_VERSION"),
+        ));
+        let utcp_clients = zenko_tools::UtcpClientManager::new_with_otlp(
+            http.clone(),
+            store.clone(),
+            vault.clone(),
+            otlp.clone(),
+        );
 
         let tool_reg = ToolRegistry::default_suite_with_deps(
             http.clone(),
@@ -840,6 +853,7 @@ impl AgentRuntime {
         tool_reg.register_batch_tool(batch_bridge.clone() as Arc<dyn ToolBatchBridge>);
         tool_reg.register_subagent_tools(subagent_bridge.clone() as Arc<dyn SubagentBridge>);
         mcp_clients.hydrate_cached_tools(&tool_reg);
+        utcp_clients.hydrate_cached_tools(&config.utcp_sources, &tool_reg);
         let tools = Arc::new(tool_reg);
 
         let tool_health = Arc::new(zenko_tools::ToolHealthTracker::new());
@@ -885,6 +899,9 @@ impl AgentRuntime {
             browser,
             lsp,
             mcp_clients,
+            utcp_clients,
+            otlp,
+            otlp_flushing: Arc::new(AtomicBool::new(false)),
             file_state: Arc::new(SessionFileTracker::new()),
             prefix_cache: Arc::new(SessionPrefixTracker::new()),
             tool_health,
@@ -1091,6 +1108,136 @@ impl AgentRuntime {
         self.emit(AgentEvent::McpServersUpdated { servers });
         Ok(status)
     }
+
+    /// Synchronizes all enabled proxy-free UTCP discovery sources (`/.well-known/utcp`),
+    /// enforcing shared `TP1`–`TP4` poisoning & SHA-256 rug-pull pinning with atomic route swap.
+    pub async fn sync_all_utcp_sources(&self) -> Vec<zenko_tools::UtcpSyncSummary> {
+        let sources = self.config().utcp_sources;
+        let mut summaries = Vec::with_capacity(sources.len());
+        for src in sources.into_iter().filter(|s| s.enabled) {
+            match self.utcp_clients.sync_source(&src, &self.tools).await {
+                Ok(summary) => summaries.push(summary),
+                Err(e) => {
+                    warn!(source = %src.name, error = %e, "UTCP discovery sync failed");
+                }
+            }
+        }
+        summaries
+    }
+
+    /// Exports all buffered OTLP spans via HTTP POST Proto3-JSON with W3C `traceparent` header.
+    /// Drains exported spans strictly on HTTP 2xx so transient network errors preserve telemetry.
+    pub async fn flush_otlp_traces(
+        &self,
+        endpoint_override: Option<&str>,
+    ) -> zenko_core::OtlpFlushReport {
+        let cfg = self.config().telemetry;
+        let endpoint = endpoint_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(cfg.otlp_endpoint.trim())
+            .to_string();
+        if endpoint.is_empty() {
+            return zenko_core::OtlpFlushReport {
+                ok: false,
+                exported_spans: 0,
+                endpoint,
+                status_code: None,
+                error: Some("No OTLP endpoint configured in `[telemetry].otlp_endpoint`.".into()),
+            };
+        }
+        export_otlp_batch(&self.http, &self.otlp, &endpoint).await
+    }
+
+    /// Non-blocking background auto-flush trigger when `[telemetry].enabled` is true and buffered
+    /// spans reach `auto_flush_batch_size`, protected by an atomic in-flight guard.
+    pub(crate) fn maybe_spawn_otlp_auto_flush(&self, cfg: &ZenkoConfig) {
+        let t = &cfg.telemetry;
+        if !t.enabled
+            || t.otlp_endpoint.trim().is_empty()
+            || self.otlp.buffered_len() < t.auto_flush_batch_size.max(1)
+        {
+            return;
+        }
+        if self
+            .otlp_flushing
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            self.otlp_flushing.store(false, Ordering::Release);
+            return;
+        };
+        let http = self.http.clone();
+        let otlp = self.otlp.clone();
+        let endpoint = t.otlp_endpoint.trim().to_string();
+        let flag = self.otlp_flushing.clone();
+        handle.spawn(async move {
+            let _ = export_otlp_batch(&http, &otlp, &endpoint).await;
+            flag.store(false, Ordering::Release);
+        });
+    }
+}
+
+async fn export_otlp_batch(
+    http: &Client,
+    otlp: &zenko_core::OtlpTraceCollector,
+    endpoint: &str,
+) -> zenko_core::OtlpFlushReport {
+    let Some((count, payload)) = otlp.snapshot_export_batch() else {
+        return zenko_core::OtlpFlushReport {
+            ok: true,
+            exported_spans: 0,
+            endpoint: endpoint.to_string(),
+            status_code: Some(200),
+            error: None,
+        };
+    };
+    let traceparent = otlp.w3c_traceparent_for("otlp.export");
+    let res = http
+        .post(endpoint)
+        .timeout(Duration::from_secs(zenko_core::OTLP_EXPORT_TIMEOUT_SECS))
+        .header("content-type", "application/json")
+        .header("traceparent", traceparent)
+        .json(&payload)
+        .send()
+        .await;
+    match res {
+        Ok(resp) => {
+            let code = resp.status().as_u16();
+            match resp.status().is_success() {
+                true => {
+                    otlp.ack_exported(count);
+                    zenko_core::OtlpFlushReport {
+                        ok: true,
+                        exported_spans: count,
+                        endpoint: endpoint.to_string(),
+                        status_code: Some(code),
+                        error: None,
+                    }
+                }
+                false => zenko_core::OtlpFlushReport {
+                    ok: false,
+                    exported_spans: 0,
+                    endpoint: endpoint.to_string(),
+                    status_code: Some(code),
+                    error: Some(format!("OTLP endpoint returned HTTP {code}")),
+                },
+            }
+        }
+        Err(e) => zenko_core::OtlpFlushReport {
+            ok: false,
+            exported_spans: 0,
+            endpoint: endpoint.to_string(),
+            status_code: None,
+            error: Some(e.to_string()),
+        },
+    }
+}
+
+impl AgentRuntime {
 
     /// Builds a live Tool Lattice & Health telemetry report surfacing the read cache, Bayesian
     /// tool circuit breakers, learned jargon aliases, transition graph, and MCP schema pins.

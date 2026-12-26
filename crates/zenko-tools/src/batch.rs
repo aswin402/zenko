@@ -106,6 +106,31 @@ pub fn compute_batch_dag_waves(calls: &[BatchToolCallItem]) -> Vec<Vec<usize>> {
     waves.into_iter().filter(|w| !w.is_empty()).collect()
 }
 
+/// Computes exact per-step prerequisite indices `deps[i]` (sorted producer indices `< i` whose
+/// `bind_as` variable is referenced in `calls[i].args`) for dynamic ready-frontier DAG dispatch
+/// without synchronous level-barriers.
+pub fn compute_batch_dag_deps(calls: &[BatchToolCallItem]) -> Vec<Vec<usize>> {
+    let mut producer_of: HashMap<&str, usize> = HashMap::new();
+    let mut deps: Vec<Vec<usize>> = Vec::with_capacity(calls.len());
+    for (idx, item) in calls.iter().enumerate() {
+        let mut step_deps: Vec<usize> = Vec::new();
+        for var_name in referenced_template_vars(&item.args) {
+            if let Some(&prod_idx) = producer_of.get(var_name.as_str())
+                && prod_idx < idx
+                && !step_deps.contains(&prod_idx)
+            {
+                step_deps.push(prod_idx);
+            }
+        }
+        step_deps.sort_unstable();
+        deps.push(step_deps);
+        if let Some(ref bind) = item.bind_as {
+            producer_of.insert(bind.as_str(), idx);
+        }
+    }
+    deps
+}
+
 fn json_contains_template(val: &Value) -> bool {
     match val {
         Value::String(s) => s.contains("${"),
@@ -116,7 +141,7 @@ fn json_contains_template(val: &Value) -> bool {
 }
 
 /// Pure-Rust zero-regex deterministic output projection for dataflow `batch_tools` steps.
-/// Supports `raw`, `lines`, `first_line`, `paths`, `contains:<needle>`, `head:<n>`, and `tail:<n>`.
+/// Supports `raw`, `lines`, `first_line`, `paths`, `len`, `contains:<needle>`, `head:<n>`, `tail:<n>`, and `json:<path>`.
 pub fn extract_step_output(raw: &str, expr: Option<&str>) -> String {
     let Some(spec) = expr.map(str::trim).filter(|s| !s.is_empty()) else {
         return cap_var_bytes(raw);
@@ -124,6 +149,7 @@ pub fn extract_step_output(raw: &str, expr: Option<&str>) -> String {
     let lower = spec.to_ascii_lowercase();
     let result = match lower.as_str() {
         "raw" => raw.to_string(),
+        "len" | "len()" => compute_projected_len(raw).to_string(),
         "first_line" => raw
             .lines()
             .map(str::trim)
@@ -281,6 +307,23 @@ fn interpolate_string_templates(input: &str, vars: &HashMap<String, String>) -> 
     out
 }
 
+fn compute_projected_len(val: &str) -> usize {
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+        return match parsed {
+            Value::Array(a) => a.len(),
+            Value::Object(m) => m.len(),
+            Value::String(s) => s.chars().count(),
+            Value::Null => 0,
+            Value::Bool(_) | Value::Number(_) => 1,
+        };
+    }
+    trimmed.lines().filter(|l| !l.trim().is_empty()).count()
+}
+
 fn resolve_template_expr(expr: &str, vars: &HashMap<String, String>) -> Option<String> {
     if let Some(exact) = vars.get(expr) {
         return Some(exact.clone());
@@ -310,6 +353,7 @@ fn resolve_template_expr(expr: &str, vars: &HashMap<String, String>) -> Option<S
                 .count()
                 .to_string(),
         ),
+        "len" | "len()" => Some(compute_projected_len(val).to_string()),
         _ => {
             if let Some(jpath) = sel.strip_prefix("json:") {
                 return Some(extract_json_path(val, jpath.trim()));
@@ -1095,5 +1139,59 @@ mod tests {
         );
         assert_eq!(resolved["tag"], "v1");
         assert_eq!(resolved["second_name"], "beta");
+    }
+
+    #[test]
+    fn dynamic_dag_deps_and_len_projection_work_cleanly() {
+        let calls = vec![
+            BatchToolCallItem {
+                tool: "read_file".into(),
+                args: json!({ "path": "fast.json" }),
+                bind_as: Some("fast".into()),
+                quiet: true,
+                extract: None,
+            },
+            BatchToolCallItem {
+                tool: "read_file".into(),
+                args: json!({ "path": "slow.json" }),
+                bind_as: Some("slow".into()),
+                quiet: true,
+                extract: None,
+            },
+            BatchToolCallItem {
+                tool: "shell_exec".into(),
+                args: json!({ "command": "echo ${fast.len()}" }),
+                bind_as: Some("fast_out".into()),
+                quiet: false,
+                extract: None,
+            },
+            BatchToolCallItem {
+                tool: "shell_exec".into(),
+                args: json!({ "command": "echo ${fast_out} ${slow.len}" }),
+                bind_as: None,
+                quiet: false,
+                extract: None,
+            },
+        ];
+        // Step 2 depends ONLY on step 0 (does NOT wait for slow step 1); step 3 depends on [1, 2].
+        let deps = compute_batch_dag_deps(&calls);
+        assert_eq!(deps, vec![vec![], vec![], vec![0], vec![1, 2]]);
+
+        let mut vars = HashMap::new();
+        vars.insert("arr".into(), r#"[1, 2, 3, 4]"#.into());
+        vars.insert("obj".into(), r#"{"a":1,"b":2}"#.into());
+        vars.insert("lines".into(), "src/a.rs\nsrc/b.rs\n\nsrc/c.rs".into());
+        let resolved = interpolate_args_templates(
+            json!({
+                "arr_len": "${arr.len()}",
+                "obj_len": "${obj.len}",
+                "line_len": "${lines.len()}"
+            }),
+            &vars,
+        );
+        assert_eq!(resolved["arr_len"], "4");
+        assert_eq!(resolved["obj_len"], "2");
+        assert_eq!(resolved["line_len"], "3");
+        assert_eq!(extract_step_output(r#"[10,20,30]"#, Some("len()")), "3");
     }
 }

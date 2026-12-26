@@ -487,24 +487,70 @@ impl ToolBatchBridge for RuntimeBatchBridge {
             return Ok(outcomes);
         }
 
-        // Topological DAG Wave-Parallel Code-Mode: independent steps run in parallel waves
-        // via the 3-state lock-partitioned scheduler even when downstream steps consume `${var}`!
-        let dag_waves = zenko_tools::batch::compute_batch_dag_waves(&req.calls);
+        // Dynamic Ready-Frontier DAG Scheduler (zero synchronous level-barriers):
+        // Unblocks any dependent step the millisecond its own `${var}` producers complete,
+        // while preserving 3-state lock algebra (`Shared` / disjoint `Keyed` / exclusive `Global`)
+        // and causal read-after-write / write-after-read ordering.
+        let deps = zenko_tools::batch::compute_batch_dag_deps(&req.calls);
+        let mut in_degree: Vec<usize> = deps.iter().map(Vec::len).collect();
+        let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); total];
+        let mut ready: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+        for (idx, step_deps) in deps.iter().enumerate() {
+            if step_deps.is_empty() {
+                ready.insert(idx);
+            } else {
+                for &prod in step_deps {
+                    dependents[prod].push(idx);
+                }
+            }
+        }
+
+        struct PreparedStep {
+            tc: ToolCall,
+            was_coerced: bool,
+            mode: ToolConcurrency,
+            extract: Option<String>,
+            bind_as: Option<String>,
+            quiet: bool,
+        }
+
         let mut items_by_idx: Vec<Option<zenko_core::BatchToolCallItem>> =
             req.calls.into_iter().map(Some).collect();
+        let mut prepared: Vec<Option<PreparedStep>> = (0..total).map(|_| None).collect();
         let mut slots: Vec<Option<BatchToolStepOutcome>> = vec![None; total];
+        let mut completed_count = 0usize;
 
-        for wave_indices in dag_waves {
+        let mut in_flight_shared = 0usize;
+        let mut in_flight_keys: HashSet<zenko_core::ResourceLockKey> = HashSet::new();
+        let mut in_flight_global = false;
+        let max_parallel = MAX_PARALLEL_TOOLS.max(1);
+
+        let mut join_set: tokio::task::JoinSet<(
+            usize,
+            ToolCall,
+            ToolConcurrency,
+            Option<String>,
+            Option<String>,
+            bool,
+            Result<ExecutedToolCall>,
+        )> = tokio::task::JoinSet::new();
+
+        while completed_count < total {
             if cancel.is_cancelled() {
+                join_set.abort_all();
                 return Err(ZenkoError::Cancelled);
             }
-            let mut allowed: Vec<(usize, ToolCall, Option<String>, Option<String>, bool)> =
-                Vec::with_capacity(wave_indices.len());
-            let mut coerced_call_ids: std::collections::HashSet<String> =
-                std::collections::HashSet::new();
 
-            for idx in wave_indices {
+            // Prepare any newly unblocked steps once; resolve scope denials immediately so their
+            // dependents unblock cleanly without consuming a worker slot.
+            let mut newly_denied: Vec<usize> = Vec::new();
+            let ready_snapshot: Vec<usize> = ready.iter().copied().collect();
+            for idx in ready_snapshot {
+                if prepared[idx].is_some() {
+                    continue;
+                }
                 let Some(item) = items_by_idx[idx].take() else {
+                    ready.remove(&idx);
                     continue;
                 };
                 let tool_name = zenko_core::resolve_tool_name_alias(&item.tool).to_string();
@@ -514,11 +560,9 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                 let (coerced_args, was_coerced) =
                     rt.coerce_tool_call_args_tracked(&tool_name, interpolated);
                 let call_id = format!("batch_{}_{}", idx, new_id());
-                if was_coerced {
-                    coerced_call_ids.insert(call_id.clone());
-                }
                 let tc = ToolCall::new(call_id, tool_name, coerced_args);
                 if let Err(denied) = scope.permits_invocation(&tc.name, &tc.arguments) {
+                    ready.remove(&idx);
                     slots[idx] = Some(BatchToolStepOutcome {
                         index: idx,
                         tool: tc.name,
@@ -536,36 +580,92 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                         shunt_tokens_saved: 0,
                         ccr_recovery: false,
                     });
+                    completed_count += 1;
+                    newly_denied.push(idx);
                 } else {
-                    allowed.push((idx, tc, item.extract, item.bind_as, item.quiet));
+                    let mode = rt.classify_tool_call(&cfg, scope.permission, &tc);
+                    prepared[idx] = Some(PreparedStep {
+                        tc,
+                        was_coerced,
+                        mode,
+                        extract: item.extract,
+                        bind_as: item.bind_as,
+                        quiet: item.quiet,
+                    });
+                }
+            }
+            for done_idx in newly_denied {
+                for &dep_idx in &dependents[done_idx] {
+                    in_degree[dep_idx] = in_degree[dep_idx].saturating_sub(1);
+                    if in_degree[dep_idx] == 0 {
+                        ready.insert(dep_idx);
+                    }
                 }
             }
 
-            if allowed.is_empty() {
-                continue;
-            }
-            let calls_only: Vec<ToolCall> =
-                allowed.iter().map(|(_, tc, _, _, _)| tc.clone()).collect();
-            let coerced_ids = Arc::new(coerced_call_ids);
-            let executed = execute_tool_waves(
-                calls_only,
-                MAX_PARALLEL_TOOLS,
-                |tc| rt.classify_tool_call(&cfg, scope.permission, tc),
-                |tc| {
-                    let rt_c = rt.clone();
-                    let cfg_c = cfg.clone();
-                    let ctx_c = ctx.clone();
-                    let cancel_c = cancel.clone();
-                    let perm = scope.permission;
-                    let pre_coerced = coerced_ids.contains(&tc.id);
-                    async move {
-                        rt_c.execute_single_tool_call_with_options(
+            // Dispatch compatible ready steps in deterministic ascending index order up to
+            // `max_parallel`, respecting causal lock barriers (`Shared` vs `Keyed` vs `Global`).
+            let mut deferred_shared = false;
+            let mut deferred_keyed = false;
+            let mut deferred_global = false;
+            let mut launched_ids: Vec<usize> = Vec::new();
+
+            for &idx in &ready {
+                let in_flight_total = in_flight_shared
+                    + in_flight_keys.len()
+                    + usize::from(in_flight_global);
+                if in_flight_total >= max_parallel || in_flight_global || deferred_global {
+                    break;
+                }
+                let Some(prep) = prepared[idx].as_ref() else {
+                    continue;
+                };
+                let can_launch = match &prep.mode {
+                    ToolConcurrency::Shared => {
+                        in_flight_keys.is_empty() && !deferred_keyed
+                    }
+                    ToolConcurrency::Keyed(k) => {
+                        in_flight_shared == 0
+                            && !in_flight_keys.contains(k)
+                            && !deferred_shared
+                    }
+                    ToolConcurrency::Global => in_flight_total == 0 && !deferred_shared && !deferred_keyed,
+                };
+                if !can_launch {
+                    match &prep.mode {
+                        ToolConcurrency::Shared => deferred_shared = true,
+                        ToolConcurrency::Keyed(_) => deferred_keyed = true,
+                        ToolConcurrency::Global => deferred_global = true,
+                    }
+                    continue;
+                }
+                let Some(step) = prepared[idx].take() else {
+                    continue;
+                };
+                launched_ids.push(idx);
+                match &step.mode {
+                    ToolConcurrency::Shared => in_flight_shared += 1,
+                    ToolConcurrency::Keyed(k) => {
+                        in_flight_keys.insert(k.clone());
+                    }
+                    ToolConcurrency::Global => in_flight_global = true,
+                }
+                let rt_c = rt.clone();
+                let cfg_c = cfg.clone();
+                let ctx_c = ctx.clone();
+                let cancel_c = cancel.clone();
+                let perm = scope.permission;
+                let tc_for_exec = step.tc.clone();
+                let pre_coerced = step.was_coerced;
+                join_set.spawn(async move {
+                    let res = rt_c
+                        .execute_single_tool_call_with_options(
                             &cfg_c,
                             &ctx_c.session_id,
                             perm,
                             &ctx_c,
                             ctx_c.headless_no_wait,
-                            tc,
+                            tc_for_exec,
                             crate::tool_router::DispatchOptions {
                                 pre_coerced,
                                 skip_deferred_activation: true,
@@ -573,31 +673,74 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                             },
                             &cancel_c,
                         )
-                        .await
-                    }
-                },
-            )
-            .await?;
+                        .await;
+                    (idx, step.tc, step.mode, step.extract, step.bind_as, step.quiet, res)
+                });
+            }
+            for idx in launched_ids {
+                ready.remove(&idx);
+            }
 
-            for ((idx, tc, extract_opt, bind_as, quiet), exec) in allowed.into_iter().zip(executed) {
-                let shell_command = match exec.tool_name.as_str() == TOOL_SHELL_EXEC {
-                    true => tc
-                        .arguments
-                        .get("command")
-                        .and_then(Value::as_str)
-                        .map(String::from),
-                    false => None,
-                };
-                slots[idx] = Some(finalize_step(
-                    idx,
-                    exec,
-                    shell_command,
-                    extract_opt.as_deref(),
-                    bind_as,
-                    quiet,
-                    &mut bound_vars,
-                    &mut bound_taints,
-                ));
+            if join_set.is_empty() {
+                if !ready.is_empty() {
+                    // Defensive progress guard: should never happen since `in_flight_total == 0`
+                    // allows any mode to launch, but prevents any theoretical spin.
+                    continue;
+                }
+                break;
+            }
+
+            match join_set.join_next().await {
+                Some(Ok((idx, tc, mode, extract_opt, bind_as, quiet, exec_res))) => {
+                    match mode {
+                        ToolConcurrency::Shared => {
+                            in_flight_shared = in_flight_shared.saturating_sub(1);
+                        }
+                        ToolConcurrency::Keyed(k) => {
+                            in_flight_keys.remove(&k);
+                        }
+                        ToolConcurrency::Global => in_flight_global = false,
+                    }
+                    let exec = match exec_res {
+                        Ok(ex) => ex,
+                        Err(e) => {
+                            join_set.abort_all();
+                            return Err(e);
+                        }
+                    };
+                    let shell_command = match exec.tool_name.as_str() == TOOL_SHELL_EXEC {
+                        true => tc
+                            .arguments
+                            .get("command")
+                            .and_then(Value::as_str)
+                            .map(String::from),
+                        false => None,
+                    };
+                    slots[idx] = Some(finalize_step(
+                        idx,
+                        exec,
+                        shell_command,
+                        extract_opt.as_deref(),
+                        bind_as,
+                        quiet,
+                        &mut bound_vars,
+                        &mut bound_taints,
+                    ));
+                    completed_count += 1;
+                    for &dep_idx in &dependents[idx] {
+                        in_degree[dep_idx] = in_degree[dep_idx].saturating_sub(1);
+                        if in_degree[dep_idx] == 0 {
+                            ready.insert(dep_idx);
+                        }
+                    }
+                }
+                Some(Err(join_err)) => {
+                    join_set.abort_all();
+                    return Err(ZenkoError::Tool(format!(
+                        "batch DAG worker failed: {join_err}"
+                    )));
+                }
+                None => break,
             }
         }
 

@@ -237,6 +237,10 @@ pub async fn shutdown_runtime(
     runtime.jobs.stop_all().await;
     let local_entries = runtime.config().provider.local_runtimes;
     let _ = runtime.local_runtimes.stop_active(&local_entries).await;
+    let telemetry_cfg = runtime.config().telemetry;
+    if telemetry_cfg.enabled && !telemetry_cfg.otlp_endpoint.trim().is_empty() {
+        let _ = runtime.flush_otlp_traces(None).await;
+    }
     let stopped_entry = emit_hono_line(
         LogDirection::Out,
         LogChannel::System,

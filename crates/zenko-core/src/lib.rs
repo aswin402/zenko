@@ -4,6 +4,7 @@ pub mod config;
 pub mod constants;
 pub mod error;
 pub mod logger;
+pub mod otlp;
 pub mod redact;
 pub mod registry;
 pub mod resource_scope;
@@ -21,6 +22,7 @@ pub use config::*;
 pub use constants::*;
 pub use error::{Result, ZenkoError};
 pub use logger::*;
+pub use otlp::*;
 pub use redact::{
     contains_high_confidence_secret, sanitize_untrusted_markup, scrub_json, scrub_secrets,
 };

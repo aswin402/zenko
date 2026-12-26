@@ -2270,6 +2270,19 @@ pub const SECURITY_AUDIT_GENESIS_HASH: &str =
 pub const SECURITY_AUDIT_LOG_FILENAME: &str = "security_audit.jsonl";
 pub const SECURITY_AUDIT_MAX_MEMORY_ENTRIES: usize = 2_048;
 
+// ── Wave 3: Proxy-Free UTCP, Ready-Frontier Batch DAG, Path-Aware Prefetch & OTLP Telemetry ──
+pub const UTCP_TOOL_PREFIX: &str = "utcp__";
+pub const UTCP_DEFAULT_TIMEOUT_SECS: u64 = 20;
+pub const UTCP_MAX_TOOLS_PER_SOURCE: usize = 64;
+pub const UTCP_MAX_RESPONSE_BYTES: usize = 262_144;
+pub const UTCP_KV_CATALOG_PREFIX: &str = "utcp_catalog_v1:";
+pub const TOOL_PREFETCH_MAX_EXTRACTED_PATHS: usize = 2;
+pub const OTLP_DEFAULT_SERVICE_NAME: &str = "zenko";
+pub const OTLP_SCOPE_NAME: &str = "zenko.telemetry";
+pub const OTLP_MAX_BUFFERED_SPANS: usize = 512;
+pub const OTLP_DEFAULT_AUTO_FLUSH_BATCH: usize = 32;
+pub const OTLP_EXPORT_TIMEOUT_SECS: u64 = 10;
+
 // ── Durable Tool Intelligence Persistence, Co-Invocation Graph & Argument Resource Scope ──
 pub const TOOL_HEALTH_PERSIST_HALFLIFE_HOURS: f64 = 12.0;
 pub const TOOL_HEALTH_PERSIST_RESET_STRIKES_HOURS: f64 = 1.0;

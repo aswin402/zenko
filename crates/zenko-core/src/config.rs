@@ -1830,6 +1830,61 @@ impl Default for ToastNotificationsConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UtcpSourceConfig {
+    pub name: String,
+    /// HTTP(S) discovery URL serving a UTCP JSON manual (e.g. `http://127.0.0.1:9000/.well-known/utcp`).
+    pub discovery_url: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_utcp_timeout_secs")]
+    pub timeout_secs: u64,
+    /// Fail-closed default (`false`): CLI call templates only execute if explicitly opted in by the user.
+    #[serde(default)]
+    pub allow_cli_templates: bool,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    /// Maps HTTP header name -> SecretVault key name so API tokens never appear in `zenko.toml`.
+    #[serde(default)]
+    pub vault_header_keys: BTreeMap<String, String>,
+}
+
+fn default_utcp_timeout_secs() -> u64 {
+    crate::UTCP_DEFAULT_TIMEOUT_SECS
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TelemetryConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Optional OTLP/HTTP JSON traces endpoint (e.g. `http://127.0.0.1:4318/v1/traces`).
+    #[serde(default)]
+    pub otlp_endpoint: String,
+    #[serde(default = "default_otlp_service_name")]
+    pub service_name: String,
+    #[serde(default = "default_otlp_auto_flush_batch")]
+    pub auto_flush_batch_size: usize,
+}
+
+fn default_otlp_service_name() -> String {
+    crate::OTLP_DEFAULT_SERVICE_NAME.to_string()
+}
+
+fn default_otlp_auto_flush_batch() -> usize {
+    crate::OTLP_DEFAULT_AUTO_FLUSH_BATCH
+}
+
+impl Default for TelemetryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            otlp_endpoint: String::new(),
+            service_name: default_otlp_service_name(),
+            auto_flush_batch_size: default_otlp_auto_flush_batch(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ZenkoConfig {
     #[serde(default)]
@@ -1866,6 +1921,10 @@ pub struct ZenkoConfig {
     pub lsp: LspConfig,
     #[serde(default)]
     pub mcp_servers: Vec<McpServerConfig>,
+    #[serde(default)]
+    pub utcp_sources: Vec<UtcpSourceConfig>,
+    #[serde(default)]
+    pub telemetry: TelemetryConfig,
     #[serde(default)]
     pub skills: SkillsConfig,
     #[serde(default)]
