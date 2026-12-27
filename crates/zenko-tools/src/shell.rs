@@ -581,8 +581,8 @@ impl Tool for ShellExecTool {
                                 supervisor.enable_completion_notify(&latest.id);
                                 Ok(ToolOutput {
                                     content: format!(
-                                        "Command still running after {wait_secs}s — auto-backgrounded as job `{}` (pid={:?}). Log: {}\nYou will be notified when it finishes, or use `job_wait` / `job_read` / `job_stop`.",
-                                        latest.id, latest.pid, latest.log_path
+                                        "Command still running after {wait_secs}s — auto-backgrounded as job `{}` (pid={:?}). Log: {}\nYou will be notified when it finishes, or inspect via `invoke_tool(tool=\"job_tool\", args={{\"action\":\"wait\"|\"read\"|\"stop\",\"job_id\":\"{}\"}})`.",
+                                        latest.id, latest.pid, latest.log_path, latest.id
                                     ),
                                     is_error: false,
                                     diff: None,

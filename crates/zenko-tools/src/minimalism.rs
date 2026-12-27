@@ -1744,6 +1744,31 @@ impl Tool for CodeMinimalismTool {
         match action {
             CodeMinimalismAction::AuditDiff => {
                 let staged = args.get("staged").and_then(Value::as_bool).unwrap_or(false);
+                let ws_check = ws.clone();
+                let in_git_repo = tokio::task::spawn_blocking(move || {
+                    Command::new("git")
+                        .args(["rev-parse", "--is-inside-work-tree"])
+                        .current_dir(&ws_check)
+                        .output()
+                        .ok()
+                        .is_some_and(|o| {
+                            o.status.success()
+                                && String::from_utf8_lossy(&o.stdout).trim() == "true"
+                        })
+                })
+                .await
+                .unwrap_or(false);
+                if !in_git_repo {
+                    return Ok(ToolOutput {
+                        content: format!(
+                            "Diff Minimalism Audit skipped: `{}` is not inside a git worktree (use `code_minimalism(action=\"audit_repo\")` to inspect files directly).",
+                            ws.display()
+                        ),
+                        is_error: false,
+                        diff: None,
+                        metadata: Some(json!({ "in_git_repo": false })),
+                    });
+                }
                 let report = tokio::task::spawn_blocking(move || {
                     audit_git_diff_minimalism(&ws, staged)
                 })

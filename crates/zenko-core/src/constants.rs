@@ -1836,6 +1836,10 @@ pub const TOOL_NAME_ALIASES: &[(&str, &str)] = &[
     ("svg_tool", TOOL_ZSTUDIO),
     ("image_studio", TOOL_ZSTUDIO),
     ("video_studio", TOOL_ZSTUDIO),
+    ("3d_studio", TOOL_ZSTUDIO),
+    ("3d_model", TOOL_ZSTUDIO),
+    ("model_3d", TOOL_ZSTUDIO),
+    ("create_3d", TOOL_ZSTUDIO),
     ("data", TOOL_ZDATA),
     ("data_tool", TOOL_ZDATA),
     ("analytics", TOOL_ZDATA),
@@ -1900,6 +1904,9 @@ pub const TOOL_PARAM_KEY_ALIASES: &[(&str, &str)] = &[
     ("replace_string", "new_text"),
     ("input", "patch"),
     ("task_id", "id"),
+    ("plan", "steps"),
+    ("step", "title"),
+    ("task", "title"),
 ];
 
 /// Universal router-level meta-keys permitted on tool payloads even when omitted from individual
@@ -2664,9 +2671,11 @@ pub const TOOL_CONCEPT_CLUSTERS: &[&[&str]] = &[
     &["notify", "notification", "notifications", "send", "post", "message", "messages", "alert", "broadcast", "ping"],
     // 34: Read-only SQL / inspection intent (distinct from DDL migrations / dropping tables!)
     &["readonly", "select", "rows", "records", "peek", "inspect", "read", "safe"],
-    // 35: Visual media, SVG, diagrams, motion graphics, HTML-to-image/video (ZStudio)
+    // 35: Visual media, 3D modeling/CAD/PBR, SVG, diagrams, motion graphics, HTML-to-image/video (ZStudio)
     &[
-        "zstudio", "studio", "video", "videos", "mp4", "webm", "gif", "apng", "webp", "animation",
+        "zstudio", "studio", "3d", "glb", "gltf", "stl", "obj", "mesh", "meshes", "cad",
+        "model", "sculpture", "turntable", "pbr", "sdf", "csg", "wireframe", "extrude",
+        "video", "videos", "mp4", "webm", "gif", "apng", "webp", "animation",
         "animate", "motion", "svg", "svgs", "vector", "poster", "banner", "thumbnail",
         "storyboard", "flowchart", "sequence", "erd", "mindmap", "voiceover", "caption",
         "captions", "waveform", "visualizer", "tailwind", "render", "visual", "media",
@@ -2774,7 +2783,31 @@ pub const READ_LESS_FAIL_SUBSTRS: &[&str] = &[
     "traceback (most recent",
     "permission denied",
     "error ts",
+    "modulenotfounderror",
+    "importerror",
+    "syntaxerror",
+    "typeerror",
+    "valueerror",
+    "runtimeerror",
+    "keyerror",
+    "attributeerror",
+    "filenotfounderror",
+    "indexerror",
+    "nameerror",
+    "oserror",
+    "zerodivisionerror",
+    "exception:",
+    "no such file",
+    "command not found",
+    "cannot find",
 ];
+pub const READ_LESS_TRACEBACK_HEADERS: &[&str] = &[
+    "traceback (most recent",
+    "stack backtrace:",
+    "panicked at",
+];
+pub const PLAN_STEP_TITLE_KEYS: &[&str] = &["title", "step", "name", "task", "label"];
+pub const TOOL_SCHEMA_HINT_MAX_ITEM_PROPS: usize = 4;
 pub const READ_LESS_SUMMARY_PREFIXES: &[&str] = &[
     "test result:",
     "failures:",
@@ -4511,6 +4544,10 @@ pub const TOOL_INPUT_EXAMPLES: &[(&str, &str)] = &[
         r#"{"action":"batch","tasks":[{"id":"t1","title":"Fix parser","status":"in_progress"}]}"#,
     ),
     (
+        TOOL_PLAN_UPDATE,
+        r#"{"goal":"Build and verify feature","steps":[{"id":"s1","title":"Implement change","status":"in_progress"},{"id":"s2","title":"Run verification","status":"pending"}]}"#,
+    ),
+    (
         TOOL_ZPOWERS,
         r#"{"action":"fast_track","reason":"1-line bug fix"}"#,
     ),
@@ -4557,7 +4594,7 @@ pub fn lookup_tool_input_example(tool_name: &str) -> Option<&'static str> {
         })
 }
 pub const APPLY_PATCH_BLOCK_ANCHOR_MIN_SIMILARITY: f64 = 0.80;
-pub const SPECIALIZED_DOMAINS_INDEX_POLICY: &str = "specialized_domains_index: On-demand deferred suites via `tool_search(query)` + `invoke_tool(tool, args)`: browser (`zbrowser`), PDF/office docs (`zcraft`), SVG/image/motion (`zstudio`), SQL/data science (`zdata`), sidebar widgets (`widget_tool`), web research (`research_vault`, `zcrawl`, `web_fetch`), host apps (`host_env`, `desktop_open`), diagrams/graphs (`arch_map`, `knowledge_graph`), skills (`skill_compile`, `skill_eval`, `skill_manage`), git/LSP/refactor (`git_tool`, `lsp_tool`, `code_refactor`), memory/brain (`memory_tool`, `project_brain`, `knowledge_catalog`).";
+pub const SPECIALIZED_DOMAINS_INDEX_POLICY: &str = "specialized_domains_index: On-demand deferred suites via `tool_search(query)` + `invoke_tool(tool, args)`: browser (`zbrowser`), PDF/office docs (`zcraft`), 3D models/GLB/STL/OBJ/CAD/SVG/image/motion/video (`zstudio`), SQL/data science (`zdata`), sidebar widgets (`widget_tool`), web research (`research_vault`, `zcrawl`, `web_fetch`), host apps (`host_env`, `desktop_open`), diagrams/graphs (`arch_map`, `knowledge_graph`), skills (`skill_compile`, `skill_eval`, `skill_manage`), git/LSP/refactor (`git_tool`, `lsp_tool`, `code_refactor`), memory/brain (`memory_tool`, `project_brain`, `knowledge_catalog`).";
 pub const ORCH_STAGE_MODEL_BOOSTER: &str = "model_booster";
 pub const IPC_METHOD_MODEL_RELIABILITY: &str = "models.reliability";
 // Deterministic Self-Improvement Benchmark & Regression Eval Harness

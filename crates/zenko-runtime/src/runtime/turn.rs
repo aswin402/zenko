@@ -3710,6 +3710,14 @@ impl AgentRuntime {
                 if done.was_coerced {
                     turn_json_coercions = turn_json_coercions.saturating_add(1);
                 }
+                let batch_made_progress = eff_tool_name == TOOL_BATCH_TOOLS
+                    && done
+                        .output
+                        .metadata
+                        .as_ref()
+                        .and_then(|m| m.get("succeeded"))
+                        .and_then(Value::as_u64)
+                        .is_some_and(|n| n > 0);
                 let batch_had_partial_failure = eff_tool_name == TOOL_BATCH_TOOLS
                     && done
                         .output
@@ -3719,6 +3727,8 @@ impl AgentRuntime {
                         .and_then(Value::as_u64)
                         .is_some_and(|n| n > 0);
                 let effective_is_error = done.output.is_error || batch_had_partial_failure;
+                let guard_is_error = done.output.is_error
+                    || (batch_had_partial_failure && !batch_made_progress);
                 if !was_phase_redirect {
                     match effective_is_error {
                         true => {
@@ -3942,10 +3952,11 @@ impl AgentRuntime {
                 {
                     let had_p90_redirect = orch.guard.p90_redirect_triggered();
                     let phase_before_outcome = orch.guard.phase();
+                    let verified_before_outcome = orch.guard.verification_ran();
                     match orch.guard.record_tool_outcome(
                         &done.tool_name,
                         &done.arguments,
-                        effective_is_error,
+                        guard_is_error,
                         &done.output.content,
                         done.output.metadata.as_ref(),
                     ) {
@@ -4004,7 +4015,12 @@ impl AgentRuntime {
                                     .get("command")
                                     .and_then(Value::as_str)
                                     .unwrap_or("");
-                                if crate::orchestrator::is_verification_command(cmd) {
+                                let substantive_verified = !done.output.is_error
+                                    && !verified_before_outcome
+                                    && orch.guard.verification_ran();
+                                if crate::orchestrator::is_verification_command(cmd)
+                                    || substantive_verified
+                                {
                                     crate::zpowers::record_verification_if_materialized(
                                         &zpowers_ws,
                                         &zpowers_sid,

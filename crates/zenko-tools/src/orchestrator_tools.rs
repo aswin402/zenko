@@ -322,7 +322,7 @@ impl Tool for PlanUpdateTool {
                         }
                     }
                 },
-                "required": ["goal", "steps"]
+                "required": ["steps"]
             }),
             risk: RiskLevel::Safe,
         }
@@ -334,16 +334,9 @@ impl Tool for PlanUpdateTool {
         args: Value,
         _cancel: CancellationToken,
     ) -> Result<ToolOutput> {
-        let goal = args
-            .get("goal")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| ZenkoError::Tool("missing `goal`".into()))?
-            .to_string();
-
         let raw_steps = args
             .get("steps")
+            .or_else(|| args.get("plan"))
             .and_then(Value::as_array)
             .ok_or_else(|| ZenkoError::Tool("missing `steps` array".into()))?;
 
@@ -352,10 +345,12 @@ impl Tool for PlanUpdateTool {
             .take(ORCH_PLAN_MAX_STEPS)
             .enumerate()
             .filter_map(|(idx, v)| {
-                let title = v.get("title").and_then(Value::as_str)?.trim().to_string();
-                if title.is_empty() {
-                    return None;
-                }
+                let title = zenko_core::PLAN_STEP_TITLE_KEYS
+                    .iter()
+                    .find_map(|key| v.get(*key).and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?
+                    .to_string();
                 let id = v
                     .get("id")
                     .and_then(Value::as_str)
@@ -386,9 +381,17 @@ impl Tool for PlanUpdateTool {
 
         if steps.is_empty() {
             return Ok(ToolOutput::err(
-                "provide at least 1 valid plan step with `id` and `title`",
+                "provide at least 1 valid plan step with `title` (and optional `id`, `status`)",
             ));
         }
+
+        let goal = args
+            .get("goal")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| steps[0].title.clone());
 
         let plan = ExecutionPlan {
             id: new_id(),

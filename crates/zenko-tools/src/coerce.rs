@@ -840,7 +840,11 @@ pub fn format_compact_schema_hint_for_invocation(
                     }
                 })
                 .unwrap_or_default();
-            format!("{name}{star}: {ty}{enum_hint}")
+            let item_hint = match ty {
+                "array" => format_array_item_object_hint(prop),
+                _ => String::new(),
+            };
+            format!("{name}{star}: {ty}{item_hint}{enum_hint}")
         })
         .collect();
 
@@ -861,6 +865,49 @@ pub fn format_compact_schema_hint_for_invocation(
         (Some(example), false) => format!("{base}\nExample: `{}`({example})", spec.name),
         (None, _) => base,
     }
+}
+
+/// Renders a compact nested object signature (`[{id*, title*, status}]`) when an array
+/// parameter declares object `items.properties`, eliminating second-turn schema guesswork.
+fn format_array_item_object_hint(prop: &Value) -> String {
+    let Some(items) = prop.get("items") else {
+        return String::new();
+    };
+    let Some(item_props) = items.get("properties").and_then(Value::as_object) else {
+        return String::new();
+    };
+    if item_props.is_empty() {
+        return String::new();
+    }
+    let item_req: HashSet<&str> = items
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let mut keys: Vec<(&str, bool)> = item_props
+        .keys()
+        .map(|k| (k.as_str(), item_req.contains(k.as_str())))
+        .collect();
+    keys.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| prop_priority_rank(a.0).cmp(&prop_priority_rank(b.0)))
+            .then_with(|| a.0.cmp(b.0))
+    });
+    let total = keys.len();
+    let max_items = zenko_core::TOOL_SCHEMA_HINT_MAX_ITEM_PROPS;
+    let shown: Vec<String> = keys
+        .into_iter()
+        .take(max_items)
+        .map(|(k, req)| match req {
+            true => format!("{k}*"),
+            false => k.to_string(),
+        })
+        .collect();
+    let extra = match total > max_items {
+        true => format!(", +{}", total - max_items),
+        false => String::new(),
+    };
+    format!("[{{{}{extra}}}]", shown.join(", "))
 }
 
 /// Pre-execution deterministic JSON Schema validator (runs AFTER `coerce_and_repair_args_for_tool`
@@ -1550,5 +1597,51 @@ mod tests {
         let err = validate_tool_arguments(&refund_spec, &coerced_mut)
             .expect_err("mutating out-of-range amount must fail loudly");
         assert!(err.contains("exceeds maximum 5000"), "{err}");
+    }
+
+    #[test]
+    fn plan_update_aliases_coerce_cleanly_and_schema_hints_include_array_item_keys() {
+        let plan_spec = ToolSpec {
+            name: zenko_core::TOOL_PLAN_UPDATE.into(),
+            description: "Update plan".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "goal": { "type": "string" },
+                    "steps": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string" },
+                                "title": { "type": "string" },
+                                "status": { "type": "string" }
+                            },
+                            "required": ["id", "title"]
+                        }
+                    }
+                },
+                "required": ["steps"]
+            }),
+            risk: RiskLevel::Safe,
+        };
+        let raw = json!({
+            "plan": [
+                { "step": "Generate mesh", "status": "in_progress" },
+                { "task": "Verify GLB", "status": "pending" }
+            ]
+        });
+        let (coerced, changed) = coerce_and_repair_args_tracked(raw, &plan_spec.parameters);
+        assert!(changed);
+        assert_eq!(coerced["steps"][0]["title"], json!("Generate mesh"));
+        assert_eq!(coerced["steps"][1]["title"], json!("Verify GLB"));
+        assert!(validate_tool_arguments(&plan_spec, &coerced).is_ok());
+
+        let err = validate_tool_arguments(&plan_spec, &json!({})).expect_err("missing steps");
+        assert!(
+            err.contains("steps*: array[{id*, title*, status}]"),
+            "array-of-object hint should surface item keys: {err}"
+        );
+        assert!(err.contains("Example:"), "plan_update example should be included: {err}");
     }
 }

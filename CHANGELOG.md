@@ -4,6 +4,26 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.336] - 2026-12-28
+
+Resolved all systemic bugs exposed by **session `01MAWDGWV2GWSPJD4PNXHZ4MCQ`** (native 3D tool discovery, bare `$HOME` foreign rule isolation, heredoc verification gate false rejections, circuit-breaker/P90 false escalations, `plan_update` schema hints & aliases, Read-Less Python traceback protection, non-git `code_minimalism` clarity, and full glTF 2.0 texture/hierarchy/animation rendering in `ZenkoModel3DViewer`).
+
+### 3D Discovery & Bare `$HOME` Rule Isolation (`crates/zenko-core/src/constants.rs`, `crates/zenko-memory/src/snapshot.rs`, `crates/zenko-runtime/src/tool_eval.rs`)
+- **Surfaced ZStudio 3D Engine on Turn 1 (`constants.rs`, `tool_eval.rs`):** Added `3D models/GLB/STL/OBJ/CAD` directly to `SPECIALIZED_DOMAINS_INDEX_POLICY`, added 3D/CAD/mesh/SDF/CSG/turntable terms to `zstudio`'s semantic search bucket and tool-name aliases (`3d_studio`, `3d_model`, `model_3d`, `create_3d`), and added a 3D recall eval benchmark case so 3D requests route immediately to native Rust `zstudio(action="create_3d")`.
+- **Isolated Bare Non-Repo `$HOME` Workspaces (`snapshot.rs`):** Updated `discover_repo_rules` to respect `is_non_repo_home_dir(&ws)` (matching `discover_nested_repo_docs`), loading only Zenko's `ZENKO.md` in bare `$HOME` so external IDE dotfiles (`~/AGENTS.md`, `~/CLAUDE.md`) never inject nonexistent skills (`superpowers-using-superpowers`) or broken CLI hooks (`graphify update .`).
+
+### Heredoc Verification Gate & Circuit-Breaker Hardening (`crates/zenko-runtime/src/orchestrator/guard.rs`, `crates/zenko-runtime/src/runtime/turn.rs`)
+- **Heredoc-Aware Shell Syntax Scanner (`guard.rs`, `turn.rs`):** Upgraded `scan_shell_syntax` into a quote- and heredoc-aware state machine (`<<'PY'`, `<<EOF`, `<<-END`) so Python/Node `>` comparison operators inside verification heredoc bodies never falsely trigger `is_shell_mutation_command` and block completed, verified turns at `verification_gate` (while still catching header redirections like `cat <<'EOF' > out.txt` and unquoted `$(...)` substitutions), and synced substantive post-edit verification passes into `zpowers/state.json`.
+- **Eliminated False Circuit-Breaker & P90 Escalations (`guard.rs`, `turn.rs`):** Stopped partial-success `batch_tools` calls (`succeeded > 0`) from incrementing consecutive error streaks, restricted the ZPowers 3-strike systematic debugging breaker (`phase=debug`) to post-mutation non-planning failures, reset P90 `same_tool_errors` counts once a tool achieves 2 consecutive recoveries, and skipped P90 loop-guard escalation once post-edit verification and all planned steps have already completed.
+
+### Schema Hints, `plan_update`, Read-Less Tracebacks & Tool Polish (`crates/zenko-tools/src/{coerce,orchestrator_tools,minimalism,shell}.rs`, `crates/zenko-runtime/src/read_less/mod.rs`)
+- **Array-of-Object Schema Hints & `plan_update` Ergonomics (`coerce.rs`, `orchestrator_tools.rs`, `constants.rs`):** Enhanced `format_compact_schema_hint_for_invocation` to display nested item keys (`steps*: array[{id*, title*, status}]`), added canonical `plan_update` input example and declarative parameter aliases (`plan`→`steps`, `step`/`task`→`title`), and made `plan_update.goal` default cleanly to the first step's title when omitted.
+- **Protected Tracebacks from `EngramBoilerplateTable` (`read_less/mod.rs`, `constants.rs`):** Added standard runtime exception markers to `READ_LESS_FAIL_SUBSTRS` and contiguous traceback-frame masking in `offload_repeating_boilerplate` so Python/Rust tracebacks and `ModuleNotFoundError` lines are never collapsed into `[engram_ref #k repeated boilerplate]`.
+- **Non-Git `code_minimalism` & Auto-Background Job Hints (`minimalism.rs`, `shell.rs`):** `code_minimalism(action="audit_diff")` now explicitly reports when the workspace is outside a git worktree instead of returning `0 file(s): +0 / -0 LOC`, and `shell_exec` auto-background hints reference `invoke_tool(tool="job_tool", ...)`.
+
+### WebGL2 glTF 2.0 Scene Hierarchy, UV Textures & Keyframe Animations (`webui/src/components/preview/ZenkoModel3DViewer.tsx`)
+- Upgraded the zero-dependency WebGL2 3D viewer to walk glTF `scenes` → `nodes` TRS/matrix hierarchies, decode `TEXCOORD_0` UVs and embedded `baseColorTexture` PNG/JPEG/WebP maps (with sRGB→linear decode, mipmaps, `doubleSided`, and `alphaMode` `MASK`/`BLEND`), and play live glTF node keyframe animations (`translation`/`rotation`/`scale`) with a toolbar animation Play/Pause toggle.
+
 ## [0.1.335] - 2026-12-27
 
 Unified the chat composer into a **single configurable Voice button** (`Voice Flow` / `Live Voice` / `Voice Recorder`), fixed all **session `01MAWA4NGHGYP8GYHBVTAPE0QH`** 3D & browser bugs (multi-material `.glb` preservation, shorthand `create_3d` schema, `CustomMesh`, zero-triangle guard, native WebKit sidecar discovery, and `eval_js` parameter aliases), and fully rebranded **Zenko Browser → ZBrowser**.

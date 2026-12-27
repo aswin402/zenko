@@ -949,8 +949,15 @@ impl ExecutionGuard {
             }
         }
 
+        let batch_made_progress = tool_name == TOOL_BATCH_TOOLS
+            && metadata
+                .and_then(|m| m.get("succeeded"))
+                .and_then(Value::as_u64)
+                .is_some_and(|n| n > 0);
+        let streak_is_error = is_error && !batch_made_progress;
+
         self.total_tool_calls = self.total_tool_calls.saturating_add(1);
-        match is_error {
+        match streak_is_error {
             true => {
                 self.consecutive_errors = self.consecutive_errors.saturating_add(1);
                 self.total_tool_errors = self.total_tool_errors.saturating_add(1);
@@ -1089,8 +1096,13 @@ impl ExecutionGuard {
             }
 
         // 4. Consecutive error streak & ZPowers 3-Strike Systematic Debugging Breaker
+        // Only escalate to ZPowers systematic debugging (`phase=debug`) after workspace mutations
+        // have started and for non-planning failures; pre-mutation recon probes or planning schema
+        // typos use the standard streak threshold without locking the session into debug phase.
         let zpowers_debug_enforced =
-            matches!(self.zpowers_mode, ZPowersMode::Guided | ZPowersMode::Strict);
+            matches!(self.zpowers_mode, ZPowersMode::Guided | ZPowersMode::Strict)
+                && !self.mutated_files.is_empty()
+                && category != ToolCategory::Planning;
         let strike_threshold = match zpowers_debug_enforced {
             false => ORCH_MAX_CONSECUTIVE_ERRORS,
             true => self.debug_strike_limit.max(1).min(ORCH_MAX_CONSECUTIVE_ERRORS),
@@ -1133,18 +1145,38 @@ impl ExecutionGuard {
         }
 
         // 5. Empirical P90 Turn-Envelope + Arg-Varying Oscillation Guard (bounded to 1 redirect/turn)
+        // Skip once post-edit verification has already passed and all planned steps are complete,
+        // and count only recent unrecovered errors for `tool_name` (resetting once 2 consecutive
+        // calls to that tool succeeded so stale early-turn probes never trigger false oscillation).
+        let plan_completed_and_verified = self.verification_ran
+            && self
+                .active_plan
+                .as_ref()
+                .is_some_and(|p| incomplete_steps(p).is_empty());
         if self.p90_envelope_calls > 0
             && !self.p90_redirect_sent
+            && !plan_completed_and_verified
             && self.total_tool_calls > self.p90_envelope_calls
-            && is_error
+            && streak_is_error
         {
             let err_density =
                 (self.total_tool_errors as f64) / (self.total_tool_calls.max(1) as f64);
-            let same_tool_errors = self
-                .window
-                .iter()
-                .filter(|fp| fp.is_error && fp.tool_name == tool_name)
-                .count();
+            let mut same_tool_errors = 0usize;
+            let mut consecutive_same_tool_ok = 0usize;
+            for fp in self.window.iter().rev().filter(|fp| fp.tool_name == tool_name) {
+                match fp.is_error {
+                    true => {
+                        same_tool_errors += 1;
+                        consecutive_same_tool_ok = 0;
+                    }
+                    false => {
+                        consecutive_same_tool_ok += 1;
+                        if consecutive_same_tool_ok >= 2 {
+                            break;
+                        }
+                    }
+                }
+            }
             if err_density >= zenko_core::ECONOMY_LOOP_ERROR_DENSITY_RATIO
                 || same_tool_errors >= zenko_core::ECONOMY_LOOP_OSCILLATION_MIN_ERRORS
             {
@@ -1341,6 +1373,10 @@ impl ExecutionGuard {
 
     pub fn mutated_files_count(&self) -> usize {
         self.mutated_files.len()
+    }
+
+    pub fn verification_ran(&self) -> bool {
+        self.verification_ran
     }
 
     /// Detects silent Todo-DAG drift during execution across two failure modes:
@@ -1801,15 +1837,112 @@ fn is_shell_boundary(bytes: &[u8], idx: usize) -> bool {
         )
 }
 
-/// Single-pass quote-aware zero-regex scanner returning `(has_write_redirect, has_cmd_substitution)`:
-/// - `has_write_redirect`: unquoted `>` / `>>` / `>(` excluding benign `2>/dev/null` and `2>&1`.
-/// - `has_cmd_substitution`: `$(...)`, backticks, or `<(` process substitution.
+struct PendingHeredoc {
+    delimiter: Vec<u8>,
+    strip_tabs: bool,
+    quoted: bool,
+}
+
+fn parse_heredoc_delimiter(
+    bytes: &[u8],
+    start: usize,
+    strip_tabs: bool,
+) -> Option<(PendingHeredoc, usize)> {
+    let mut i = start;
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+        i += 1;
+    }
+    if i >= bytes.len()
+        || matches!(
+            bytes[i],
+            b'\n' | b'\r' | b';' | b'|' | b'&' | b'(' | b')' | b'<' | b'>'
+        )
+    {
+        return None;
+    }
+    let mut delimiter = Vec::new();
+    let mut quoted = false;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' => {
+                quoted = true;
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'\'' {
+                    delimiter.push(bytes[i]);
+                    i += 1;
+                }
+                if i < bytes.len() {
+                    i += 1;
+                }
+            }
+            b'"' => {
+                quoted = true;
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        delimiter.push(bytes[i + 1]);
+                        i += 2;
+                    } else {
+                        delimiter.push(bytes[i]);
+                        i += 1;
+                    }
+                }
+                if i < bytes.len() {
+                    i += 1;
+                }
+            }
+            b'\\' if i + 1 < bytes.len() => {
+                quoted = true;
+                delimiter.push(bytes[i + 1]);
+                i += 2;
+            }
+            b' ' | b'\t' | b'\n' | b'\r' | b';' | b'|' | b'&' | b'(' | b')' | b'<' | b'>' => {
+                break;
+            }
+            b => {
+                delimiter.push(b);
+                i += 1;
+            }
+        }
+    }
+    (!delimiter.is_empty()).then_some((
+        PendingHeredoc {
+            delimiter,
+            strip_tabs,
+            quoted,
+        },
+        i,
+    ))
+}
+
+fn trim_leading_tabs(line: &[u8]) -> &[u8] {
+    let start = line.iter().position(|&b| b != b'\t').unwrap_or(line.len());
+    &line[start..]
+}
+
+fn line_has_unquoted_heredoc_subst(line: &[u8]) -> bool {
+    let mut i = 0usize;
+    while i < line.len() {
+        match line[i] {
+            b'\\' if i + 1 < line.len() => i += 2,
+            b'$' if i + 1 < line.len() && line[i + 1] == b'(' => return true,
+            b'`' => return true,
+            _ => i += 1,
+        }
+    }
+    false
+}
+
+/// Single-pass quote- and heredoc-aware zero-regex scanner returning `(has_write_redirect, has_cmd_substitution)`:
+/// - `has_write_redirect`: unquoted `>` / `>>` / `>(` outside heredoc bodies, excluding benign `2>/dev/null` and `2>&1`.
+/// - `has_cmd_substitution`: `$(...)`, backticks, or `<(` process substitution (still detected inside unquoted `<<EOF` bodies).
 fn scan_shell_syntax(cmd: &str) -> (bool, bool) {
     let bytes = cmd.as_bytes();
     let mut in_single = false;
     let mut in_double = false;
     let mut has_write_redir = false;
     let mut has_subst = false;
+    let mut pending_heredocs: VecDeque<PendingHeredoc> = VecDeque::new();
     let mut i = 0usize;
 
     while i < bytes.len() {
@@ -1833,6 +1966,51 @@ fn scan_shell_syntax(cmd: &str) -> (bool, bool) {
             }
             (false, _, b'\\') if i + 1 < bytes.len() => {
                 i += 2;
+            }
+            (false, false, b'<') if i + 1 < bytes.len() && bytes[i + 1] == b'<' => {
+                if bytes.get(i + 2) == Some(&b'<') {
+                    // Bash here-string (`<<<`), not a multiline heredoc.
+                    i += 3;
+                } else {
+                    let strip_tabs = bytes.get(i + 2) == Some(&b'-');
+                    let delim_start = i + match strip_tabs {
+                        true => 3,
+                        false => 2,
+                    };
+                    match parse_heredoc_delimiter(bytes, delim_start, strip_tabs) {
+                        Some((hd, next_i)) => {
+                            pending_heredocs.push_back(hd);
+                            i = next_i;
+                        }
+                        None => i += 2,
+                    }
+                }
+            }
+            (false, false, b'\n') if !pending_heredocs.is_empty() => {
+                i += 1;
+                while let Some(hd) = pending_heredocs.pop_front() {
+                    while i < bytes.len() {
+                        let line_start = i;
+                        while i < bytes.len() && bytes[i] != b'\n' {
+                            i += 1;
+                        }
+                        let raw_line = &bytes[line_start..i];
+                        let line_no_cr = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+                        let cmp_line = match hd.strip_tabs {
+                            true => trim_leading_tabs(line_no_cr),
+                            false => line_no_cr,
+                        };
+                        if i < bytes.len() {
+                            i += 1;
+                        }
+                        if cmp_line == hd.delimiter.as_slice() {
+                            break;
+                        }
+                        if !hd.quoted && line_has_unquoted_heredoc_subst(line_no_cr) {
+                            has_subst = true;
+                        }
+                    }
+                }
             }
             (false, false, b'2')
                 if (i == 0 || is_shell_boundary(bytes, i - 1))
@@ -3681,6 +3859,111 @@ mod tests {
                 true
             )
             .is_none()
+        );
+    }
+
+    #[test]
+    fn heredoc_python_verification_with_gt_operator_passes_iron_law_gate() {
+        let mut guard = ExecutionGuard::new(
+            ExecutionTier::Standard,
+            IntentKind::Implement,
+            DeliberationDepth::Standard,
+        );
+        guard.configure_zpowers(
+            ZPowersMode::Guided,
+            false,
+            false,
+            3,
+            std::env::temp_dir().join("zenko_guard_heredoc"),
+            "sess_hd".into(),
+            &ZPowersState::new("sess_hd", ZPowersMode::Guided),
+        );
+        // Simulate mutating a script file
+        guard.record_tool_outcome(
+            TOOL_APPLY_PATCH,
+            &json!({"path": "scripts/make_asset.py"}),
+            false,
+            "created scripts/make_asset.py",
+            None,
+        );
+        assert!(!guard.verification_ran());
+
+        // Quoted heredoc verification script containing Python `>` comparisons MUST NOT be treated as a write redirect!
+        let verify_cmd = "set -e\npython3 - <<'PY'\nassert len(range(2000)) > 1000\nprint('ok')\nPY";
+        assert!(!is_shell_mutation_command(verify_cmd));
+        assert_eq!(
+            guard.record_tool_outcome(
+                TOOL_SHELL_EXEC,
+                &json!({"command": verify_cmd}),
+                false,
+                "exit_code: 0\nok",
+                Some(&json!({"status": "completed", "exit_code": 0})),
+            ),
+            GuardVerdict::Continue
+        );
+        assert!(guard.verification_ran());
+        assert!(guard.check_completion_gate(true).is_none());
+
+        // Real redirection on the heredoc header line MUST STILL be detected as a mutation!
+        assert!(is_shell_mutation_command("cat <<'EOF' > out.txt\nhello\nEOF"));
+        // Unquoted heredoc command substitution MUST STILL flag `has_subst`.
+        assert!(scan_shell_syntax("cat <<EOF\n$(id)\nEOF").1);
+        // Quoted heredoc does NOT expand `$(...)`.
+        assert!(!scan_shell_syntax("cat <<'EOF'\n$(id)\nEOF").1);
+    }
+
+    #[test]
+    fn p90_guard_resets_same_tool_error_count_after_sustained_recovery_and_partial_batch() {
+        let mut guard = ExecutionGuard::new(
+            ExecutionTier::Standard,
+            IntentKind::Implement,
+            DeliberationDepth::Standard,
+        );
+        guard.set_p90_envelope(4);
+
+        // Two early shell probes fail
+        assert_eq!(
+            guard.record_tool_outcome(TOOL_SHELL_EXEC, &json!({"command": "probe_1"}), true, "err", None),
+            GuardVerdict::Continue
+        );
+        assert_eq!(
+            guard.record_tool_outcome(TOOL_SHELL_EXEC, &json!({"command": "probe_2"}), true, "err", None),
+            GuardVerdict::Continue
+        );
+        // Partial batch with succeeded=1 must NOT trip consecutive error streak
+        assert_eq!(
+            guard.record_tool_outcome(
+                TOOL_BATCH_TOOLS,
+                &json!({"calls": []}),
+                true,
+                "Batch completed (1/2 ok, 1 error(s))",
+                Some(&json!({"succeeded": 1, "failed": 1})),
+            ),
+            GuardVerdict::Continue
+        );
+        // Two consecutive shell passes demonstrate full recovery
+        assert_eq!(
+            guard.record_tool_outcome(TOOL_SHELL_EXEC, &json!({"command": "build_1"}), false, "ok", None),
+            GuardVerdict::Continue
+        );
+        assert_eq!(
+            guard.record_tool_outcome(TOOL_SHELL_EXEC, &json!({"command": "verify_1"}), false, "ok", None),
+            GuardVerdict::Continue
+        );
+        // A single unrelated failure after recovery (6 > 4 calls, 3/6? actually total_errors=2+1=3/6 -> density 0.50 -> wait, add one more ok read so density < 0.45)
+        assert_eq!(
+            guard.record_tool_outcome(TOOL_READ_FILE, &json!({"path": "a.rs"}), false, "ok", None),
+            GuardVerdict::Continue
+        );
+        assert_eq!(
+            guard.record_tool_outcome(TOOL_READ_FILE, &json!({"path": "b.rs"}), false, "ok", None),
+            GuardVerdict::Continue
+        );
+        // Now total=8, errors=2+1=3 (37.5% < 45%) and recent unrecovered shell errors = 1 (not 3!)
+        assert_eq!(
+            guard.record_tool_outcome(TOOL_SHELL_EXEC, &json!({"command": "optional_post_hook"}), true, "missing", None),
+            GuardVerdict::Continue,
+            "recovered shell history must not falsely trigger 3 recent shell failures"
         );
     }
 }

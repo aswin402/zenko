@@ -89,6 +89,7 @@ const FULL_CATALOG_DISCOVERY_CASES: &[(&str, &[&str])] = &[
     ("build excel xlsx spreadsheet audit formulas", &[TOOL_ZCRAFT]),
     ("create powerpoint pptx presentation slides deck", &[TOOL_ZCRAFT]),
     ("create image svg poster diagram webp", &[TOOL_ZSTUDIO]),
+    ("create 3d model glb stl obj mesh cad sculpture turntable", &[TOOL_ZSTUDIO]),
     ("render 10s mp4 video animation storyboard voiceover", &[TOOL_ZSTUDIO]),
     ("render html css tailwind card or scene video", &[TOOL_ZSTUDIO]),
     ("profile csv dataset sql query join analytics pivot", &[TOOL_ZDATA]),

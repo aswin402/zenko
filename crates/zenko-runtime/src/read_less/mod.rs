@@ -298,6 +298,37 @@ impl SessionOutputDedup {
             return None;
         }
         const WIN: usize = 4;
+        // Mark diagnostic lines AND contiguous traceback frames (header + indented stack frames +
+        // final exception line) so Python/Rust/JS tracebacks are NEVER collapsed as boilerplate.
+        let mut diag_mask = vec![false; lines.len()];
+        let mut in_traceback = false;
+        for (i, line) in lines.iter().enumerate() {
+            let trimmed = line.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            let starts_tb = zenko_core::READ_LESS_TRACEBACK_HEADERS
+                .iter()
+                .any(|hdr| lower.contains(hdr));
+            if starts_tb {
+                diag_mask[i] = true;
+                in_traceback = true;
+                continue;
+            }
+            if in_traceback {
+                diag_mask[i] = true;
+                let indented = line.starts_with(' ') || line.starts_with('\t');
+                if !indented && !trimmed.is_empty() {
+                    // Exception summary line directly terminating the traceback block.
+                    in_traceback = false;
+                } else if trimmed.is_empty() {
+                    in_traceback = false;
+                }
+                continue;
+            }
+            if is_failing_or_diag_line(line) {
+                diag_mask[i] = true;
+            }
+        }
+
         let mut out: Vec<String> = Vec::with_capacity(lines.len());
         let mut replaced_lines = 0usize;
         let mut idx = 0usize;
@@ -307,9 +338,8 @@ impl SessionOutputDedup {
                 let slice = &lines[idx..idx + WIN];
                 let block_bytes: usize = slice.iter().map(|l| l.len()).sum();
                 let eligible = block_bytes >= 120
-                    && slice
-                        .iter()
-                        .all(|l| !l.trim().is_empty() && !is_failing_or_diag_line(l));
+                    && slice.iter().all(|l| !l.trim().is_empty())
+                    && !(idx..idx + WIN).any(|k| diag_mask[k]);
                 if eligible {
                     let mut h = FNV1A_OFFSET_BASIS;
                     for l in slice {
@@ -1618,6 +1648,30 @@ mod tests {
                 .check_or_record(zenko_core::TOOL_LIST_DIR, &run3_different_content, false)
                 .is_none(),
             "genuinely different structural content must NEVER falsely dedup"
+        );
+    }
+
+    #[test]
+    fn engram_boilerplate_table_never_collapses_python_tracebacks_or_module_errors() {
+        let mut dedup = SessionOutputDedup::default();
+        let make_tb = |extra: &str| {
+            format!(
+                "exit_code: 1\n\
+                 Traceback (most recent call last):\n\
+                   File \"/tmp/venv/lib/python3.14/site-packages/demo.py\", line 12, in <module>\n\
+                     import trimesh, PIL\n\
+                     ^^^^^^^^^^^^^^^^^^^\n\
+                 ModuleNotFoundError: No module named 'trimesh'\n\
+                 {extra}\n"
+            )
+        };
+        let first = make_tb("listing alpha\nlisting beta\nlisting gamma");
+        let second = make_tb("listing delta\nlisting epsilon\nlisting zeta");
+        let _ = dedup.offload_repeating_boilerplate(TOOL_SHELL_EXEC, &first);
+        let second_out = dedup.offload_repeating_boilerplate(TOOL_SHELL_EXEC, &second);
+        assert!(
+            second_out.is_none(),
+            "Python traceback and ModuleNotFoundError must NEVER be collapsed into engram_ref boilerplate: {second_out:?}"
         );
     }
 }

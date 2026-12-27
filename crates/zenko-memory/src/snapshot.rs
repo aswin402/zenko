@@ -1782,7 +1782,9 @@ impl SnapshotManager {
         };
         let mut remaining_bytes = cap_bytes;
 
-        let candidates: &[&str] = match auto_repo_rules {
+        // Inside a bare non-repo `$HOME` directory, load only Zenko's own `ZENKO.md` so foreign
+        // IDE/agent dotfiles (`~/AGENTS.md`, `~/CLAUDE.md`) never inject external CLI or skill rules.
+        let candidates: &[&str] = match auto_repo_rules && !is_non_repo_home_dir(&ws) {
             true => REPO_RULE_FILES,
             false => &["ZENKO.md"],
         };
