@@ -256,6 +256,7 @@ pub fn native_voice_status(
         .map(|g| g.clone())
         .unwrap_or_default();
     let onnx_snap = crate::onnx_voice::onnx_runtime_snapshot();
+    let nemo_stt_model = crate::nemo_tdt::nemo_stt_loaded_model();
     let tts_id = match active_tts_model.trim().is_empty() {
         true => VOICE_KOKORO_DEFAULT_MODEL_ID,
         false => active_tts_model.trim(),
@@ -266,9 +267,11 @@ pub fn native_voice_status(
     };
     NativeVoiceStatus {
         tts_loaded: candle_snap.tts_loaded || onnx_snap.tts_loaded,
-        stt_loaded: candle_snap.stt_loaded || onnx_snap.stt_loaded,
+        stt_loaded: candle_snap.stt_loaded || onnx_snap.stt_loaded || nemo_stt_model.is_some(),
         tts_model: onnx_snap.tts_model.or(candle_snap.tts_model),
-        stt_model: onnx_snap.stt_model.or(candle_snap.stt_model),
+        stt_model: nemo_stt_model
+            .or(onnx_snap.stt_model)
+            .or(candle_snap.stt_model),
         tts_installed: is_local_voice_model_installed(models_root, tts_id),
         stt_installed: is_local_voice_model_installed(models_root, stt_id),
         idle_unload_secs: VOICE_NATIVE_IDLE_UNLOAD_SECS,
@@ -292,6 +295,7 @@ pub fn unload_native_voice_models() -> Vec<String> {
         unloaded.push(format!("stt:{}", stt.model_id));
     }
     unloaded.extend(crate::onnx_voice::unload_onnx_voice_models());
+    unloaded.extend(crate::nemo_tdt::unload_nemo_stt_models());
     unloaded
 }
 
@@ -1772,15 +1776,36 @@ pub async fn transcribe_native_pcm_16k(
     let engine = find_voice_local_model(&model_id_clean)
         .map(|d| d.engine)
         .unwrap_or(VoiceLocalEngine::CandleWhisper);
-    if engine == VoiceLocalEngine::OnnxMoonshine {
-        return crate::onnx_voice::transcribe_moonshine_pcm_16k(
-            models_root,
-            model_id_clean,
-            pcm_16k,
-            idle_unload_secs,
-            streaming_tight_budget,
-        )
-        .await;
+    match engine {
+        VoiceLocalEngine::OnnxMoonshine => {
+            return crate::onnx_voice::transcribe_moonshine_pcm_16k(
+                models_root,
+                model_id_clean,
+                pcm_16k,
+                idle_unload_secs,
+                streaming_tight_budget,
+            )
+            .await;
+        }
+        VoiceLocalEngine::OnnxParakeetTdt | VoiceLocalEngine::OnnxNemoTdt => {
+            return crate::nemo_tdt::transcribe_nemo_tdt_pcm_16k(
+                models_root,
+                model_id_clean,
+                engine,
+                pcm_16k,
+                idle_unload_secs,
+            )
+            .await;
+        }
+        VoiceLocalEngine::CliQwen3Asr => {
+            return crate::cli_voice::transcribe_qwen3_asr_cli(
+                models_root,
+                model_id_clean,
+                pcm_16k,
+            )
+            .await;
+        }
+        _ => {}
     }
 
     let (result, used_at) = tokio::task::spawn_blocking(move || {
@@ -1799,47 +1824,18 @@ pub async fn transcribe_native_pcm_16k(
     Ok(result)
 }
 
-/// Transcribes English WAV speech purely in-process (`Moonshine-Tiny Q4 ONNX` or `Candle Whisper`).
+/// Transcribes WAV speech purely locally (Moonshine Q4, Parakeet Tamil-Kili, Koyal Tamil,
+/// Qwen3-ASR GGUF, or Candle Whisper) by decoding to 16 kHz mono PCM and sharing the unified dispatcher.
 pub async fn transcribe_native_stt(
     models_root: PathBuf,
     model_id: String,
     audio_bytes: Vec<u8>,
     idle_unload_secs: u64,
 ) -> Result<SttResult> {
-    let model_id_clean = match model_id.trim().is_empty() {
-        true => VOICE_WHISPER_DEFAULT_MODEL_ID.to_string(),
-        false => model_id.trim().to_string(),
-    };
-    let engine = find_voice_local_model(&model_id_clean)
-        .map(|d| d.engine)
-        .unwrap_or(VoiceLocalEngine::CandleWhisper);
-    if engine == VoiceLocalEngine::OnnxMoonshine {
-        let pcm_16k = decode_wav_pcm_16k_mono(&audio_bytes)?;
-        return crate::onnx_voice::transcribe_moonshine_pcm_16k(
-            models_root,
-            model_id_clean,
-            pcm_16k,
-            idle_unload_secs,
-            false,
-        )
-        .await;
-    }
-
-    let (result, used_at) = tokio::task::spawn_blocking(move || -> Result<(SttResult, Instant)> {
-        let pcm_16k = decode_wav_pcm_16k_mono(&audio_bytes)?;
-        transcribe_pcm_16k_blocking(
-            &models_root,
-            &model_id_clean,
-            &pcm_16k,
-            idle_unload_secs,
-            false,
-        )
-    })
-    .await
-    .map_err(|e| ZenkoError::Provider(format!("native STT worker panicked: {e}")))??;
-
-    schedule_idle_reap(false, idle_unload_secs, used_at);
-    Ok(result)
+    let pcm_16k = tokio::task::spawn_blocking(move || decode_wav_pcm_16k_mono(&audio_bytes))
+        .await
+        .map_err(|e| ZenkoError::Provider(format!("WAV decode worker panicked: {e}")))??;
+    transcribe_native_pcm_16k(models_root, model_id, pcm_16k, idle_unload_secs, false).await
 }
 
 #[cfg(test)]
@@ -2225,6 +2221,132 @@ mod tests {
         assert!(
             failures.is_empty(),
             "Local voice model live smoke failures:\n{}",
+            failures.join("\n")
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local EN/TA/Tanglish STT models in ~/.zenko/models/voice"]
+    async fn live_multilingual_stt_en_ta_tanglish() {
+        let home = std::env::var("HOME").expect("HOME env");
+        let root = PathBuf::from(home).join(".zenko/models/voice");
+
+        // Synthesize 3 real test clips locally (zero network): English (Phonon), Tamil + Tanglish (ZONOS3).
+        let en_wav = synthesize_native_tts(
+            root.clone(),
+            "phonon-31m-en-q4k".into(),
+            "Hello from Zenko, local speech recognition is working smoothly.".into(),
+            "default".into(),
+            1.0,
+            0,
+        )
+        .await
+        .expect("English TTS clip")
+        .bytes;
+
+        let ta_wav = synthesize_native_tts(
+            root.clone(),
+            "zonos3-mini-q4".into(),
+            "வணக்கம், தமிழ் பேச்சு அங்கீகாரம் நன்றாக வேலை செய்கிறது.".into(),
+            "Sravya_te_F_1".into(),
+            1.0,
+            0,
+        )
+        .await
+        .expect("Tamil TTS clip")
+        .bytes;
+
+        let tanglish_wav = synthesize_native_tts(
+            root.clone(),
+            "zonos3-mini-q4".into(),
+            "வணக்கம் நண்பா, இந்த React component bug fix பண்ணி test பண்ணுங்க please.".into(),
+            "Sravya_te_F_1".into(),
+            1.0,
+            0,
+        )
+        .await
+        .expect("Tanglish TTS clip")
+        .bytes;
+        println!(
+            "CLIPS: en={}B ta={}B tanglish={}B",
+            en_wav.len(),
+            ta_wav.len(),
+            tanglish_wav.len()
+        );
+
+        let mut failures: Vec<String> = Vec::new();
+
+        // 1. Pure-English fast ONNX models
+        for stt_id in ["moonshine-base-q4", "moonshine-tiny-q4"] {
+            if !is_local_voice_model_installed(&root, stt_id) {
+                failures.push(format!("{stt_id}: NOT INSTALLED"));
+                continue;
+            }
+            let t0 = Instant::now();
+            let r_cold = transcribe_native_stt(root.clone(), stt_id.into(), en_wav.clone(), 60).await;
+            let cold_ms = t0.elapsed().as_millis();
+            let t1 = Instant::now();
+            let r_warm = transcribe_native_stt(root.clone(), stt_id.into(), en_wav.clone(), 0).await;
+            let warm_ms = t1.elapsed().as_millis();
+            match (r_cold, r_warm) {
+                (Ok(_), Ok(res)) => {
+                    println!(
+                        "STT {:<26} [EN]       | cold={:>5}ms warm={:>4}ms | {:?}",
+                        stt_id, cold_ms, warm_ms, res.text
+                    );
+                    let low = res.text.to_ascii_lowercase();
+                    if !low.contains("hello") || !low.contains("working") {
+                        failures.push(format!("{stt_id} [EN]: low accuracy {:?}", res.text));
+                    }
+                }
+                (Err(e), _) | (_, Err(e)) => {
+                    println!("STT {:<26} [EN]       | ERR | {}", stt_id, e);
+                    failures.push(format!("{stt_id} [EN]: {e}"));
+                }
+            }
+        }
+
+        // 2. Tamil / Tanglish / Multilingual local models
+        for stt_id in [
+            "parakeet-tamil-kili-int8",
+            "koyal-ta-120m-int8",
+            "tamil-asr-qwen3-q4",
+        ] {
+            if !is_local_voice_model_installed(&root, stt_id) {
+                failures.push(format!("{stt_id}: NOT INSTALLED"));
+                println!("STT {:<26} | NOT INSTALLED", stt_id);
+                continue;
+            }
+            let clips: &[(&str, &Vec<u8>)] = &[
+                ("EN", &en_wav),
+                ("TA", &ta_wav),
+                ("TANGLISH", &tanglish_wav),
+            ];
+            for (idx, &(label, wav)) in clips.iter().enumerate() {
+                let keep = if idx + 1 < clips.len() { 60 } else { 0 };
+                let t0 = Instant::now();
+                match transcribe_native_stt(root.clone(), stt_id.into(), wav.clone(), keep).await {
+                    Ok(res) => {
+                        let ms = t0.elapsed().as_millis();
+                        println!(
+                            "STT {:<26} [{:<8}] | {:>6}ms | {:?}",
+                            stt_id, label, ms, res.text
+                        );
+                        if res.text.trim().is_empty() {
+                            failures.push(format!("{stt_id} [{label}]: empty transcript"));
+                        }
+                    }
+                    Err(e) => {
+                        println!("STT {:<26} [{:<8}] | ERR | {}", stt_id, label, e);
+                        failures.push(format!("{stt_id} [{label}]: {e}"));
+                    }
+                }
+            }
+        }
+
+        assert!(
+            failures.is_empty(),
+            "Local multilingual STT live smoke failures:\n{}",
             failures.join("\n")
         );
     }

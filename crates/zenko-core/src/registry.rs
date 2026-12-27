@@ -4062,6 +4062,9 @@ pub enum VoiceLocalEngine {
     CandleKokoro,
     CandleWhisper,
     OnnxMoonshine,
+    OnnxParakeetTdt,
+    OnnxNemoTdt,
+    CliQwen3Asr,
     OnnxChotu,
     OnnxKitten,
     OnnxKokoro,
@@ -4207,13 +4210,13 @@ pub const VOICE_STT_PROVIDER_REGISTRY: &[VoiceProviderDescriptor] = &[
     VoiceProviderDescriptor {
         id: "native_rust",
         label: "Built-in Local (Rust · ONNX · GGUF)",
-        badge: "Offline · 24–56 MB",
-        description: "In-process Moonshine-Tiny Q4 ONNX & Candle Whisper EN (Q4/Q8 GGUF) on CPU with zero Python, zero FFmpeg, and idle RAM unload.",
+        badge: "Offline · EN / TA / Tanglish",
+        description: "In-process Parakeet Tamil-Kili (Tanglish), Koyal Tamil, Moonshine Q4, Candle Whisper & Qwen3-ASR GGUF on CPU with zero Python and idle RAM unload.",
         needs_api_key: false,
         vault_slot: "",
         supports_english: true,
-        supports_tamil: false,
-        free_tier_note: "100% offline local Q4/Q8 models",
+        supports_tamil: true,
+        free_tier_note: "100% offline local EN / Tamil / Tanglish models",
     },
     VoiceProviderDescriptor {
         id: "browser",
@@ -4476,6 +4479,10 @@ pub const VOICE_ZONOS3_VOICES: &[VoiceEdgeVoiceDescriptor] = &[
     VoiceEdgeVoiceDescriptor { id: "Willow_en-asrm_F_1", label: "Willow (Soft)", lang: "en", gender: "Female" },
     VoiceEdgeVoiceDescriptor { id: "Thaddeus_en-announcervoice_M_1", label: "Thaddeus (Narrator)", lang: "en", gender: "Male" },
     VoiceEdgeVoiceDescriptor { id: "Sakura_en-anime_F_1", label: "Sakura (Bright)", lang: "en", gender: "Female" },
+    VoiceEdgeVoiceDescriptor { id: "Sravya_te_F_1", label: "Sravya (South Indian)", lang: "ta", gender: "Female" },
+    VoiceEdgeVoiceDescriptor { id: "Chaitanya_te_M_1", label: "Chaitanya (South Indian)", lang: "ta", gender: "Male" },
+    VoiceEdgeVoiceDescriptor { id: "Ananya_hi_F_1", label: "Ananya (Indian)", lang: "hi", gender: "Female" },
+    VoiceEdgeVoiceDescriptor { id: "Arjun_hi_M_1", label: "Arjun (Indian)", lang: "hi", gender: "Male" },
 ];
 
 const KOKORO_CANDLE_FILES: &[VoiceLocalModelFile] = &[
@@ -4714,6 +4721,82 @@ const MOONSHINE_TINY_Q4_FILES: &[VoiceLocalModelFile] = &[
     },
 ];
 
+const MOONSHINE_BASE_Q4_FILES: &[VoiceLocalModelFile] = &[
+    VoiceLocalModelFile {
+        relative_path: "config.json",
+        url: "https://huggingface.co/onnx-community/moonshine-base-ONNX/resolve/main/config.json",
+    },
+    VoiceLocalModelFile {
+        relative_path: "tokenizer.json",
+        url: "https://huggingface.co/onnx-community/moonshine-base-ONNX/resolve/main/tokenizer.json",
+    },
+    VoiceLocalModelFile {
+        relative_path: "encoder_model.onnx",
+        url: "https://huggingface.co/onnx-community/moonshine-base-ONNX/resolve/main/onnx/encoder_model_q4.onnx",
+    },
+    VoiceLocalModelFile {
+        relative_path: "decoder_model_merged.onnx",
+        url: "https://huggingface.co/onnx-community/moonshine-base-ONNX/resolve/main/onnx/decoder_model_merged_q4.onnx",
+    },
+];
+
+const PARAKEET_TAMIL_KILI_INT8_FILES: &[VoiceLocalModelFile] = &[
+    VoiceLocalModelFile {
+        relative_path: "meta.json",
+        url: "https://huggingface.co/Thunai-edge/parakeet-tamil-kili/resolve/main/onnx/meta.json",
+    },
+    VoiceLocalModelFile {
+        relative_path: "frontend.npz",
+        url: "https://huggingface.co/Thunai-edge/parakeet-tamil-kili/resolve/main/onnx/frontend.npz",
+    },
+    VoiceLocalModelFile {
+        relative_path: "encoder_int8.onnx",
+        url: "https://huggingface.co/Thunai-edge/parakeet-tamil-kili/resolve/main/onnx/encoder_int8.onnx",
+    },
+    VoiceLocalModelFile {
+        relative_path: "encoder_int8.onnx.data",
+        url: "https://huggingface.co/Thunai-edge/parakeet-tamil-kili/resolve/main/onnx/encoder_int8.onnx.data",
+    },
+    VoiceLocalModelFile {
+        relative_path: "pred.onnx",
+        url: "https://huggingface.co/Thunai-edge/parakeet-tamil-kili/resolve/main/onnx/pred.onnx",
+    },
+    VoiceLocalModelFile {
+        relative_path: "joint.onnx",
+        url: "https://huggingface.co/Thunai-edge/parakeet-tamil-kili/resolve/main/onnx/joint.onnx",
+    },
+];
+
+const KOYAL_TA_120M_INT8_FILES: &[VoiceLocalModelFile] = &[
+    VoiceLocalModelFile {
+        relative_path: "config.json",
+        url: "https://huggingface.co/adalat-ai/koyal-ta-120m-1.0-onnx/resolve/main/config.json",
+    },
+    VoiceLocalModelFile {
+        relative_path: "vocab.txt",
+        url: "https://huggingface.co/adalat-ai/koyal-ta-120m-1.0-onnx/resolve/main/vocab.txt",
+    },
+    VoiceLocalModelFile {
+        relative_path: "encoder-model.int8.onnx",
+        url: "https://huggingface.co/adalat-ai/koyal-ta-120m-1.0-onnx/resolve/main/encoder-model.int8.onnx",
+    },
+    VoiceLocalModelFile {
+        relative_path: "decoder_joint-model.int8.onnx",
+        url: "https://huggingface.co/adalat-ai/koyal-ta-120m-1.0-onnx/resolve/main/decoder_joint-model.int8.onnx",
+    },
+];
+
+const TAMIL_ASR_QWEN3_Q4_FILES: &[VoiceLocalModelFile] = &[
+    VoiceLocalModelFile {
+        relative_path: "tamil-asr-qwen3-Q4_K_M.gguf",
+        url: "https://huggingface.co/mradermacher/tamil-asr-qwen3-GGUF/resolve/main/tamil-asr-qwen3.Q4_K_M.gguf",
+    },
+    VoiceLocalModelFile {
+        relative_path: "mmproj-tamil-asr-qwen3-Q8_0.gguf",
+        url: "https://huggingface.co/mradermacher/tamil-asr-qwen3-GGUF/resolve/main/tamil-asr-qwen3.mmproj-Q8_0.gguf",
+    },
+];
+
 const WHISPER_TINY_EN_Q8_FILES: &[VoiceLocalModelFile] = &[
     VoiceLocalModelFile {
         relative_path: "config.json",
@@ -4885,6 +4968,78 @@ pub const VOICE_LOCAL_MODEL_CATALOG: &[VoiceLocalModelDescriptor] = &[
         supports_streaming: false,
         recommended_badge: "Q4_K_M · 43 Languages · 44.1 kHz",
         notes: "100M-active MoE TTS + 44.1 kHz ZAC codec running natively via `llama-tts` (GGML, zero Python).",
+    },
+    VoiceLocalModelDescriptor {
+        id: "parakeet-tamil-kili-int8",
+        kind: "stt",
+        engine: VoiceLocalEngine::OnnxParakeetTdt,
+        quant: "INT8",
+        label: "Parakeet Tamil-Kili (INT8 ONNX · Tanglish)",
+        repo_id: "shrirajh/parakeet-tamil-kili",
+        hf_url: "https://huggingface.co/shrirajh/parakeet-tamil-kili",
+        files: PARAKEET_TAMIL_KILI_INT8_FILES,
+        size_label: "~918 MB",
+        ram_label: "~1.1 GB RAM",
+        languages: "English · Tamil · Tanglish",
+        default_voice: "",
+        voices: &[],
+        supports_streaming: true,
+        recommended_badge: "Best Tanglish + Tamil · Code-Switch",
+        notes: "Fine-tuned Parakeet-TDT-0.6B-v3 built for conversational Tamil & Tanglish—keeps English words in Latin script natively in-process via ONNX.",
+    },
+    VoiceLocalModelDescriptor {
+        id: "tamil-asr-qwen3-q4",
+        kind: "stt",
+        engine: VoiceLocalEngine::CliQwen3Asr,
+        quant: "Q4_K_M",
+        label: "Tamil-ASR Qwen3 1.7B (Q4_K_M GGUF)",
+        repo_id: "lemuralabs/tamil-asr-qwen3",
+        hf_url: "https://huggingface.co/lemuralabs/tamil-asr-qwen3",
+        files: TAMIL_ASR_QWEN3_Q4_FILES,
+        size_label: "~1.39 GB",
+        ram_label: "~1.7 GB RAM",
+        languages: "Tamil · Tanglish · English",
+        default_voice: "",
+        voices: &[],
+        supports_streaming: false,
+        recommended_badge: "Q4_K_M · 7.95% FLEURS-ta CER",
+        notes: "Apache-2.0 Qwen3-ASR 1.7B Tamil/Tanglish LLM-ASR beating Whisper-v3 & IndicConformer, running via native `llama-mtmd-cli` (GGML, zero Python).",
+    },
+    VoiceLocalModelDescriptor {
+        id: "koyal-ta-120m-int8",
+        kind: "stt",
+        engine: VoiceLocalEngine::OnnxNemoTdt,
+        quant: "INT8",
+        label: "Koyal Tamil 120M (INT8 ONNX · Compact)",
+        repo_id: "adalat-ai/koyal-ta-120m-1.0-onnx",
+        hf_url: "https://huggingface.co/adalat-ai/koyal-ta-120m-1.0-onnx",
+        files: KOYAL_TA_120M_INT8_FILES,
+        size_label: "~192 MB",
+        ram_label: "~280 MB RAM",
+        languages: "Tamil (Punctuated + Numerals)",
+        default_voice: "",
+        voices: &[],
+        supports_streaming: true,
+        recommended_badge: "Compact 192 MB · Pure Tamil",
+        notes: "120M FastConformer-TDT INT8 ONNX for clean punctuated Tamil dictation with rich numeral formatting at ultra-low RAM.",
+    },
+    VoiceLocalModelDescriptor {
+        id: "moonshine-base-q4",
+        kind: "stt",
+        engine: VoiceLocalEngine::OnnxMoonshine,
+        quant: "Q4",
+        label: "Moonshine Base (Q4 ONNX · High-Acc EN)",
+        repo_id: "onnx-community/moonshine-base-ONNX",
+        hf_url: "https://huggingface.co/UsefulSensors/moonshine-base",
+        files: MOONSHINE_BASE_Q4_FILES,
+        size_label: "~97 MB",
+        ram_label: "~210 MB RAM",
+        languages: "English",
+        default_voice: "",
+        voices: &[],
+        supports_streaming: true,
+        recommended_badge: "Best Fast English · Q4",
+        notes: "61M variable-length raw PCM encoder Q4 ONNX — sharper English accuracy than Tiny with sub-250ms live dictation latency.",
     },
     VoiceLocalModelDescriptor {
         id: "moonshine-tiny-q4",

@@ -14,7 +14,10 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use zenko_core::{Result, VOICE_ONNX_RUNTIME_LIB_CANDIDATES, ZenkoError};
+use zenko_core::{
+    Result, VOICE_ONNX_RUNTIME_LIB_CANDIDATES, VOICE_ORT_CONFIG_INTRA_ALLOW_SPINNING,
+    VOICE_ORT_CONFIG_X64_QUANT_PRECISION, ZenkoError,
+};
 
 static ORT_INIT_RESULT: OnceLock<std::result::Result<String, String>> = OnceLock::new();
 
@@ -67,24 +70,33 @@ pub fn optimal_audio_cpu_threads() -> usize {
     (cores / 2).clamp(2, 6)
 }
 
-/// Builds an optimized CPU `ort::session::Session` from a local `.onnx` file.
-pub fn build_cpu_session(model_path: &Path) -> Result<Session> {
+/// Builds an optimized CPU `ort::session::Session` with an explicit intra-op thread count,
+/// overflow-free AVX2 INT8 quantization precision, and zero idle thread spinning.
+pub fn build_cpu_session_with_threads(model_path: &Path, intra_threads: usize) -> Result<Session> {
     ensure_onnx_runtime_loaded()?;
-    let threads = optimal_audio_cpu_threads();
     let mut builder = Session::builder()
         .map_err(|e| ZenkoError::Provider(format!("ORT session builder failed: {e}")))?
         .with_optimization_level(GraphOptimizationLevel::Level3)
         .map_err(|e| ZenkoError::Provider(format!("ORT opt level failed: {e}")))?
-        .with_intra_threads(threads)
+        .with_intra_threads(intra_threads.max(1))
         .map_err(|e| ZenkoError::Provider(format!("ORT intra_threads failed: {e}")))?
         .with_inter_threads(1)
-        .map_err(|e| ZenkoError::Provider(format!("ORT inter_threads failed: {e}")))?;
+        .map_err(|e| ZenkoError::Provider(format!("ORT inter_threads failed: {e}")))?
+        .with_config_entry(VOICE_ORT_CONFIG_X64_QUANT_PRECISION, "1")
+        .map_err(|e| ZenkoError::Provider(format!("ORT x64quantprecision failed: {e}")))?
+        .with_config_entry(VOICE_ORT_CONFIG_INTRA_ALLOW_SPINNING, "0")
+        .map_err(|e| ZenkoError::Provider(format!("ORT allow_spinning failed: {e}")))?;
     builder.commit_from_file(model_path).map_err(|e| {
         ZenkoError::Provider(format!(
             "failed loading ONNX model `{}`: {e}",
             model_path.display()
         ))
     })
+}
+
+/// Builds an optimized CPU `ort::session::Session` from a local `.onnx` file.
+pub fn build_cpu_session(model_path: &Path) -> Result<Session> {
+    build_cpu_session_with_threads(model_path, optimal_audio_cpu_threads())
 }
 
 /// Extracts an `f32` flat vector from either a Float32 or Float16 ONNX output tensor.

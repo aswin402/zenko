@@ -5,6 +5,7 @@ pub mod dialect;
 pub mod discovery;
 pub mod live_stt;
 pub mod native_voice;
+pub mod nemo_tdt;
 pub mod oauth;
 pub mod onnx_runtime;
 pub mod onnx_voice;

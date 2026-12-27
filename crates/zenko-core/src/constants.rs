@@ -1221,6 +1221,10 @@ pub const VOICE_PHONON_DEFAULT_MODEL_ID: &str = "phonon-31m-en-q4k";
 pub const VOICE_NEUTTS_DEFAULT_MODEL_ID: &str = "neutts-2e-int8";
 pub const VOICE_ZONOS3_DEFAULT_MODEL_ID: &str = "zonos3-mini-q4";
 pub const VOICE_MOONSHINE_DEFAULT_MODEL_ID: &str = "moonshine-tiny-q4";
+pub const VOICE_MOONSHINE_BASE_MODEL_ID: &str = "moonshine-base-q4";
+pub const VOICE_PARAKEET_TAMIL_KILI_MODEL_ID: &str = "parakeet-tamil-kili-int8";
+pub const VOICE_TAMIL_QWEN3_MODEL_ID: &str = "tamil-asr-qwen3-q4";
+pub const VOICE_KOYAL_TAMIL_MODEL_ID: &str = "koyal-ta-120m-int8";
 pub const VOICE_WHISPER_DEFAULT_MODEL_ID: &str = "whisper-tiny-en-q4";
 pub const VOICE_KOKORO_DEFAULT_VOICE: &str = "af_heart";
 pub const VOICE_CHOTU_DEFAULT_VOICE: &str = "af_heart";
@@ -1238,11 +1242,19 @@ pub const VOICE_MOONSHINE_EOS_TOKEN_ID: i64 = 2;
 pub const VOICE_MOONSHINE_NUM_LAYERS: usize = 6;
 pub const VOICE_MOONSHINE_NUM_HEADS: usize = 8;
 pub const VOICE_MOONSHINE_HEAD_DIM: usize = 36;
+pub const VOICE_NEMO_SAMPLE_RATE: usize = 16_000;
+pub const VOICE_NEMO_N_FFT: usize = 512;
+pub const VOICE_NEMO_WIN_LENGTH: usize = 400;
+pub const VOICE_NEMO_HOP_LENGTH: usize = 160;
+pub const VOICE_NEMO_PREEMPH: f32 = 0.97;
+pub const VOICE_NEMO_LOG_GUARD: f32 = 5.960_464_5e-8;
+pub const VOICE_NEMO_STD_EPS: f32 = 1e-5;
 pub const VOICE_CHOTU_VOICE_DIM: usize = 224;
 pub const VOICE_CHOTU_FIRST_CHUNK: usize = 2;
 pub const VOICE_CHOTU_LOOKAHEAD: usize = 2;
 pub const VOICE_CHOTU_CHUNK_GROWTH: usize = 8;
 pub const VOICE_CLI_TTS_TIMEOUT_SECS: u64 = 120;
+pub const VOICE_CLI_STT_TIMEOUT_SECS: u64 = 120;
 /// Dynamic ONNX Runtime shared library search paths (zero static binary bloat, zero Python).
 pub const VOICE_ONNX_RUNTIME_LIB_CANDIDATES: &[&str] = &[
     "/usr/lib/x86_64-linux-gnu/libonnxruntime.so.1.23.2",
@@ -1253,12 +1265,22 @@ pub const VOICE_ONNX_RUNTIME_LIB_CANDIDATES: &[&str] = &[
     "/opt/homebrew/lib/libonnxruntime.dylib",
     "libonnxruntime.so",
 ];
-/// Relative-to-HOME and PATH candidate locations for native Rust `ptts` and `llama-tts` binaries.
+/// ONNX Runtime session config key enabling overflow-free INT8 `MatMulInteger` precision on
+/// non-VNNI x86_64 AVX2 CPUs (avoids `vpmaddubsw` 16-bit saturation on dynamic QInt8 weights).
+pub const VOICE_ORT_CONFIG_X64_QUANT_PRECISION: &str = "session.x64quantprecision";
+/// ONNX Runtime session config key preventing idle worker threads from busy-spinning CPU.
+pub const VOICE_ORT_CONFIG_INTRA_ALLOW_SPINNING: &str = "session.intra_op.allow_spinning";
+/// Relative-to-HOME and PATH candidate locations for native Rust `ptts`, `llama-tts`, and `llama-mtmd-cli` binaries.
 pub const VOICE_PTTS_HOME_CANDIDATES: &[&str] = &[".local/bin/ptts", ".zenko/models/voice/_bin/ptts"];
 pub const VOICE_LLAMA_TTS_HOME_CANDIDATES: &[&str] = &[
     ".local/bin/llama-tts",
     "llama.cpp/build/bin/llama-tts",
     ".zenko/models/voice/_bin/llama-tts",
+];
+pub const VOICE_LLAMA_MTMD_HOME_CANDIDATES: &[&str] = &[
+    ".local/bin/llama-mtmd-cli",
+    "llama.cpp/build/bin/llama-mtmd-cli",
+    ".zenko/models/voice/_bin/llama-mtmd-cli",
 ];
 pub const VOICE_KOKORO_FIRST_CHUNK_MAX_TOKENS: usize = 96;
 pub const VOICE_KOKORO_MAX_CHUNK_TOKENS: usize = 260;

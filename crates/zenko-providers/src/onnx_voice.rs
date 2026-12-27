@@ -45,6 +45,9 @@ struct CachedOnnxStt {
     encoder: Session,
     decoder: Session,
     tokenizer: Tokenizer,
+    num_layers: usize,
+    num_heads: usize,
+    head_dim: usize,
     last_used: Instant,
 }
 
@@ -235,6 +238,15 @@ fn f32_tensor_matching_input(
 
 // ── 1. Moonshine-Tiny Q4 ONNX STT ────────────────────────────────────────────
 
+#[derive(Debug, Deserialize)]
+struct MoonshineConfig {
+    decoder_num_hidden_layers: Option<usize>,
+    num_hidden_layers: Option<usize>,
+    decoder_num_attention_heads: Option<usize>,
+    num_attention_heads: Option<usize>,
+    hidden_size: Option<usize>,
+}
+
 fn load_moonshine_engine(models_root: &Path, model_id: &str) -> Result<CachedOnnxStt> {
     let dir = models_root.join(model_id);
     let enc_path = dir.join("encoder_model.onnx");
@@ -245,6 +257,24 @@ fn load_moonshine_engine(models_root: &Path, model_id: &str) -> Result<CachedOnn
             "Moonshine model `{model_id}` is not downloaded yet. Open Settings -> Speech-to-Text and click Download."
         )));
     }
+    let cfg_opt: Option<MoonshineConfig> = std::fs::read_to_string(dir.join("config.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok());
+    let num_layers = cfg_opt
+        .as_ref()
+        .and_then(|c| c.decoder_num_hidden_layers.or(c.num_hidden_layers))
+        .unwrap_or(VOICE_MOONSHINE_NUM_LAYERS);
+    let num_heads = cfg_opt
+        .as_ref()
+        .and_then(|c| c.decoder_num_attention_heads.or(c.num_attention_heads))
+        .unwrap_or(VOICE_MOONSHINE_NUM_HEADS)
+        .max(1);
+    let head_dim = cfg_opt
+        .as_ref()
+        .and_then(|c| c.hidden_size)
+        .map(|hs| hs / num_heads)
+        .filter(|&d| d > 0)
+        .unwrap_or(VOICE_MOONSHINE_HEAD_DIM);
     let encoder = build_cpu_session(&enc_path)?;
     let decoder = build_cpu_session(&dec_path)?;
     let tokenizer = Tokenizer::from_file(&tok_path).map_err(|e| {
@@ -255,6 +285,9 @@ fn load_moonshine_engine(models_root: &Path, model_id: &str) -> Result<CachedOnn
         encoder,
         decoder,
         tokenizer,
+        num_layers,
+        num_heads,
+        head_dim,
         last_used: Instant::now(),
     })
 }
@@ -319,17 +352,18 @@ fn transcribe_moonshine_blocking(
     let max_new = ((speech_secs * if streaming_tight_budget { 6.0 } else { 7.5 }).ceil() as usize)
         .clamp(12, 192);
 
-    let mut dec_k: Vec<DynValue> = Vec::with_capacity(VOICE_MOONSHINE_NUM_LAYERS);
-    let mut dec_v: Vec<DynValue> = Vec::with_capacity(VOICE_MOONSHINE_NUM_LAYERS);
-    let mut enc_k: Vec<DynValue> = Vec::with_capacity(VOICE_MOONSHINE_NUM_LAYERS);
-    let mut enc_v: Vec<DynValue> = Vec::with_capacity(VOICE_MOONSHINE_NUM_LAYERS);
+    let num_layers = stt.num_layers;
+    let mut dec_k: Vec<DynValue> = Vec::with_capacity(num_layers);
+    let mut dec_v: Vec<DynValue> = Vec::with_capacity(num_layers);
+    let mut enc_k: Vec<DynValue> = Vec::with_capacity(num_layers);
+    let mut enc_v: Vec<DynValue> = Vec::with_capacity(num_layers);
     let empty_shape = vec![
         1_i64,
-        VOICE_MOONSHINE_NUM_HEADS as i64,
+        stt.num_heads as i64,
         0_i64,
-        VOICE_MOONSHINE_HEAD_DIM as i64,
+        stt.head_dim as i64,
     ];
-    for _ in 0..VOICE_MOONSHINE_NUM_LAYERS {
+    for _ in 0..num_layers {
         let mk = || -> Result<DynValue> {
             Ok(Tensor::from_array((empty_shape.clone(), Vec::<f32>::new()))
                 .map_err(|e| ZenkoError::Provider(format!("Moonshine KV init failed: {e}")))?
@@ -347,7 +381,7 @@ fn transcribe_moonshine_blocking(
     for step in 0..max_new {
         let use_cache = step > 0;
         let mut feeds: Vec<(String, SessionInputValue<'_>)> =
-            Vec::with_capacity(3 + VOICE_MOONSHINE_NUM_LAYERS * 4);
+            Vec::with_capacity(3 + num_layers * 4);
         let id_t = Tensor::from_array((vec![1_i64, 1_i64], vec![cur_token]))
             .map_err(|e| ZenkoError::Provider(format!("Moonshine input_ids failed: {e}")))?;
         let branch_t = Tensor::from_array((vec![1_i64], vec![use_cache]))
@@ -359,7 +393,7 @@ fn transcribe_moonshine_blocking(
         ));
         feeds.push(("use_cache_branch".into(), SessionInputValue::from(branch_t)));
 
-        for layer in 0..VOICE_MOONSHINE_NUM_LAYERS {
+        for layer in 0..num_layers {
             feeds.push((
                 format!("past_key_values.{layer}.decoder.key"),
                 SessionInputValue::from(&dec_k[layer]),
@@ -408,7 +442,7 @@ fn transcribe_moonshine_blocking(
         cur_token = next_tok;
 
         // Swap KV tensors forward without copying float payloads.
-        for layer in 0..VOICE_MOONSHINE_NUM_LAYERS {
+        for layer in 0..num_layers {
             if let Some(v) = outputs.remove(format!("present.{layer}.decoder.key")) {
                 dec_k[layer] = v;
             }

@@ -426,12 +426,20 @@ export function SttSettingsPanel({
               <span className="text-[12px] font-medium text-[var(--fg)]">Language</span>
               <ZenkoSelect
                 ariaLabel="STT Language"
-                value={isNative ? 'en-US' : cfg.stt_language}
+                value={isNative ? 'local-auto' : cfg.stt_language}
                 disabled={isNative}
                 onChange={(next) => void patch({ stt_language: next })}
                 options={
                   isNative
-                    ? [{ value: 'en-US', label: 'English (local ONNX / Rust)', hint: 'en-US' }]
+                    ? [
+                        {
+                          value: 'local-auto',
+                          label:
+                            models.find((m) => m.id === cfg.active_local_stt_model)?.languages ||
+                            'English · Tamil · Tanglish (Local)',
+                          hint: cfg.active_local_stt_model,
+                        },
+                      ]
                     : STT_LANGUAGE_OPTIONS
                 }
               />
@@ -502,7 +510,7 @@ export function SttSettingsPanel({
 
       {isNative ? (
         <SettingsGroup
-          title="Local Models (Moonshine · Whisper)"
+          title="Local Models (EN · Tamil · Tanglish · ONNX · GGUF)"
           action={
             <div className="w-48">
               <ZenkoSelect
@@ -535,6 +543,7 @@ export function SttSettingsPanel({
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-[12.5px] font-medium text-[var(--fg)]">{m.label}</span>
                         {m.quant ? <SettingsBadge label={m.quant} tone="neutral" /> : null}
+                        {m.languages ? <SettingsBadge label={m.languages} tone="neutral" /> : null}
                         <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]">
                           {m.size_label} · {m.ram_label}
                         </span>

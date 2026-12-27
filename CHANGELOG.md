@@ -4,6 +4,21 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.329] - 2026-12-27
+
+Added **4 zero-Python local quantized multilingual STT engines** covering **English, Tamil, and Tamil-English (Tanglish) code-switching** (`parakeet-tamil-kili-int8`, `koyal-ta-120m-int8`, `tamil-asr-qwen3-q4`, `moonshine-base-q4`), fixed AVX2 non-VNNI INT8 quantization saturation across all ONNX audio models (`session.x64quantprecision = "1"`), and added Indian speaker presets for Zonos3-Mini.
+
+### 4 Local English, Tamil & Tanglish STT Engines — Zero Python (`crates/zenko-core/src/{constants,registry}.rs`, `crates/zenko-providers/src/{nemo_tdt,onnx_runtime,onnx_voice,cli_voice,native_voice,lib}.rs`)
+- **Pure-Rust NeMo Log-Mel Frontend & In-Process ONNX TDT Greedy Decoders (`nemo_tdt.rs`):** Built a zero-external-DSP iterative Cooley-Tukey Radix-2 FFT + Slaney mel filterbank + per-feature normalizer with automatic idle RAM eviction supporting both split-graph and combined-graph FastConformer/Parakeet TDT models:
+  - **`parakeet-tamil-kili-int8` (`Thunai-edge/parakeet-tamil-kili`, 918 MB INT8 ONNX):** Conversational Tamil, English, and true mixed-script Tanglish code-switching (keeps Latin English words alongside Tamil Unicode; `274 ms` warm on Tamil, `444 ms` warm on Tanglish, `100%` exact English & human IndicVoices Tamil+English).
+  - **`koyal-ta-120m-int8` (`adalat-ai/koyal-ta-120m-1.0-onnx`, 192 MB INT8 ONNX):** Ultra-compact punctuated Tamil FastConformer-TDT (`175 ms` warm word-for-word punctuated Tamil, `308 ms` warm Tanglish).
+- **Dynamic Moonshine Architecture Support (`onnx_voice.rs`):** Generalized `CachedOnnxStt` to derive decoder layer count, attention heads, and head dimension directly from `config.json`, enabling **`moonshine-base-q4` (`onnx-community/moonshine-base-ONNX`, 97 MB Q4 ONNX)** (`186 ms` warm, punctuated English) alongside `moonshine-tiny-q4` (`103 ms` warm).
+- **Local Qwen3-ASR Multimodal GGUF Runner (`cli_voice.rs`):** Added **`tamil-asr-qwen3-q4` (`mradermacher/tamil-asr-qwen3-GGUF`, 1.39 GB Q4_K_M + Q8_0 audio projector)** running natively via local `llama-mtmd-cli` with zero-regex output parsing (`11.4 s` Tamil, `13.9 s` Tanglish).
+- **AVX2 INT8 Overflow Fix & Unified Dispatcher (`onnx_runtime.rs`, `native_voice.rs`):** Enabled ONNX Runtime's `session.x64quantprecision = "1"` and `session.intra_op.allow_spinning = "0"` in shared `build_cpu_session_with_threads` to eliminate 16-bit `vpmaddubsw` saturation on non-VNNI x86_64 AVX2 CPUs (fixing `parakeet-tamil-kili-int8` and improving `koyal-ta-120m-int8` accuracy), unified `transcribe_native_stt` onto `transcribe_native_pcm_16k`, and added South/North Indian voices (`Sravya_te_F_1`, `Chaitanya_te_M_1`, `Ananya_hi_F_1`, `Arjun_hi_M_1`) to `VOICE_ZONOS3_VOICES`.
+
+### Multilingual Local STT Settings UI (`webui/src/lib/voice.ts`, `webui/src/components/views/SttSettingsPanel.tsx`)
+- Marked local `native_rust` STT as Tamil/Tanglish-capable (`supports_tamil: true`), registered all 4 new models in `DEFAULT_LOCAL_VOICE_MODELS`, dynamically surfaced the active local model's language coverage in the status strip, and added per-model language badges alongside quant badges in `SttSettingsPanel`.
+
 ## [0.1.328] - 2026-12-27
 
 Added **7 zero-Python local quantized STT & TTS engines** (`moonshine-tiny-q4`, `chotu-tts-v0.3-int8`, `kitten-tts-2-mini-int4`, `kokoro-82m-onnx-q4`, `phonon-31m-en-q4k`, `neutts-2e-int8`, `zonos3-mini-q4`) verified end-to-end on CPU, and upgraded Zenko's **Read-Aloud & Live Voice UX** with a Gemini Live / Apple Siri conversational voice overlay, Wispr Flow live dictation polish, real-time audio-reactive visualizers, and global barge-in playback controls.
