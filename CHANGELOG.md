@@ -4,6 +4,26 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.333] - 2026-12-27
+
+Upgraded **ZStudio's native pure-Rust 3D engine** into a modular, multi-core **32×32 Tiled PBR + SAH-BVH Hybrid Raytracing + Organic SDF Sculpting + Hard-Surface CSG + OpenType 3D Typography + Interactive WebGL2 `.glb`/`.obj`/`.stl` Preview** suite (zero Python, zero Node.js, zero GPU drivers, zero new crates).
+
+### Modular Multi-Core Tiled 3D PBR & SAH-BVH Hybrid Raytracer (`crates/zenko-zstudio/src/engine3d/{mod,constants,math,environment,sdf,geometry,bvh,raster,postfx,io}.rs`)
+- **32×32 L1-Cache-Resident Multi-Core Tiled Rasterizer (`raster.rs`):** Projects, clips, and bins triangles into `32×32` screen tiles executed in parallel (`std::thread::scope`) with incremental affine edge stepping and Early-Z depth rejection before shading.
+- **Procedural `RoomEnvironment` Studio Softboxes, Nishita Physical Sky & PMREM IBL (`environment.rs`):** Bakes 7 zero-asset HDRI presets (`studio`, `daylight`, `sunset`, `overcast`, `night_neon`, `clean_white`, `void`) into a 6-face roughness-prefiltered cubemap (~180 KB RAM) with visible sky/studio dome backdrop support.
+- **Full `MeshPhysicalMaterial` PBR + glTF 2.0 `KHR_materials_*` Extensions (`raster.rs`, `io.rs`):** Added glass `transmission` + `ior` + Beer-Lambert volume `attenuation_color`/`attenuation_distance`, Charlie velvet/fur `sheen`, thin-film `iridescence`, backlit `subsurface` scattering, procedural `bump_strength` normal perturbation, and seamless `triplanar` world projection.
+- **Flat SAH-BVH Hybrid Raytracing & 2-Bounce `PathTrace` GI (`bvh.rs`, `postfx.rs`):** 8-bin Surface Area Heuristic BVH powering raytraced soft area shadows across all lights, true mirror/glossy reflections, physical Snell glass refraction, cosine-weighted RTAO, optional `ShadingMode3D::PathTrace` Monte Carlo GI, and a 3-pass edge-preserving À-trous wavelet denoiser.
+- **Organic SDF Sculpting, Hard-Surface CSG, OpenType `Text3D`, Asset Import & Kinematics (`sdf.rs`, `geometry.rs`, `io.rs`, `mod.rs`):**
+  - **`Primitive3D::SdfTree`:** Inigo Quilez SDF primitives + `smooth_union`, `smooth_subtract`, `smooth_intersect`, `twist`, `bend`, `shell`, and `mirror` polygonized via **Surface Nets** with 4-tap tetrahedron analytical normals.
+  - **`Primitive3D::BooleanCsg`:** Hard-surface `union`, `subtract`, and `intersect` on any two `Primitive3D` shapes via BVH exact signed distance + Surface Nets.
+  - **`Primitive3D::Text3D`:** Extruded beveled 3D typography from Zenko's bundled OpenType fonts (`rustybuzz` + `ttf_parser::OutlineBuilder`) with Eberly hole-bridging ear-clipping.
+  - **Native `.glb` / `.obj` / `.stl` Importer & `import_mesh_path`:** Load, relight, animate, and re-render existing 3D assets directly in `zstudio(action: "create_3d")`.
+  - **Cinematic 3D Camera & Rig Tools:** Catmull-Rom `CameraSpline3D` flythroughs, physical Depth-of-Field bokeh (`Dof3DSpec`), exponential distance/height `Fog3DSpec`, `sway_deg` secondary motion, and `solve_fabrik_chain_3d` FABRIK inverse kinematics.
+
+### Interactive 3D `.glb` / `.obj` / `.stl` Orbit Preview (`webui/src/components/preview/{ZenkoModel3DViewer.tsx,GlobalPreviewSidebar.tsx,types.ts}`, `webui/src/lib/themed-lucide.tsx`, `crates/zenko-zcraft/{src/constants.rs,src/fonts.rs}`, `crates/zenko-webui/src/api/zcraft.rs`)
+- Added a zero-dependency 60/30/10-themed WebGL2 orbit/zoom 3D inspector inside Zenko's Right Preview Sidebar supporting `Studio PBR`, `Clay`, and `Wireframe` modes, auto-spin turntable toggle, camera reset, and live vertex/triangle counts, backed by safe inline `model/*` MIME serving in `/api/zcraft/file` and a themed `Box` icon export.
+- Hardened `FontBundle::load_system` (`crates/zenko-zcraft/src/fonts.rs`) with double-checked locking so parallel callers share the single canonical cached `Arc<Vec<u8>>` font bundle without duplicate loads.
+
 ## [0.1.332] - 2026-12-27
 
 Fixed duplicate/probe video surfacing in chat, upgraded ZStudio's rasterizer & broadcast video encoding quality, fixed silently-dead 2D scale/hierarchical transforms, added standalone `synthesize_voice` WAV+SRT+lip-sync generation, and added native pure-Rust **Anime.js v4** motion graphics and **Sculta + Three.js** 3D PBR/CAD rendering & `.glb`/`.obj`/`.stl` export inside ZStudio (zero Python, zero Node.js, zero GPU drivers).

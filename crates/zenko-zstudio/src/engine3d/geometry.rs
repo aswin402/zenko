@@ -1,0 +1,1460 @@
+//! Procedural watertight 3D primitive library:
+//! - Standard & CAD shapes: beveled `Box`, `Sphere`, `Icosphere`, `Cylinder`, `Cone`, `Capsule`,
+//!   `Torus`, `Plane`, `Extrude2d`, `Lathe`, `Tube`, `Gear`
+//! - **NEW `Text3D`:** Extruded beveled 3D typography straight from OpenType glyph outlines
+//!   (`rustybuzz::Face` + `ttf_parser::OutlineBuilder`) with Eberly hole-bridging ear-clipping!
+//! - **NEW `SdfTree`:** Inigo Quilez organic SDF sculpting via Surface Nets
+//! - **NEW `BooleanCsg`:** Exact hard-surface CSG (`Union | Subtract | Intersect`) on any two
+//!   primitives using BVH signed distance + Surface Nets!
+//! - **NEW `ImportMesh`:** Pure-Rust `.glb` / `.obj` / `.stl` mesh loader!
+
+use super::bvh::MeshBvh;
+use super::io::{decode_base64_bytes, import_glb_bytes, import_obj_str, import_stl_bytes};
+use super::math::{Vec2, Vec3, rotate_around_axis};
+use super::sdf::{
+    BooleanOp3D, SdfNode3D, estimate_sdf_bounds, eval_sdf_node, polygonize_sdf_surface_nets,
+};
+use super::{Export3DFormat, Primitive3D};
+use crate::svg_path::parse_svg_path_d;
+use crate::text_shape::{StudioFontSet, StudioFontStyle};
+use rustybuzz::ttf_parser::{GlyphId, OutlineBuilder};
+use std::collections::HashMap;
+use std::f32::consts::{PI, TAU};
+use vello_cpu::kurbo::PathEl;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Vertex3D {
+    pub pos: Vec3,
+    pub normal: Vec3,
+    pub uv: Vec2,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RawMesh {
+    pub vertices: Vec<Vertex3D>,
+    pub indices: Vec<[u32; 3]>,
+}
+
+impl RawMesh {
+    pub fn push_vert(&mut self, pos: Vec3, normal: Vec3, uv: Vec2) -> u32 {
+        let idx = self.vertices.len() as u32;
+        self.vertices.push(Vertex3D {
+            pos,
+            normal: normal.normalize(),
+            uv,
+        });
+        idx
+    }
+
+    pub fn push_tri(&mut self, a: u32, b: u32, c: u32) {
+        self.indices.push([a, b, c]);
+    }
+
+    pub fn push_quad(&mut self, a: u32, b: u32, c: u32, d: u32) {
+        self.indices.push([a, b, c]);
+        self.indices.push([a, c, d]);
+    }
+
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        let mut mn = Vec3::splat(f32::INFINITY);
+        let mut mx = Vec3::splat(f32::NEG_INFINITY);
+        for v in &self.vertices {
+            mn = mn.min(v.pos);
+            mx = mx.max(v.pos);
+        }
+        if mn.x.is_finite() {
+            (mn, mx)
+        } else {
+            (Vec3::splat(-0.5), Vec3::splat(0.5))
+        }
+    }
+
+    pub fn recompute_smooth_normals(&mut self) {
+        let mut accum = vec![Vec3::ZERO; self.vertices.len()];
+        for &[i0, i1, i2] in &self.indices {
+            let (a, b, c) = (i0 as usize, i1 as usize, i2 as usize);
+            if a < self.vertices.len() && b < self.vertices.len() && c < self.vertices.len() {
+                let e1 = self.vertices[b].pos.sub(self.vertices[a].pos);
+                let e2 = self.vertices[c].pos.sub(self.vertices[a].pos);
+                let fnrm = e1.cross(e2);
+                accum[a] = accum[a].add(fnrm);
+                accum[b] = accum[b].add(fnrm);
+                accum[c] = accum[c].add(fnrm);
+            }
+        }
+        for (v, n) in self.vertices.iter_mut().zip(accum.into_iter()) {
+            if n.len_sq() > 1e-10 {
+                v.normal = n.normalize();
+            }
+        }
+    }
+}
+
+pub fn build_primitive_mesh(prim: &Primitive3D) -> RawMesh {
+    match prim {
+        Primitive3D::Box { size, bevel } => build_box_mesh(*size, *bevel),
+        Primitive3D::Sphere {
+            radius,
+            segments,
+            rings,
+        } => build_sphere_mesh(*radius, *segments, *rings),
+        Primitive3D::Icosphere {
+            radius,
+            subdivisions,
+        } => build_icosphere_mesh(*radius, *subdivisions),
+        Primitive3D::Cylinder {
+            radius_top,
+            radius_bottom,
+            height,
+            segments,
+            open_ended,
+        } => build_cylinder_mesh(*radius_top, *radius_bottom, *height, *segments, *open_ended),
+        Primitive3D::Cone {
+            radius,
+            height,
+            segments,
+        } => build_cylinder_mesh(0.0, *radius, *height, *segments, false),
+        Primitive3D::Capsule {
+            radius,
+            length,
+            segments,
+            rings,
+        } => build_capsule_mesh(*radius, *length, *segments, *rings),
+        Primitive3D::Torus {
+            major_radius,
+            minor_radius,
+            radial_segments,
+            tubular_segments,
+        } => build_torus_mesh(
+            *major_radius,
+            *minor_radius,
+            *radial_segments,
+            *tubular_segments,
+        ),
+        Primitive3D::Plane {
+            width,
+            depth,
+            subdivisions,
+        } => build_plane_mesh(*width, *depth, *subdivisions),
+        Primitive3D::Extrude2d {
+            points,
+            svg_path,
+            depth,
+            bevel,
+        } => build_extrude2d_mesh(points, svg_path.as_deref(), *depth, *bevel),
+        Primitive3D::Lathe { profile, segments } => build_lathe_mesh(profile, *segments),
+        Primitive3D::Tube {
+            path,
+            radius,
+            tubular_segments,
+            radial_segments,
+            closed,
+        } => build_tube_mesh(path, *radius, *tubular_segments, *radial_segments, *closed),
+        Primitive3D::Gear {
+            teeth,
+            module,
+            thickness,
+            bore_radius,
+        } => build_gear_mesh(*teeth, *module, *thickness, *bore_radius),
+        Primitive3D::Text3D {
+            text,
+            depth,
+            bevel,
+            bold,
+            italic,
+            mono,
+            letter_spacing,
+        } => build_text3d_mesh(text, *depth, *bevel, *bold, *italic, *mono, *letter_spacing),
+        Primitive3D::SdfTree {
+            node,
+            resolution,
+            bounds_min,
+            bounds_max,
+        } => build_sdf_tree_mesh(node, *resolution, *bounds_min, *bounds_max),
+        Primitive3D::BooleanCsg {
+            op,
+            a,
+            b,
+            a_offset,
+            b_offset,
+            resolution,
+        } => build_boolean_csg_mesh(*op, a, b, *a_offset, *b_offset, *resolution),
+        Primitive3D::ImportMesh {
+            format,
+            data_base64,
+            text_data,
+        } => build_imported_mesh(*format, data_base64.as_deref(), text_data.as_deref()),
+    }
+}
+
+fn build_imported_mesh(
+    format: Export3DFormat,
+    data_base64: Option<&str>,
+    text_data: Option<&str>,
+) -> RawMesh {
+    match format {
+        Export3DFormat::Glb => data_base64
+            .map(decode_base64_bytes)
+            .and_then(|b| import_glb_bytes(&b).ok())
+            .unwrap_or_default(),
+        Export3DFormat::Obj => {
+            if let Some(txt) = text_data {
+                import_obj_str(txt).unwrap_or_default()
+            } else if let Some(b64) = data_base64 {
+                let bytes = decode_base64_bytes(b64);
+                std::str::from_utf8(&bytes)
+                    .ok()
+                    .and_then(|s| import_obj_str(s).ok())
+                    .unwrap_or_default()
+            } else {
+                RawMesh::default()
+            }
+        }
+        Export3DFormat::Stl => {
+            if let Some(b64) = data_base64 {
+                let bytes = decode_base64_bytes(b64);
+                import_stl_bytes(&bytes).unwrap_or_default()
+            } else if let Some(txt) = text_data {
+                import_stl_bytes(txt.as_bytes()).unwrap_or_default()
+            } else {
+                RawMesh::default()
+            }
+        }
+    }
+}
+
+fn build_sdf_tree_mesh(
+    node: &SdfNode3D,
+    resolution: Option<u16>,
+    bmin_override: Option<[f32; 3]>,
+    bmax_override: Option<[f32; 3]>,
+) -> RawMesh {
+    let (est_min, est_max) = estimate_sdf_bounds(node);
+    let bmin = bmin_override.map(Vec3::from_array).unwrap_or(est_min);
+    let bmax = bmax_override.map(Vec3::from_array).unwrap_or(est_max);
+    polygonize_sdf_surface_nets(bmin, bmax, resolution, |p| eval_sdf_node(node, p))
+}
+
+/// Hard-surface CSG Boolean (`Union | Subtract | Intersect`) on any two `Primitive3D` shapes via
+/// BVH exact signed distance + Surface Nets watertight polygonization.
+fn build_boolean_csg_mesh(
+    op: BooleanOp3D,
+    a: &Primitive3D,
+    b: &Primitive3D,
+    a_offset: [f32; 3],
+    b_offset: [f32; 3],
+    resolution: Option<u16>,
+) -> RawMesh {
+    let mut mesh_a = build_primitive_mesh(a);
+    let mut mesh_b = build_primitive_mesh(b);
+    let oa = Vec3::from_array(a_offset);
+    let ob = Vec3::from_array(b_offset);
+    for v in &mut mesh_a.vertices {
+        v.pos = v.pos.add(oa);
+    }
+    for v in &mut mesh_b.vertices {
+        v.pos = v.pos.add(ob);
+    }
+    let (a0, a1) = mesh_a.bounds();
+    let (b0, b1) = mesh_b.bounds();
+    let (bmin, bmax) = match op {
+        BooleanOp3D::Union => (a0.min(b0), a1.max(b1)),
+        BooleanOp3D::Subtract => (a0, a1),
+        BooleanOp3D::Intersect => (a0.max(b0), a1.min(b1)),
+    };
+    let bvh_a = MeshBvh::from_raw_mesh(&mesh_a);
+    let bvh_b = MeshBvh::from_raw_mesh(&mesh_b);
+    polygonize_sdf_surface_nets(bmin, bmax, resolution, |p| {
+        let da = bvh_a.signed_distance(p);
+        let db = bvh_b.signed_distance(p);
+        match op {
+            BooleanOp3D::Union => da.min(db),
+            BooleanOp3D::Subtract => da.max(-db),
+            BooleanOp3D::Intersect => da.max(db),
+        }
+    })
+}
+
+// ============================================================================
+// Native OpenType 3D Extruded Typography (`Primitive3D::Text3D`)
+// ============================================================================
+
+struct GlyphContourCollector {
+    contours: Vec<Vec<[f32; 2]>>,
+    current: Vec<[f32; 2]>,
+    cur_pt: [f32; 2],
+    offset_x: f32,
+    scale: f32,
+}
+
+impl GlyphContourCollector {
+    fn map(&self, x: f32, y: f32) -> [f32; 2] {
+        [self.offset_x + x * self.scale, y * self.scale]
+    }
+}
+
+impl OutlineBuilder for GlyphContourCollector {
+    fn move_to(&mut self, x: f32, y: f32) {
+        if self.current.len() >= 3 {
+            self.contours.push(std::mem::take(&mut self.current));
+        } else {
+            self.current.clear();
+        }
+        let p = self.map(x, y);
+        self.cur_pt = p;
+        self.current.push(p);
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        let p = self.map(x, y);
+        self.cur_pt = p;
+        self.current.push(p);
+    }
+
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        let p0 = self.cur_pt;
+        let p1 = self.map(x1, y1);
+        let p2 = self.map(x, y);
+        for s in 1..=5 {
+            let t = s as f32 / 5.0;
+            let mt = 1.0 - t;
+            self.current.push([
+                mt * mt * p0[0] + 2.0 * mt * t * p1[0] + t * t * p2[0],
+                mt * mt * p0[1] + 2.0 * mt * t * p1[1] + t * t * p2[1],
+            ]);
+        }
+        self.cur_pt = p2;
+    }
+
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        let p0 = self.cur_pt;
+        let p1 = self.map(x1, y1);
+        let p2 = self.map(x2, y2);
+        let p3 = self.map(x, y);
+        for s in 1..=6 {
+            let t = s as f32 / 6.0;
+            let mt = 1.0 - t;
+            self.current.push([
+                mt * mt * mt * p0[0]
+                    + 3.0 * mt * mt * t * p1[0]
+                    + 3.0 * mt * t * t * p2[0]
+                    + t * t * t * p3[0],
+                mt * mt * mt * p0[1]
+                    + 3.0 * mt * mt * t * p1[1]
+                    + 3.0 * mt * t * t * p2[1]
+                    + t * t * t * p3[1],
+            ]);
+        }
+        self.cur_pt = p3;
+    }
+
+    fn close(&mut self) {
+        if self.current.len() >= 3 {
+            self.contours.push(std::mem::take(&mut self.current));
+        } else {
+            self.current.clear();
+        }
+    }
+}
+
+/// Builds watertight beveled 3D extruded typography straight from Zenko's bundled OpenType fonts.
+fn build_text3d_mesh(
+    text: &str,
+    depth: f32,
+    bevel: f32,
+    bold: bool,
+    italic: bool,
+    mono: bool,
+    letter_spacing: f32,
+) -> RawMesh {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return build_box_mesh([1.0, 0.3, depth.max(0.1)], bevel);
+    }
+    let Ok(fonts) = StudioFontSet::load_cached() else {
+        return build_box_mesh([1.0, 0.3, depth.max(0.1)], bevel);
+    };
+    let style = StudioFontStyle::from_flags(bold, italic, mono);
+    let loaded = fonts.loaded(style);
+    let Some(face) = rustybuzz::Face::from_slice(&loaded.bytes, 0) else {
+        return build_box_mesh([1.0, 0.3, depth.max(0.1)], bevel);
+    };
+
+    let upem = (face.units_per_em() as f32).max(1.0);
+    let scale = 1.0 / upem; // 1.0 world unit tall per EM
+    let mut buf = rustybuzz::UnicodeBuffer::new();
+    buf.push_str(trimmed);
+    let shaped = rustybuzz::shape(&face, &[], buf);
+    let infos = shaped.glyph_infos();
+    let positions = shaped.glyph_positions();
+
+    let mut all_loops: Vec<Vec<[f32; 2]>> = Vec::new();
+    let mut pen_x = 0.0_f32;
+
+    for (info, pos) in infos.iter().zip(positions.iter()) {
+        let mut collector = GlyphContourCollector {
+            contours: Vec::new(),
+            current: Vec::new(),
+            cur_pt: [0.0, 0.0],
+            offset_x: pen_x + (pos.x_offset as f32) * scale,
+            scale,
+        };
+        let _ = face.outline_glyph(GlyphId(info.glyph_id as u16), &mut collector);
+        if collector.current.len() >= 3 {
+            collector.contours.push(collector.current);
+        }
+        for mut contour in collector.contours {
+            clean_contour_2d(&mut contour);
+            if contour.len() >= 3 && polygon_signed_area_2d(&contour).abs() > 1e-6 {
+                all_loops.push(contour);
+            }
+        }
+        pen_x += (pos.x_advance as f32) * scale + letter_spacing;
+    }
+
+    if all_loops.is_empty() {
+        return build_box_mesh([1.0, 0.3, depth.max(0.1)], bevel);
+    }
+
+    // Center all glyph contours around origin (0, 0)
+    let mut mn_x = f32::INFINITY;
+    let mut mx_x = f32::NEG_INFINITY;
+    let mut mn_y = f32::INFINITY;
+    let mut mx_y = f32::NEG_INFINITY;
+    for lp in &all_loops {
+        for &[x, y] in lp {
+            mn_x = mn_x.min(x);
+            mx_x = mx_x.max(x);
+            mn_y = mn_y.min(y);
+            mx_y = mx_y.max(y);
+        }
+    }
+    let cx = 0.5 * (mn_x + mx_x);
+    let cy = 0.5 * (mn_y + mx_y);
+    for lp in &mut all_loops {
+        for p in lp {
+            p[0] -= cx;
+            p[1] -= cy;
+        }
+    }
+
+    // Separate outer contours vs inner holes via point-in-polygon nesting depth (even = outer, odd = hole)
+    let loop_count = all_loops.len();
+    let mut parents: Vec<Option<usize>> = vec![None; loop_count];
+    let mut depths: Vec<usize> = vec![0; loop_count];
+    let areas: Vec<f32> = all_loops
+        .iter()
+        .map(|l| polygon_signed_area_2d(l).abs())
+        .collect();
+
+    for i in 0..loop_count {
+        let probe = all_loops[i][0];
+        let mut depth = 0usize;
+        let mut best_parent: Option<(usize, f32)> = None;
+        for j in 0..loop_count {
+            if i == j || areas[j] <= areas[i] {
+                continue;
+            }
+            if point_in_polygon_2d(probe, &all_loops[j]) {
+                depth += 1;
+                if best_parent.is_none_or(|(_, ba)| areas[j] < ba) {
+                    best_parent = Some((j, areas[j]));
+                }
+            }
+        }
+        depths[i] = depth;
+        parents[i] = best_parent.map(|(j, _)| j);
+    }
+
+    let mut mesh = RawMesh::default();
+    let half_d = depth.abs().max(0.04) * 0.5;
+    let bev = bevel.clamp(0.0, half_d * 0.4);
+
+    for i in 0..loop_count {
+        if depths[i] % 2 != 0 {
+            continue; // Hole handled under its immediate outer contour
+        }
+        let mut outer = all_loops[i].clone();
+        if polygon_signed_area_2d(&outer) < 0.0 {
+            outer.reverse();
+        }
+        let mut holes: Vec<Vec<[f32; 2]>> = (0..loop_count)
+            .filter(|&h| depths[h] == depths[i] + 1 && parents[h] == Some(i))
+            .map(|h| {
+                let mut hl = all_loops[h].clone();
+                if polygon_signed_area_2d(&hl) > 0.0 {
+                    hl.reverse(); // Holes CW
+                }
+                hl
+            })
+            .collect();
+
+        // Side walls for outer ring (CCW) and every hole ring (CW -> inward normals)
+        emit_extruded_wall(&mut mesh, &outer, half_d, bev);
+        for hole in &holes {
+            emit_extruded_wall(&mut mesh, hole, half_d, 0.0);
+        }
+
+        // Bridge all holes into outer polygon (ordered by rightmost X vertex descending)
+        let merged = merge_polygon_with_holes(outer, &mut holes);
+        let cap_tris = ear_clip_polygon_2d(&merged);
+
+        // Front (+Z) & Back (-Z) caps
+        let f_base = mesh.vertices.len() as u32;
+        let front_n = Vec3::new(0.0, 0.0, 1.0);
+        for p in &merged {
+            mesh.push_vert(Vec3::new(p[0], p[1], half_d), front_n, Vec2::new(p[0], p[1]));
+        }
+        for &[a, b, c] in &cap_tris {
+            mesh.push_tri(f_base + a as u32, f_base + b as u32, f_base + c as u32);
+        }
+
+        let b_base = mesh.vertices.len() as u32;
+        let back_n = Vec3::new(0.0, 0.0, -1.0);
+        for p in &merged {
+            mesh.push_vert(Vec3::new(p[0], p[1], -half_d), back_n, Vec2::new(p[0], p[1]));
+        }
+        for &[a, b, c] in &cap_tris {
+            mesh.push_tri(b_base + a as u32, b_base + c as u32, b_base + b as u32);
+        }
+    }
+
+    mesh
+}
+
+fn emit_extruded_wall(mesh: &mut RawMesh, ring: &[[f32; 2]], half_d: f32, bev: f32) {
+    let n = ring.len();
+    if n < 3 {
+        return;
+    }
+    let z_slices: &[f32] = if bev > 1e-4 {
+        &[-half_d, -half_d + bev, half_d - bev, half_d]
+    } else {
+        &[-half_d, half_d]
+    };
+    for s in 0..(z_slices.len() - 1) {
+        let z0 = z_slices[s];
+        let z1 = z_slices[s + 1];
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let p00 = Vec3::new(ring[i][0], ring[i][1], z0);
+            let p10 = Vec3::new(ring[j][0], ring[j][1], z0);
+            let p11 = Vec3::new(ring[j][0], ring[j][1], z1);
+            let p01 = Vec3::new(ring[i][0], ring[i][1], z1);
+            let fnrm = p10.sub(p00).cross(p01.sub(p00)).normalize();
+            let v00 = mesh.push_vert(p00, fnrm, Vec2::new(i as f32 / n as f32, 0.0));
+            let v10 = mesh.push_vert(p10, fnrm, Vec2::new((i + 1) as f32 / n as f32, 0.0));
+            let v11 = mesh.push_vert(p11, fnrm, Vec2::new((i + 1) as f32 / n as f32, 1.0));
+            let v01 = mesh.push_vert(p01, fnrm, Vec2::new(i as f32 / n as f32, 1.0));
+            mesh.push_quad(v00, v10, v11, v01);
+        }
+    }
+}
+
+fn clean_contour_2d(pts: &mut Vec<[f32; 2]>) {
+    pts.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-5 && (a[1] - b[1]).abs() < 1e-5);
+    while pts.len() >= 2 {
+        let f = pts[0];
+        let l = pts[pts.len() - 1];
+        if (f[0] - l[0]).abs() < 1e-5 && (f[1] - l[1]).abs() < 1e-5 {
+            pts.pop();
+        } else {
+            break;
+        }
+    }
+}
+
+fn point_in_polygon_2d(p: [f32; 2], poly: &[[f32; 2]]) -> bool {
+    let mut inside = false;
+    let n = poly.len();
+    for i in 0..n {
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        let cond = (a[1] > p[1]) != (b[1] > p[1]);
+        if cond {
+            let x_int = a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+            if p[0] < x_int {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
+/// Eberly hole-bridging: splices CW holes into a CCW outer polygon along closest valid rightmost vertex.
+fn merge_polygon_with_holes(mut outer: Vec<[f32; 2]>, holes: &mut [Vec<[f32; 2]>]) -> Vec<[f32; 2]> {
+    if holes.is_empty() {
+        return outer;
+    }
+    // Sort holes by their rightmost X coordinate descending so bridges never cross earlier holes
+    holes.sort_by(|h1, h2| {
+        let m1 = h1.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
+        let m2 = h2.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
+        m2.total_cmp(&m1)
+    });
+
+    for hole in holes.iter() {
+        if hole.len() < 3 || outer.len() < 3 {
+            continue;
+        }
+        let Some((h_idx, &h_pt)) = hole
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a[0].total_cmp(&b[0]))
+        else {
+            continue;
+        };
+        // Find closest outer vertex with x >= h_pt[0] (or nearest overall fallback)
+        let o_idx = outer
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p[0] >= h_pt[0] - 1e-4)
+            .min_by(|(_, a), (_, b)| {
+                let da = (a[0] - h_pt[0]).hypot(a[1] - h_pt[1]);
+                let db = (b[0] - h_pt[0]).hypot(b[1] - h_pt[1]);
+                da.total_cmp(&db)
+            })
+            .or_else(|| {
+                outer.iter().enumerate().min_by(|(_, a), (_, b)| {
+                    let da = (a[0] - h_pt[0]).hypot(a[1] - h_pt[1]);
+                    let db = (b[0] - h_pt[0]).hypot(b[1] - h_pt[1]);
+                    da.total_cmp(&db)
+                })
+            })
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+
+        let mut merged = Vec::with_capacity(outer.len() + hole.len() + 2);
+        merged.extend_from_slice(&outer[..=o_idx]);
+        for k in 0..=hole.len() {
+            merged.push(hole[(h_idx + k) % hole.len()]);
+        }
+        merged.push(outer[o_idx]);
+        if o_idx + 1 < outer.len() {
+            merged.extend_from_slice(&outer[o_idx + 1..]);
+        }
+        outer = merged;
+    }
+    outer
+}
+
+// ============================================================================
+// Standard Watertight Primitives (Box, Sphere, Icosphere, Cylinder, Capsule, Torus, Plane, Extrude2d, Lathe, Tube, Gear)
+// ============================================================================
+
+pub fn build_box_mesh(size: [f32; 3], bevel: f32) -> RawMesh {
+    let hx = (size[0].abs() * 0.5).max(1e-4);
+    let hy = (size[1].abs() * 0.5).max(1e-4);
+    let hz = (size[2].abs() * 0.5).max(1e-4);
+    let b = bevel.clamp(0.0, hx.min(hy).min(hz) * 0.45);
+    if b > 1e-4 {
+        return build_rounded_box_mesh(hx, hy, hz, b, 4);
+    }
+
+    let mut mesh = RawMesh::default();
+    let faces: [([Vec3; 4], Vec3); 6] = [
+        (
+            [
+                Vec3::new(-hx, -hy, hz),
+                Vec3::new(hx, -hy, hz),
+                Vec3::new(hx, hy, hz),
+                Vec3::new(-hx, hy, hz),
+            ],
+            Vec3::new(0.0, 0.0, 1.0),
+        ),
+        (
+            [
+                Vec3::new(hx, -hy, -hz),
+                Vec3::new(-hx, -hy, -hz),
+                Vec3::new(-hx, hy, -hz),
+                Vec3::new(hx, hy, -hz),
+            ],
+            Vec3::new(0.0, 0.0, -1.0),
+        ),
+        (
+            [
+                Vec3::new(hx, -hy, hz),
+                Vec3::new(hx, -hy, -hz),
+                Vec3::new(hx, hy, -hz),
+                Vec3::new(hx, hy, hz),
+            ],
+            Vec3::new(1.0, 0.0, 0.0),
+        ),
+        (
+            [
+                Vec3::new(-hx, -hy, -hz),
+                Vec3::new(-hx, -hy, hz),
+                Vec3::new(-hx, hy, hz),
+                Vec3::new(-hx, hy, -hz),
+            ],
+            Vec3::new(-1.0, 0.0, 0.0),
+        ),
+        (
+            [
+                Vec3::new(-hx, hy, hz),
+                Vec3::new(hx, hy, hz),
+                Vec3::new(hx, hy, -hz),
+                Vec3::new(-hx, hy, -hz),
+            ],
+            Vec3::new(0.0, 1.0, 0.0),
+        ),
+        (
+            [
+                Vec3::new(-hx, -hy, -hz),
+                Vec3::new(hx, -hy, -hz),
+                Vec3::new(hx, -hy, hz),
+                Vec3::new(-hx, -hy, hz),
+            ],
+            Vec3::new(0.0, -1.0, 0.0),
+        ),
+    ];
+
+    for (corners, n) in faces {
+        let i0 = mesh.push_vert(corners[0], n, Vec2::new(0.0, 0.0));
+        let i1 = mesh.push_vert(corners[1], n, Vec2::new(1.0, 0.0));
+        let i2 = mesh.push_vert(corners[2], n, Vec2::new(1.0, 1.0));
+        let i3 = mesh.push_vert(corners[3], n, Vec2::new(0.0, 1.0));
+        mesh.push_quad(i0, i1, i2, i3);
+    }
+    mesh
+}
+
+fn build_rounded_box_mesh(hx: f32, hy: f32, hz: f32, r: f32, segs: u16) -> RawMesh {
+    let mut mesh = RawMesh::default();
+    let ix = (hx - r).max(0.0);
+    let iy = (hy - r).max(0.0);
+    let iz = (hz - r).max(0.0);
+    let steps = usize::from(segs.clamp(2, 10)) * 2;
+    let face_axes: [(Vec3, Vec3, Vec3); 6] = [
+        (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)),
+        (Vec3::new(0.0, 0.0, -1.0), Vec3::new(-1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)),
+        (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 1.0, 0.0)),
+        (Vec3::new(-1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 1.0, 0.0)),
+        (Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, -1.0)),
+        (Vec3::new(0.0, -1.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)),
+    ];
+
+    for (n_axis, u_axis, v_axis) in face_axes {
+        let base = mesh.vertices.len() as u32;
+        for row in 0..=steps {
+            let fv = row as f32 / steps as f32;
+            let tv = fv * 2.0 - 1.0;
+            for col in 0..=steps {
+                let fu = col as f32 / steps as f32;
+                let tu = fu * 2.0 - 1.0;
+                let cube_p = n_axis.add(u_axis.scale(tu)).add(v_axis.scale(tv));
+                let dir = cube_p.normalize();
+                let pos = Vec3::new(
+                    (ix * cube_p.x).clamp(-ix, ix) + dir.x * r,
+                    (iy * cube_p.y).clamp(-iy, iy) + dir.y * r,
+                    (iz * cube_p.z).clamp(-iz, iz) + dir.z * r,
+                );
+                mesh.push_vert(pos, dir, Vec2::new(fu, fv));
+            }
+        }
+        let stride = (steps + 1) as u32;
+        for row in 0..steps as u32 {
+            for col in 0..steps as u32 {
+                let i0 = base + row * stride + col;
+                mesh.push_quad(i0, i0 + 1, i0 + stride + 1, i0 + stride);
+            }
+        }
+    }
+    mesh.recompute_smooth_normals();
+    mesh
+}
+
+fn build_sphere_mesh(radius: f32, segments: u16, rings: u16) -> RawMesh {
+    let r = radius.abs().max(1e-4);
+    let seg = usize::from(segments.clamp(6, 72));
+    let rng = usize::from(rings.clamp(4, 48));
+    let mut mesh = RawMesh::default();
+    for j in 0..=rng {
+        let v = j as f32 / rng as f32;
+        let (sin_p, cos_p) = (v * PI).sin_cos();
+        for i in 0..=seg {
+            let u = i as f32 / seg as f32;
+            let (sin_t, cos_t) = (u * TAU).sin_cos();
+            let n = Vec3::new(sin_p * cos_t, cos_p, sin_p * sin_t);
+            mesh.push_vert(n.scale(r), n, Vec2::new(u, 1.0 - v));
+        }
+    }
+    let stride = (seg + 1) as u32;
+    for j in 0..rng as u32 {
+        for i in 0..seg as u32 {
+            let a = j * stride + i;
+            let b = a + 1;
+            let c = a + stride + 1;
+            let d = a + stride;
+            if j > 0 {
+                mesh.push_tri(a, b, d);
+            }
+            if j + 1 < rng as u32 {
+                mesh.push_tri(b, c, d);
+            }
+        }
+    }
+    mesh
+}
+
+fn build_icosphere_mesh(radius: f32, subdivisions: u8) -> RawMesh {
+    let r = radius.abs().max(1e-4);
+    let sub = subdivisions.min(4);
+    let t = (1.0 + 5.0_f32.sqrt()) * 0.5;
+    let mut verts: Vec<Vec3> = vec![
+        Vec3::new(-1.0, t, 0.0), Vec3::new(1.0, t, 0.0), Vec3::new(-1.0, -t, 0.0), Vec3::new(1.0, -t, 0.0),
+        Vec3::new(0.0, -1.0, t), Vec3::new(0.0, 1.0, t), Vec3::new(0.0, -1.0, -t), Vec3::new(0.0, 1.0, -t),
+        Vec3::new(t, 0.0, -1.0), Vec3::new(t, 0.0, 1.0), Vec3::new(-t, 0.0, -1.0), Vec3::new(-t, 0.0, 1.0),
+    ]
+    .into_iter()
+    .map(Vec3::normalize)
+    .collect();
+
+    let mut tris: Vec<[u32; 3]> = vec![
+        [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
+        [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+        [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
+        [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+    ];
+
+    for _ in 0..sub {
+        let mut cache = HashMap::<(u32, u32), u32>::new();
+        let mut next_tris = Vec::with_capacity(tris.len() * 4);
+        let mut midpoint = |a: u32, b: u32, vs: &mut Vec<Vec3>| -> u32 {
+            let key = if a < b { (a, b) } else { (b, a) };
+            if let Some(&idx) = cache.get(&key) {
+                return idx;
+            }
+            let mid = vs[a as usize].add(vs[b as usize]).normalize();
+            let idx = vs.len() as u32;
+            vs.push(mid);
+            cache.insert(key, idx);
+            idx
+        };
+        for [a, b, c] in tris {
+            let ab = midpoint(a, b, &mut verts);
+            let bc = midpoint(b, c, &mut verts);
+            let ca = midpoint(c, a, &mut verts);
+            next_tris.push([a, ab, ca]);
+            next_tris.push([b, bc, ab]);
+            next_tris.push([c, ca, bc]);
+            next_tris.push([ab, bc, ca]);
+        }
+        tris = next_tris;
+    }
+
+    let mut mesh = RawMesh::default();
+    for v in verts {
+        let u = 0.5 + v.z.atan2(v.x) / TAU;
+        let vv = 0.5 - v.y.clamp(-1.0, 1.0).asin() / PI;
+        mesh.push_vert(v.scale(r), v, Vec2::new(u, vv));
+    }
+    mesh.indices = tris;
+    mesh
+}
+
+fn build_cylinder_mesh(
+    r_top: f32,
+    r_bot: f32,
+    height: f32,
+    segments: u16,
+    open_ended: bool,
+) -> RawMesh {
+    let rt = r_top.max(0.0);
+    let rb = r_bot.max(0.0);
+    let hh = height.abs().max(1e-4) * 0.5;
+    let seg = usize::from(segments.clamp(3, 96));
+    let slope = (rb - rt) / (2.0 * hh);
+    let mut mesh = RawMesh::default();
+
+    let base = mesh.vertices.len() as u32;
+    for i in 0..=seg {
+        let u = i as f32 / seg as f32;
+        let (s, c) = (u * TAU).sin_cos();
+        let n = Vec3::new(c, slope, s).normalize();
+        mesh.push_vert(Vec3::new(rb * c, -hh, rb * s), n, Vec2::new(u, 0.0));
+        mesh.push_vert(Vec3::new(rt * c, hh, rt * s), n, Vec2::new(u, 1.0));
+    }
+    for i in 0..seg as u32 {
+        let b0 = base + i * 2;
+        mesh.push_tri(b0, b0 + 2, b0 + 3);
+        mesh.push_tri(b0, b0 + 3, b0 + 1);
+    }
+
+    if !open_ended {
+        if rt > 1e-5 {
+            let center = mesh.push_vert(Vec3::new(0.0, hh, 0.0), Vec3::UP, Vec2::new(0.5, 0.5));
+            let ring_start = mesh.vertices.len() as u32;
+            for i in 0..=seg {
+                let (s, c) = ((i as f32 / seg as f32) * TAU).sin_cos();
+                mesh.push_vert(
+                    Vec3::new(rt * c, hh, rt * s),
+                    Vec3::UP,
+                    Vec2::new(0.5 + 0.5 * c, 0.5 + 0.5 * s),
+                );
+            }
+            for i in 0..seg as u32 {
+                mesh.push_tri(center, ring_start + i + 1, ring_start + i);
+            }
+        }
+        if rb > 1e-5 {
+            let down = Vec3::new(0.0, -1.0, 0.0);
+            let center = mesh.push_vert(Vec3::new(0.0, -hh, 0.0), down, Vec2::new(0.5, 0.5));
+            let ring_start = mesh.vertices.len() as u32;
+            for i in 0..=seg {
+                let (s, c) = ((i as f32 / seg as f32) * TAU).sin_cos();
+                mesh.push_vert(
+                    Vec3::new(rb * c, -hh, rb * s),
+                    down,
+                    Vec2::new(0.5 + 0.5 * c, 0.5 - 0.5 * s),
+                );
+            }
+            for i in 0..seg as u32 {
+                mesh.push_tri(center, ring_start + i, ring_start + i + 1);
+            }
+        }
+    }
+    mesh
+}
+
+fn build_capsule_mesh(radius: f32, length: f32, segments: u16, rings: u16) -> RawMesh {
+    let r = radius.abs().max(1e-4);
+    let half_cyl = length.abs() * 0.5;
+    let cap_rings = usize::from(rings.clamp(3, 24));
+    let mut profile = Vec::with_capacity(cap_rings * 2 + 2);
+    for i in 0..=cap_rings {
+        let a = -PI * 0.5 + (i as f32 / cap_rings as f32) * (PI * 0.5);
+        profile.push([r * a.cos().max(0.0), -half_cyl + r * a.sin()]);
+    }
+    for i in 0..=cap_rings {
+        let a = (i as f32 / cap_rings as f32) * (PI * 0.5);
+        profile.push([r * a.cos().max(0.0), half_cyl + r * a.sin()]);
+    }
+    build_lathe_mesh(&profile, segments)
+}
+
+fn build_torus_mesh(major: f32, minor: f32, rad_seg: u16, tub_seg: u16) -> RawMesh {
+    let r_maj = major.abs().max(1e-4);
+    let r_min = minor.abs().max(1e-4);
+    let rs = usize::from(rad_seg.clamp(6, 48));
+    let ts = usize::from(tub_seg.clamp(8, 72));
+    let mut mesh = RawMesh::default();
+    for j in 0..=rs {
+        let v = j as f32 / rs as f32;
+        let (sin_p, cos_p) = (v * TAU).sin_cos();
+        for i in 0..=ts {
+            let u = i as f32 / ts as f32;
+            let (sin_t, cos_t) = (u * TAU).sin_cos();
+            let ring = r_maj + r_min * cos_p;
+            let pos = Vec3::new(ring * cos_t, r_min * sin_p, ring * sin_t);
+            let center = Vec3::new(r_maj * cos_t, 0.0, r_maj * sin_t);
+            mesh.push_vert(pos, pos.sub(center).normalize(), Vec2::new(u, v));
+        }
+    }
+    let stride = (ts + 1) as u32;
+    for j in 0..rs as u32 {
+        for i in 0..ts as u32 {
+            let a = j * stride + i;
+            mesh.push_quad(a, a + 1, a + stride + 1, a + stride);
+        }
+    }
+    mesh
+}
+
+pub fn build_plane_mesh(width: f32, depth: f32, subdivisions: u16) -> RawMesh {
+    let w = width.abs().max(1e-4);
+    let d = depth.abs().max(1e-4);
+    let sub = usize::from(subdivisions.clamp(1, 32));
+    let mut mesh = RawMesh::default();
+    for z in 0..=sub {
+        let fv = z as f32 / sub as f32;
+        let pz = (fv - 0.5) * d;
+        for x in 0..=sub {
+            let fu = x as f32 / sub as f32;
+            let px = (fu - 0.5) * w;
+            mesh.push_vert(Vec3::new(px, 0.0, pz), Vec3::UP, Vec2::new(fu, fv));
+        }
+    }
+    let stride = (sub + 1) as u32;
+    for z in 0..sub as u32 {
+        for x in 0..sub as u32 {
+            let a = z * stride + x;
+            mesh.push_quad(a, a + stride, a + stride + 1, a + 1);
+        }
+    }
+    mesh
+}
+
+fn build_lathe_mesh(profile: &[[f32; 2]], segments: u16) -> RawMesh {
+    if profile.len() < 2 {
+        return build_cylinder_mesh(0.5, 0.5, 1.0, segments, false);
+    }
+    let seg = usize::from(segments.clamp(4, 96));
+    let mut mesh = RawMesh::default();
+    let p_len = profile.len();
+
+    for (pi, &[rad_raw, y]) in profile.iter().enumerate() {
+        let rad = rad_raw.max(0.0);
+        let v = pi as f32 / (p_len - 1).max(1) as f32;
+        let prev = profile[pi.saturating_sub(1)];
+        let next = profile[(pi + 1).min(p_len - 1)];
+        let dr = next[0] - prev[0];
+        let dy = next[1] - prev[1];
+        let len = dy.hypot(dr);
+        let (nr, ny) = if len > 1e-6 {
+            (dy / len, -dr / len)
+        } else {
+            (1.0, 0.0)
+        };
+        for si in 0..=seg {
+            let u = si as f32 / seg as f32;
+            let (s, c) = (u * TAU).sin_cos();
+            mesh.push_vert(
+                Vec3::new(rad * c, y, rad * s),
+                Vec3::new(nr * c, ny, nr * s).normalize(),
+                Vec2::new(u, v),
+            );
+        }
+    }
+    let stride = (seg + 1) as u32;
+    for pi in 0..(p_len - 1) as u32 {
+        for si in 0..seg as u32 {
+            let a = pi * stride + si;
+            mesh.push_quad(a, a + 1, a + stride + 1, a + stride);
+        }
+    }
+    mesh
+}
+
+fn build_tube_mesh(
+    path: &[[f32; 3]],
+    radius: f32,
+    tubular_segments: u16,
+    radial_segments: u16,
+    closed: bool,
+) -> RawMesh {
+    if path.len() < 2 {
+        return build_cylinder_mesh(radius, radius, 1.0, radial_segments, false);
+    }
+    let pts = resample_polyline_3d(path, usize::from(tubular_segments.clamp(4, 128)), closed);
+    if pts.len() < 2 {
+        return RawMesh::default();
+    }
+    let r = radius.abs().max(1e-4);
+    let rseg = usize::from(radial_segments.clamp(4, 36));
+    let n_pts = pts.len();
+    let mut mesh = RawMesh::default();
+
+    let mut tangents = Vec::with_capacity(n_pts);
+    for i in 0..n_pts {
+        let prev = if i == 0 {
+            if closed { pts[n_pts - 1] } else { pts[0] }
+        } else {
+            pts[i - 1]
+        };
+        let next = if i + 1 == n_pts {
+            if closed { pts[0] } else { pts[n_pts - 1] }
+        } else {
+            pts[i + 1]
+        };
+        tangents.push(next.sub(prev).normalize());
+    }
+
+    let t0 = tangents[0];
+    let ref_up = if t0.y.abs() < 0.9 {
+        Vec3::UP
+    } else {
+        Vec3::new(1.0, 0.0, 0.0)
+    };
+    let mut normal = t0.cross(ref_up).normalize();
+    let mut binormal = t0.cross(normal).normalize();
+
+    for i in 0..n_pts {
+        if i > 0 {
+            let t_prev = tangents[i - 1];
+            let t_curr = tangents[i];
+            let axis = t_prev.cross(t_curr);
+            let axis_len = axis.length();
+            if axis_len > 1e-5 {
+                let k = axis.scale(1.0 / axis_len);
+                let angle = t_prev.dot(t_curr).clamp(-1.0, 1.0).acos();
+                normal = rotate_around_axis(normal, k, angle).normalize();
+                binormal = t_curr.cross(normal).normalize();
+            }
+        }
+        let u = i as f32 / (n_pts - 1).max(1) as f32;
+        let center = pts[i];
+        for j in 0..=rseg {
+            let v = j as f32 / rseg as f32;
+            let (s, c) = (v * TAU).sin_cos();
+            let dir = normal.scale(c).add(binormal.scale(s)).normalize();
+            mesh.push_vert(center.add(dir.scale(r)), dir, Vec2::new(u, v));
+        }
+    }
+
+    let stride = (rseg + 1) as u32;
+    let rings_to_connect = if closed { n_pts } else { n_pts - 1 };
+    for i in 0..rings_to_connect {
+        let next_i = (i + 1) % n_pts;
+        let r0 = (i as u32) * stride;
+        let r1 = (next_i as u32) * stride;
+        for j in 0..rseg as u32 {
+            mesh.push_quad(r0 + j, r1 + j, r1 + j + 1, r0 + j + 1);
+        }
+    }
+    mesh
+}
+
+fn resample_polyline_3d(raw: &[[f32; 3]], target_segs: usize, closed: bool) -> Vec<Vec3> {
+    let mut pts: Vec<Vec3> = raw.iter().copied().map(Vec3::from_array).collect();
+    if closed && pts.len() >= 2 {
+        pts.push(pts[0]);
+    }
+    let mut cum = vec![0.0_f32; pts.len()];
+    for i in 1..pts.len() {
+        cum[i] = cum[i - 1] + pts[i].sub(pts[i - 1]).length();
+    }
+    let total = *cum.last().unwrap_or(&0.0);
+    if total < 1e-5 {
+        return pts;
+    }
+    let count = target_segs.max(pts.len());
+    let mut out = Vec::with_capacity(count + 1);
+    for k in 0..=count {
+        let target_d = (k as f32 / count as f32) * total;
+        let mut idx = 0usize;
+        while idx + 1 < cum.len() && cum[idx + 1] < target_d {
+            idx += 1;
+        }
+        let next = (idx + 1).min(pts.len() - 1);
+        let span = (cum[next] - cum[idx]).max(1e-6);
+        let t = ((target_d - cum[idx]) / span).clamp(0.0, 1.0);
+        out.push(pts[idx].lerp(pts[next], t));
+    }
+    if closed && out.len() > 2 {
+        out.pop();
+    }
+    out
+}
+
+fn sample_svg_path_points(d: &str) -> Vec<[f32; 2]> {
+    let bez = parse_svg_path_d(d);
+    let mut pts = Vec::new();
+    let mut cur = (0.0_f32, 0.0_f32);
+    for el in bez.elements() {
+        match *el {
+            PathEl::MoveTo(p) | PathEl::LineTo(p) => {
+                cur = (p.x as f32, -(p.y as f32));
+                pts.push([cur.0, cur.1]);
+            }
+            PathEl::QuadTo(p1, p2) => {
+                let (x0, y0) = cur;
+                let (x1, y1) = (p1.x as f32, -(p1.y as f32));
+                let (x2, y2) = (p2.x as f32, -(p2.y as f32));
+                for s in 1..=8 {
+                    let t = s as f32 / 8.0;
+                    let mt = 1.0 - t;
+                    pts.push([
+                        mt * mt * x0 + 2.0 * mt * t * x1 + t * t * x2,
+                        mt * mt * y0 + 2.0 * mt * t * y1 + t * t * y2,
+                    ]);
+                }
+                cur = (x2, y2);
+            }
+            PathEl::CurveTo(p1, p2, p3) => {
+                let (x0, y0) = cur;
+                let (x1, y1) = (p1.x as f32, -(p1.y as f32));
+                let (x2, y2) = (p2.x as f32, -(p2.y as f32));
+                let (x3, y3) = (p3.x as f32, -(p3.y as f32));
+                for s in 1..=10 {
+                    let t = s as f32 / 10.0;
+                    let mt = 1.0 - t;
+                    pts.push([
+                        mt * mt * mt * x0
+                            + 3.0 * mt * mt * t * x1
+                            + 3.0 * mt * t * t * x2
+                            + t * t * t * x3,
+                        mt * mt * mt * y0
+                            + 3.0 * mt * mt * t * y1
+                            + 3.0 * mt * t * t * y2
+                            + t * t * t * y3,
+                    ]);
+                }
+                cur = (x3, y3);
+            }
+            PathEl::ClosePath => {}
+        }
+    }
+    if pts.len() >= 3 {
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for &[x, y] in &pts {
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+        }
+        let cx = 0.5 * (min_x + max_x);
+        let cy = 0.5 * (min_y + max_y);
+        let span = (max_x - min_x).max(max_y - min_y).max(1e-4);
+        let inv = if span > 8.0 { 2.0 / span } else { 1.0 };
+        for p in &mut pts {
+            p[0] = (p[0] - cx) * inv;
+            p[1] = (p[1] - cy) * inv;
+        }
+    }
+    pts
+}
+
+fn polygon_signed_area_2d(pts: &[[f32; 2]]) -> f32 {
+    let mut sum = 0.0_f32;
+    let n = pts.len();
+    for i in 0..n {
+        let a = pts[i];
+        let b = pts[(i + 1) % n];
+        sum += a[0] * b[1] - b[0] * a[1];
+    }
+    sum * 0.5
+}
+
+fn point_in_tri_2d(p: [f32; 2], a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> bool {
+    let cross = |u: [f32; 2], v: [f32; 2], w: [f32; 2]| -> f32 {
+        (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0])
+    };
+    cross(a, b, p) >= -1e-6 && cross(b, c, p) >= -1e-6 && cross(c, a, p) >= -1e-6
+}
+
+fn ear_clip_polygon_2d(pts: &[[f32; 2]]) -> Vec<[usize; 3]> {
+    let n = pts.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    let mut idx_list: Vec<usize> = (0..n).collect();
+    let mut tris = Vec::with_capacity(n.saturating_sub(2));
+    let mut guard = n * n + 16;
+
+    while idx_list.len() > 3 && guard > 0 {
+        guard -= 1;
+        let m = idx_list.len();
+        let mut clipped = false;
+        for i in 0..m {
+            let prev = idx_list[(i + m - 1) % m];
+            let curr = idx_list[i];
+            let next = idx_list[(i + 1) % m];
+            let a = pts[prev];
+            let b = pts[curr];
+            let c = pts[next];
+            let area2 = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            if area2 <= 1e-7 {
+                continue;
+            }
+            let any_inside = idx_list
+                .iter()
+                .any(|&o| o != prev && o != curr && o != next && point_in_tri_2d(pts[o], a, b, c));
+            if !any_inside {
+                tris.push([prev, curr, next]);
+                idx_list.remove(i);
+                clipped = true;
+                break;
+            }
+        }
+        if !clipped {
+            tris.push([idx_list[0], idx_list[1], idx_list[2]]);
+            idx_list.remove(1);
+        }
+    }
+    if idx_list.len() == 3 {
+        tris.push([idx_list[0], idx_list[1], idx_list[2]]);
+    }
+    tris
+}
+
+fn build_extrude2d_mesh(
+    points: &[[f32; 2]],
+    svg_path: Option<&str>,
+    depth: f32,
+    bevel: f32,
+) -> RawMesh {
+    let mut poly: Vec<[f32; 2]> = if !points.is_empty() {
+        points.to_vec()
+    } else if let Some(d) = svg_path {
+        sample_svg_path_points(d)
+    } else {
+        vec![[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]]
+    };
+
+    clean_contour_2d(&mut poly);
+    if poly.len() < 3 {
+        return build_box_mesh([1.0, 1.0, depth.max(0.1)], bevel);
+    }
+    if polygon_signed_area_2d(&poly) < 0.0 {
+        poly.reverse();
+    }
+
+    let half_d = depth.abs().max(0.02) * 0.5;
+    let bev = bevel.clamp(0.0, half_d * 0.45);
+    let cap_tris = ear_clip_polygon_2d(&poly);
+    let mut mesh = RawMesh::default();
+
+    let (min_x, max_x, min_y, max_y) = poly.iter().fold(
+        (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY),
+        |acc, p| (acc.0.min(p[0]), acc.1.max(p[0]), acc.2.min(p[1]), acc.3.max(p[1])),
+    );
+    let span_x = (max_x - min_x).max(1e-4);
+    let span_y = (max_y - min_y).max(1e-4);
+    let cx = 0.5 * (min_x + max_x);
+    let cy = 0.5 * (min_y + max_y);
+
+    let inset_scale = if bev > 1e-4 {
+        (1.0 - (bev / span_x.min(span_y).max(0.1)).clamp(0.0, 0.25)).max(0.5)
+    } else {
+        1.0
+    };
+    let cap_poly: Vec<[f32; 2]> = poly
+        .iter()
+        .map(|p| [cx + (p[0] - cx) * inset_scale, cy + (p[1] - cy) * inset_scale])
+        .collect();
+
+    let f_base = mesh.vertices.len() as u32;
+    let front_n = Vec3::new(0.0, 0.0, 1.0);
+    for p in &cap_poly {
+        mesh.push_vert(
+            Vec3::new(p[0], p[1], half_d),
+            front_n,
+            Vec2::new((p[0] - min_x) / span_x, (p[1] - min_y) / span_y),
+        );
+    }
+    for [a, b, c] in &cap_tris {
+        mesh.push_tri(f_base + *a as u32, f_base + *b as u32, f_base + *c as u32);
+    }
+
+    let b_base = mesh.vertices.len() as u32;
+    let back_n = Vec3::new(0.0, 0.0, -1.0);
+    for p in &cap_poly {
+        mesh.push_vert(
+            Vec3::new(p[0], p[1], -half_d),
+            back_n,
+            Vec2::new(1.0 - (p[0] - min_x) / span_x, (p[1] - min_y) / span_y),
+        );
+    }
+    for [a, b, c] in &cap_tris {
+        mesh.push_tri(b_base + *a as u32, b_base + *c as u32, b_base + *b as u32);
+    }
+
+    let rings: Vec<(f32, &[[f32; 2]])> = if bev > 1e-4 {
+        vec![
+            (-half_d, &cap_poly),
+            (-half_d + bev, &poly),
+            (half_d - bev, &poly),
+            (half_d, &cap_poly),
+        ]
+    } else {
+        vec![(-half_d, &poly), (half_d, &poly)]
+    };
+
+    let n = poly.len();
+    for seg_r in 0..(rings.len() - 1) {
+        let (z0, ring0) = rings[seg_r];
+        let (z1, ring1) = rings[seg_r + 1];
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let p00 = Vec3::new(ring0[i][0], ring0[i][1], z0);
+            let p10 = Vec3::new(ring0[j][0], ring0[j][1], z0);
+            let p11 = Vec3::new(ring1[j][0], ring1[j][1], z1);
+            let p01 = Vec3::new(ring1[i][0], ring1[i][1], z1);
+            let face_n = p10.sub(p00).cross(p01.sub(p00)).normalize();
+            let u0 = i as f32 / n as f32;
+            let u1 = (i + 1) as f32 / n as f32;
+            let v0 = seg_r as f32 / (rings.len() - 1) as f32;
+            let v1 = (seg_r + 1) as f32 / (rings.len() - 1) as f32;
+            let v00 = mesh.push_vert(p00, face_n, Vec2::new(u0, v0));
+            let v10 = mesh.push_vert(p10, face_n, Vec2::new(u1, v0));
+            let v11 = mesh.push_vert(p11, face_n, Vec2::new(u1, v1));
+            let v01 = mesh.push_vert(p01, face_n, Vec2::new(u0, v1));
+            mesh.push_quad(v00, v10, v11, v01);
+        }
+    }
+    mesh
+}
+
+fn build_gear_mesh(teeth: u16, module: f32, thickness: f32, bore_radius: f32) -> RawMesh {
+    let z = usize::from(teeth.clamp(6, 48));
+    let m = module.clamp(0.02, 2.0);
+    let pitch_r = 0.5 * m * (z as f32);
+    let outer_r = pitch_r + m;
+    let root_r = (pitch_r - 1.2 * m).max(m * 0.6);
+    let bore_r = bore_radius.clamp(0.0, root_r * 0.72);
+    let half_t = thickness.abs().max(0.04) * 0.5;
+
+    let mut outer_pts = Vec::with_capacity(z * 4);
+    let pitch_angle = TAU / (z as f32);
+    for t in 0..z {
+        let base_a = (t as f32) * pitch_angle;
+        for &(frac, r) in &[
+            (0.0, root_r),
+            (0.18, outer_r),
+            (0.44, outer_r),
+            (0.62, root_r),
+        ] {
+            let a = base_a + pitch_angle * frac;
+            outer_pts.push([r * a.cos(), r * a.sin()]);
+        }
+    }
+
+    if bore_r <= 1e-4 {
+        return build_extrude2d_mesh(&outer_pts, None, thickness, (thickness * 0.08).min(m * 0.2));
+    }
+
+    let n = outer_pts.len();
+    let inner_pts: Vec<[f32; 2]> = (0..n)
+        .map(|i| {
+            let a = (i as f32 / n as f32) * TAU;
+            [bore_r * a.cos(), bore_r * a.sin()]
+        })
+        .collect();
+
+    let mut mesh = RawMesh::default();
+    let front_n = Vec3::new(0.0, 0.0, 1.0);
+    let back_n = Vec3::new(0.0, 0.0, -1.0);
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (oi, oj, ii, ij) = (outer_pts[i], outer_pts[j], inner_pts[i], inner_pts[j]);
+
+        let f0 = mesh.push_vert(Vec3::new(ii[0], ii[1], half_t), front_n, Vec2::new(0.0, 0.0));
+        let f1 = mesh.push_vert(Vec3::new(oi[0], oi[1], half_t), front_n, Vec2::new(1.0, 0.0));
+        let f2 = mesh.push_vert(Vec3::new(oj[0], oj[1], half_t), front_n, Vec2::new(1.0, 1.0));
+        let f3 = mesh.push_vert(Vec3::new(ij[0], ij[1], half_t), front_n, Vec2::new(0.0, 1.0));
+        mesh.push_quad(f0, f1, f2, f3);
+
+        let b0 = mesh.push_vert(Vec3::new(ii[0], ii[1], -half_t), back_n, Vec2::new(0.0, 0.0));
+        let b1 = mesh.push_vert(Vec3::new(ij[0], ij[1], -half_t), back_n, Vec2::new(0.0, 1.0));
+        let b2 = mesh.push_vert(Vec3::new(oj[0], oj[1], -half_t), back_n, Vec2::new(1.0, 1.0));
+        let b3 = mesh.push_vert(Vec3::new(oi[0], oi[1], -half_t), back_n, Vec2::new(1.0, 0.0));
+        mesh.push_quad(b0, b1, b2, b3);
+
+        let po0 = Vec3::new(oi[0], oi[1], -half_t);
+        let po1 = Vec3::new(oj[0], oj[1], -half_t);
+        let po2 = Vec3::new(oj[0], oj[1], half_t);
+        let po3 = Vec3::new(oi[0], oi[1], half_t);
+        let on = po1.sub(po0).cross(po3.sub(po0)).normalize();
+        let o0 = mesh.push_vert(po0, on, Vec2::new(0.0, 0.0));
+        let o1 = mesh.push_vert(po1, on, Vec2::new(1.0, 0.0));
+        let o2 = mesh.push_vert(po2, on, Vec2::new(1.0, 1.0));
+        let o3 = mesh.push_vert(po3, on, Vec2::new(0.0, 1.0));
+        mesh.push_quad(o0, o1, o2, o3);
+
+        let pi0 = Vec3::new(ii[0], ii[1], half_t);
+        let pi1 = Vec3::new(ij[0], ij[1], half_t);
+        let pi2 = Vec3::new(ij[0], ij[1], -half_t);
+        let pi3 = Vec3::new(ii[0], ii[1], -half_t);
+        let inn = pi1.sub(pi0).cross(pi3.sub(pi0)).normalize();
+        let in0 = mesh.push_vert(pi0, inn, Vec2::new(0.0, 0.0));
+        let in1 = mesh.push_vert(pi1, inn, Vec2::new(1.0, 0.0));
+        let in2 = mesh.push_vert(pi2, inn, Vec2::new(1.0, 1.0));
+        let in3 = mesh.push_vert(pi3, inn, Vec2::new(0.0, 1.0));
+        mesh.push_quad(in0, in1, in2, in3);
+    }
+    mesh
+}

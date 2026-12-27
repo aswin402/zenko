@@ -1,0 +1,731 @@
+//! Compact Flat SAH-BVH (Surface Area Heuristic Bounding Volume Hierarchy) Acceleration
+//! Structure & Pure-Rust Raytracing Kernel (zero external crates, zero per-ray heap allocs).
+//!
+//! Powers:
+//! - Exact signed-distance queries (`MeshBvh::signed_distance`) for hard-surface `BooleanCsg`
+//! - Raytraced soft area shadows for ALL lights (Directional, Point, Spot)
+//! - Raytraced Ambient Occlusion (RTAO) via Frisvad ONB + Halton cosine hemisphere
+//! - True mirror/glossy reflections & Snell glass refraction with Beer-Lambert absorption
+//! - Optional 2-bounce Monte Carlo `PathTrace` GI mode
+
+use super::constants::{BVH_LEAF_MAX_TRIS, BVH_SAH_BINS, RAY_EPSILON};
+use super::geometry::RawMesh;
+use super::math::{Vec2, Vec3, build_onb, halton, hash_pixel_seed};
+use super::WorldMesh;
+use std::f32::consts::TAU;
+
+#[derive(Debug, Clone, Copy)]
+struct BvhNode {
+    aabb_min: Vec3,
+    aabb_max: Vec3,
+    /// If `tri_count > 0`, index into `tris`; else index of left child (`right = left + 1`).
+    left_or_first: u32,
+    tri_count: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct BvhTri {
+    pub v0: Vec3,
+    pub e1: Vec3,
+    pub e2: Vec3,
+    pub n0: Vec3,
+    pub n1: Vec3,
+    pub n2: Vec3,
+    pub uv0: Vec2,
+    pub uv1: Vec2,
+    pub uv2: Vec2,
+    pub mesh_idx: u32,
+    pub double_sided: bool,
+    pub opaque_shadow: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct RayHit {
+    pub t: f32,
+    pub mesh_idx: usize,
+    pub world_pos: Vec3,
+    pub world_normal: Vec3,
+    pub uv: Vec2,
+    pub front_facing: bool,
+}
+
+#[derive(Clone, Copy)]
+struct TriBounds {
+    bmin: Vec3,
+    bmax: Vec3,
+    centroid: Vec3,
+}
+
+impl BvhTri {
+    fn bounds(&self) -> TriBounds {
+        let v1 = self.v0.add(self.e1);
+        let v2 = self.v0.add(self.e2);
+        let bmin = self.v0.min(v1).min(v2);
+        let bmax = self.v0.max(v1).max(v2);
+        TriBounds {
+            bmin,
+            bmax,
+            centroid: self.v0.add(v1).add(v2).scale(1.0 / 3.0),
+        }
+    }
+}
+
+#[inline]
+fn aabb_surface_area(bmin: Vec3, bmax: Vec3) -> f32 {
+    let e = bmax.sub(bmin).max(Vec3::ZERO);
+    2.0 * (e.x * e.y + e.y * e.z + e.z * e.x)
+}
+
+#[inline]
+fn ray_aabb_hit(origin: Vec3, inv_dir: Vec3, bmin: Vec3, bmax: Vec3, t_min: f32, t_max: f32) -> f32 {
+    let tx1 = (bmin.x - origin.x) * inv_dir.x;
+    let tx2 = (bmax.x - origin.x) * inv_dir.x;
+    let mut tmin = tx1.min(tx2).max(t_min);
+    let mut tmax = tx1.max(tx2).min(t_max);
+
+    let ty1 = (bmin.y - origin.y) * inv_dir.y;
+    let ty2 = (bmax.y - origin.y) * inv_dir.y;
+    tmin = tmin.max(ty1.min(ty2));
+    tmax = tmax.min(ty1.max(ty2));
+
+    let tz1 = (bmin.z - origin.z) * inv_dir.z;
+    let tz2 = (bmax.z - origin.z) * inv_dir.z;
+    tmin = tmin.max(tz1.min(tz2));
+    tmax = tmax.min(tz1.max(tz2));
+
+    if tmax >= tmin { tmin } else { f32::INFINITY }
+}
+
+/// Möller–Trumbore ray-triangle intersection returning `(t, u, v, front_facing)`.
+#[inline]
+fn ray_tri_hit(tri: &BvhTri, origin: Vec3, dir: Vec3, t_min: f32, t_max: f32) -> Option<(f32, f32, f32, bool)> {
+    let h = dir.cross(tri.e2);
+    let det = tri.e1.dot(h);
+    if det.abs() < 1e-7 {
+        return None;
+    }
+    let front_facing = det > 0.0;
+    if !front_facing && !tri.double_sided {
+        return None;
+    }
+    let inv_det = 1.0 / det;
+    let s = origin.sub(tri.v0);
+    let u = inv_det * s.dot(h);
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = s.cross(tri.e1);
+    let v = inv_det * dir.dot(q);
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = inv_det * tri.e2.dot(q);
+    if t >= t_min && t <= t_max {
+        Some((t, u, v, front_facing))
+    } else {
+        None
+    }
+}
+
+fn build_flat_sah_bvh(mut tris: Vec<BvhTri>) -> (Vec<BvhNode>, Vec<BvhTri>) {
+    if tris.is_empty() {
+        return (Vec::new(), tris);
+    }
+    let mut bounds: Vec<TriBounds> = tris.iter().map(BvhTri::bounds).collect();
+    let mut nodes = Vec::with_capacity(tris.len() * 2);
+    nodes.push(BvhNode {
+        aabb_min: Vec3::ZERO,
+        aabb_max: Vec3::ZERO,
+        left_or_first: 0,
+        tri_count: tris.len() as u32,
+    });
+    subdivide_node(0, &mut nodes, &mut tris, &mut bounds);
+    (nodes, tris)
+}
+
+fn subdivide_node(
+    node_idx: usize,
+    nodes: &mut Vec<BvhNode>,
+    tris: &mut [BvhTri],
+    bounds: &mut [TriBounds],
+) {
+    let first = nodes[node_idx].left_or_first as usize;
+    let count = nodes[node_idx].tri_count as usize;
+    let end = first + count;
+
+    let mut bmin = Vec3::splat(f32::INFINITY);
+    let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+    let mut cmin = Vec3::splat(f32::INFINITY);
+    let mut cmax = Vec3::splat(f32::NEG_INFINITY);
+    for b in &bounds[first..end] {
+        bmin = bmin.min(b.bmin);
+        bmax = bmax.max(b.bmax);
+        cmin = cmin.min(b.centroid);
+        cmax = cmax.max(b.centroid);
+    }
+    nodes[node_idx].aabb_min = bmin;
+    nodes[node_idx].aabb_max = bmax;
+
+    if count <= BVH_LEAF_MAX_TRIS {
+        return;
+    }
+
+    // Choose split via 8-bin Surface Area Heuristic across all 3 axes
+    let parent_area = aabb_surface_area(bmin, bmax).max(1e-6);
+    let leaf_cost = count as f32;
+    let mut best_cost = f32::INFINITY;
+    let mut best_axis = 0usize;
+    let mut best_split = 0.0_f32;
+
+    for axis in 0..3 {
+        let lo = cmin.axis(axis);
+        let hi = cmax.axis(axis);
+        let span = hi - lo;
+        if span < 1e-5 {
+            continue;
+        }
+        let mut bin_min = [Vec3::splat(f32::INFINITY); BVH_SAH_BINS];
+        let mut bin_max = [Vec3::splat(f32::NEG_INFINITY); BVH_SAH_BINS];
+        let mut bin_cnt = [0u32; BVH_SAH_BINS];
+        let scale = (BVH_SAH_BINS as f32) / span;
+
+        for b in &bounds[first..end] {
+            let bi = (((b.centroid.axis(axis) - lo) * scale) as usize).min(BVH_SAH_BINS - 1);
+            bin_cnt[bi] += 1;
+            bin_min[bi] = bin_min[bi].min(b.bmin);
+            bin_max[bi] = bin_max[bi].max(b.bmax);
+        }
+
+        // Prefix/suffix sweeps for O(BVH_SAH_BINS) SAH evaluation
+        let mut left_area = [0.0_f32; BVH_SAH_BINS - 1];
+        let mut left_cnt = [0u32; BVH_SAH_BINS - 1];
+        let mut cur_min = Vec3::splat(f32::INFINITY);
+        let mut cur_max = Vec3::splat(f32::NEG_INFINITY);
+        let mut cur_c = 0u32;
+        for i in 0..(BVH_SAH_BINS - 1) {
+            cur_c += bin_cnt[i];
+            if bin_cnt[i] > 0 {
+                cur_min = cur_min.min(bin_min[i]);
+                cur_max = cur_max.max(bin_max[i]);
+            }
+            left_cnt[i] = cur_c;
+            left_area[i] = if cur_c > 0 {
+                aabb_surface_area(cur_min, cur_max)
+            } else {
+                0.0
+            };
+        }
+
+        cur_min = Vec3::splat(f32::INFINITY);
+        cur_max = Vec3::splat(f32::NEG_INFINITY);
+        cur_c = 0;
+        for i in (1..BVH_SAH_BINS).rev() {
+            cur_c += bin_cnt[i];
+            if bin_cnt[i] > 0 {
+                cur_min = cur_min.min(bin_min[i]);
+                cur_max = cur_max.max(bin_max[i]);
+            }
+            let lc = left_cnt[i - 1];
+            if lc == 0 || cur_c == 0 {
+                continue;
+            }
+            let ra = aabb_surface_area(cur_min, cur_max);
+            let cost = 0.5 + (left_area[i - 1] * (lc as f32) + ra * (cur_c as f32)) / parent_area;
+            if cost < best_cost {
+                best_cost = cost;
+                best_axis = axis;
+                best_split = lo + (i as f32) * (span / (BVH_SAH_BINS as f32));
+            }
+        }
+    }
+
+    if best_cost >= leaf_cost {
+        return;
+    }
+
+    // In-place partition of `tris[first..end]` & `bounds[first..end]`
+    let mut i = first;
+    let mut j = end;
+    while i < j {
+        if bounds[i].centroid.axis(best_axis) < best_split {
+            i += 1;
+        } else {
+            j -= 1;
+            tris.swap(i, j);
+            bounds.swap(i, j);
+        }
+    }
+    let left_count = i - first;
+    if left_count == 0 || left_count == count {
+        return;
+    }
+
+    let left_idx = nodes.len();
+    let right_idx = left_idx + 1;
+    nodes.push(BvhNode {
+        aabb_min: Vec3::ZERO,
+        aabb_max: Vec3::ZERO,
+        left_or_first: first as u32,
+        tri_count: left_count as u32,
+    });
+    nodes.push(BvhNode {
+        aabb_min: Vec3::ZERO,
+        aabb_max: Vec3::ZERO,
+        left_or_first: i as u32,
+        tri_count: (count - left_count) as u32,
+    });
+    nodes[node_idx].left_or_first = left_idx as u32;
+    nodes[node_idx].tri_count = 0;
+
+    subdivide_node(left_idx, nodes, tris, bounds);
+    subdivide_node(right_idx, nodes, tris, bounds);
+}
+
+// ============================================================================
+// SceneBvh (Multi-Mesh World Raytracing Acceleration Structure)
+// ============================================================================
+
+pub struct SceneBvh {
+    nodes: Vec<BvhNode>,
+    tris: Vec<BvhTri>,
+}
+
+impl SceneBvh {
+    pub fn build(meshes: &[WorldMesh]) -> Self {
+        let total: usize = meshes.iter().map(|m| m.indices.len()).sum();
+        let mut tris = Vec::with_capacity(total);
+        for (mi, mesh) in meshes.iter().enumerate() {
+            let opaque_shadow = mesh.material.opacity > 0.25 && mesh.material.transmission < 0.75;
+            for &[i0, i1, i2] in &mesh.indices {
+                let v0 = mesh.vertices[i0 as usize];
+                let v1 = mesh.vertices[i1 as usize];
+                let v2 = mesh.vertices[i2 as usize];
+                let e1 = v1.pos.sub(v0.pos);
+                let e2 = v2.pos.sub(v0.pos);
+                let face_n = e1.cross(e2).normalize();
+                tris.push(BvhTri {
+                    v0: v0.pos,
+                    e1,
+                    e2,
+                    n0: if mesh.material.flat_shading { face_n } else { v0.normal },
+                    n1: if mesh.material.flat_shading { face_n } else { v1.normal },
+                    n2: if mesh.material.flat_shading { face_n } else { v2.normal },
+                    uv0: v0.uv,
+                    uv1: v1.uv,
+                    uv2: v2.uv,
+                    mesh_idx: mi as u32,
+                    double_sided: mesh.material.double_sided,
+                    opaque_shadow,
+                });
+            }
+        }
+        let (nodes, tris) = build_flat_sah_bvh(tris);
+        Self { nodes, tris }
+    }
+
+    /// Returns `true` as soon as ANY shadow-casting triangle blocks `(origin, dir)` in `[t_min, t_max]`.
+    pub fn intersect_any_shadow(&self, origin: Vec3, dir: Vec3, t_min: f32, t_max: f32) -> bool {
+        if self.nodes.is_empty() {
+            return false;
+        }
+        let inv_dir = safe_inv_dir(dir);
+        let mut stack = [0u32; 64];
+        let mut sp = 0usize;
+        stack[sp] = 0;
+        sp += 1;
+
+        while sp > 0 {
+            sp -= 1;
+            let node = &self.nodes[stack[sp] as usize];
+            if ray_aabb_hit(origin, inv_dir, node.aabb_min, node.aabb_max, t_min, t_max).is_infinite() {
+                continue;
+            }
+            if node.tri_count > 0 {
+                let first = node.left_or_first as usize;
+                let end = first + node.tri_count as usize;
+                for tri in &self.tris[first..end] {
+                    if !tri.opaque_shadow {
+                        continue;
+                    }
+                    // Shadow rays test double-sided so closed thin geometry never leaks light
+                    let mut st = *tri;
+                    st.double_sided = true;
+                    if ray_tri_hit(&st, origin, dir, t_min, t_max).is_some() {
+                        return true;
+                    }
+                }
+            } else {
+                let left = node.left_or_first;
+                if sp + 2 <= stack.len() {
+                    stack[sp] = left;
+                    stack[sp + 1] = left + 1;
+                    sp += 2;
+                }
+            }
+        }
+        false
+    }
+
+    /// Traces closest intersection along `(origin, dir)` in `[t_min, t_max]` with front-to-back ordering.
+    pub fn intersect_closest(&self, origin: Vec3, dir: Vec3, t_min: f32, t_max: f32) -> Option<RayHit> {
+        if self.nodes.is_empty() {
+            return None;
+        }
+        let inv_dir = safe_inv_dir(dir);
+        let mut best_t = t_max;
+        let mut best: Option<(usize, f32, f32, bool)> = None;
+        let mut stack = [0u32; 64];
+        let mut sp = 0usize;
+        stack[sp] = 0;
+        sp += 1;
+
+        while sp > 0 {
+            sp -= 1;
+            let node = &self.nodes[stack[sp] as usize];
+            if ray_aabb_hit(origin, inv_dir, node.aabb_min, node.aabb_max, t_min, best_t) >= best_t {
+                continue;
+            }
+            if node.tri_count > 0 {
+                let first = node.left_or_first as usize;
+                let end = first + node.tri_count as usize;
+                for (offset, tri) in self.tris[first..end].iter().enumerate() {
+                    if let Some((t, u, v, front)) = ray_tri_hit(tri, origin, dir, t_min, best_t) {
+                        best_t = t;
+                        best = Some((first + offset, u, v, front));
+                    }
+                }
+            } else {
+                let l_idx = node.left_or_first as usize;
+                let r_idx = l_idx + 1;
+                let dl = ray_aabb_hit(
+                    origin,
+                    inv_dir,
+                    self.nodes[l_idx].aabb_min,
+                    self.nodes[l_idx].aabb_max,
+                    t_min,
+                    best_t,
+                );
+                let dr = ray_aabb_hit(
+                    origin,
+                    inv_dir,
+                    self.nodes[r_idx].aabb_min,
+                    self.nodes[r_idx].aabb_max,
+                    t_min,
+                    best_t,
+                );
+                // Push farther child first so nearer child pops first
+                if dl <= dr {
+                    if dr < best_t && sp < stack.len() {
+                        stack[sp] = r_idx as u32;
+                        sp += 1;
+                    }
+                    if dl < best_t && sp < stack.len() {
+                        stack[sp] = l_idx as u32;
+                        sp += 1;
+                    }
+                } else {
+                    if dl < best_t && sp < stack.len() {
+                        stack[sp] = l_idx as u32;
+                        sp += 1;
+                    }
+                    if dr < best_t && sp < stack.len() {
+                        stack[sp] = r_idx as u32;
+                        sp += 1;
+                    }
+                }
+            }
+        }
+
+        let (tri_idx, u, v, front_facing) = best?;
+        let tri = &self.tris[tri_idx];
+        let w = 1.0 - u - v;
+        let world_pos = origin.add(dir.scale(best_t));
+        let mut world_normal = tri
+            .n0
+            .scale(w)
+            .add(tri.n1.scale(u))
+            .add(tri.n2.scale(v))
+            .normalize();
+        if !front_facing {
+            world_normal = world_normal.scale(-1.0);
+        }
+        let uv = Vec2::new(
+            tri.uv0.x * w + tri.uv1.x * u + tri.uv2.x * v,
+            tri.uv0.y * w + tri.uv1.y * u + tri.uv2.y * v,
+        );
+        Some(RayHit {
+            t: best_t,
+            mesh_idx: tri.mesh_idx as usize,
+            world_pos,
+            world_normal,
+            uv,
+            front_facing,
+        })
+    }
+
+    /// Evaluates raytraced soft area shadow visibility (`0.0..=1.0`) for directional, point, or spot lights.
+    pub fn trace_soft_shadow(
+        &self,
+        origin: Vec3,
+        normal: Vec3,
+        dir_to_light: Vec3,
+        max_dist: f32,
+        light_angular_radius: f32,
+        samples: u8,
+        px: u32,
+        py: u32,
+    ) -> f32 {
+        let count = samples.clamp(1, 8);
+        let bias_origin = origin.add(normal.scale(RAY_EPSILON * 8.0));
+        if count == 1 || light_angular_radius <= 1e-4 {
+            return if self.intersect_any_shadow(bias_origin, dir_to_light, RAY_EPSILON, max_dist) {
+                0.0
+            } else {
+                1.0
+            };
+        }
+
+        let (t_ax, b_ax) = build_onb(dir_to_light);
+        let seed = hash_pixel_seed(px, py, 0x5A17);
+        let rot = ((seed & 0xFFFF) as f32 / 65536.0) * TAU;
+        let mut lit = 0.0_f32;
+        for s in 0..count {
+            let r = halton(u32::from(s) + 1, 2).sqrt() * light_angular_radius;
+            let theta = halton(u32::from(s) + 1, 3) * TAU + rot;
+            let (st, ct) = theta.sin_cos();
+            let jittered = dir_to_light
+                .add(t_ax.scale(r * ct))
+                .add(b_ax.scale(r * st))
+                .normalize();
+            if !self.intersect_any_shadow(bias_origin, jittered, RAY_EPSILON, max_dist) {
+                lit += 1.0;
+            }
+        }
+        lit / f32::from(count)
+    }
+
+    /// Evaluates cosine-weighted Raytraced Ambient Occlusion (`1.0` = open, `0.0` = occluded).
+    pub fn trace_rtao(
+        &self,
+        origin: Vec3,
+        normal: Vec3,
+        radius: f32,
+        samples: u8,
+        px: u32,
+        py: u32,
+    ) -> f32 {
+        let count = samples.clamp(1, 16);
+        let bias_origin = origin.add(normal.scale(RAY_EPSILON * 8.0));
+        let (t_ax, b_ax) = build_onb(normal);
+        let seed = hash_pixel_seed(px, py, 0xA0B1);
+        let rot = ((seed & 0xFFFF) as f32 / 65536.0) * TAU;
+        let mut open = 0.0_f32;
+        for s in 0..count {
+            let u1 = halton(u32::from(s) + 1, 2);
+            let u2 = halton(u32::from(s) + 1, 3);
+            let r = u1.sqrt();
+            let phi = u2 * TAU + rot;
+            let (sp, cp) = phi.sin_cos();
+            let z = (1.0 - u1).max(0.0).sqrt();
+            let dir = t_ax
+                .scale(r * cp)
+                .add(b_ax.scale(r * sp))
+                .add(normal.scale(z))
+                .normalize();
+            if !self.intersect_any_shadow(bias_origin, dir, RAY_EPSILON, radius) {
+                open += 1.0;
+            }
+        }
+        open / f32::from(count)
+    }
+}
+
+// ============================================================================
+// MeshBvh (Single-Mesh Exact Signed Distance for Hard-Surface BooleanCsg)
+// ============================================================================
+
+pub struct MeshBvh {
+    nodes: Vec<BvhNode>,
+    tris: Vec<BvhTri>,
+}
+
+impl MeshBvh {
+    pub fn from_raw_mesh(mesh: &RawMesh) -> Self {
+        let mut tris = Vec::with_capacity(mesh.indices.len());
+        for &[i0, i1, i2] in &mesh.indices {
+            let v0 = mesh.vertices[i0 as usize];
+            let v1 = mesh.vertices[i1 as usize];
+            let v2 = mesh.vertices[i2 as usize];
+            let e1 = v1.pos.sub(v0.pos);
+            let e2 = v2.pos.sub(v0.pos);
+            let fnrm = e1.cross(e2).normalize();
+            tris.push(BvhTri {
+                v0: v0.pos,
+                e1,
+                e2,
+                n0: fnrm,
+                n1: fnrm,
+                n2: fnrm,
+                uv0: v0.uv,
+                uv1: v1.uv,
+                uv2: v2.uv,
+                mesh_idx: 0,
+                double_sided: true,
+                opaque_shadow: true,
+            });
+        }
+        let (nodes, tris) = build_flat_sah_bvh(tris);
+        Self { nodes, tris }
+    }
+
+    /// Computes exact unsigned closest distance to the mesh surface + odd/even ray parity sign.
+    pub fn signed_distance(&self, p: Vec3) -> f32 {
+        if self.nodes.is_empty() {
+            return f32::INFINITY;
+        }
+        let mut best_sq = f32::INFINITY;
+        let mut stack = [0u32; 64];
+        let mut sp = 0usize;
+        stack[sp] = 0;
+        sp += 1;
+
+        while sp > 0 {
+            sp -= 1;
+            let node = &self.nodes[stack[sp] as usize];
+            if point_aabb_dist_sq(p, node.aabb_min, node.aabb_max) >= best_sq {
+                continue;
+            }
+            if node.tri_count > 0 {
+                let first = node.left_or_first as usize;
+                let end = first + node.tri_count as usize;
+                for tri in &self.tris[first..end] {
+                    let d2 = point_triangle_dist_sq(p, tri.v0, tri.v0.add(tri.e1), tri.v0.add(tri.e2));
+                    if d2 < best_sq {
+                        best_sq = d2;
+                    }
+                }
+            } else {
+                let l = node.left_or_first as usize;
+                let r = l + 1;
+                let dl = point_aabb_dist_sq(p, self.nodes[l].aabb_min, self.nodes[l].aabb_max);
+                let dr = point_aabb_dist_sq(p, self.nodes[r].aabb_min, self.nodes[r].aabb_max);
+                if dl <= dr {
+                    if dr < best_sq && sp < stack.len() {
+                        stack[sp] = r as u32;
+                        sp += 1;
+                    }
+                    if dl < best_sq && sp < stack.len() {
+                        stack[sp] = l as u32;
+                        sp += 1;
+                    }
+                } else {
+                    if dl < best_sq && sp < stack.len() {
+                        stack[sp] = l as u32;
+                        sp += 1;
+                    }
+                    if dr < best_sq && sp < stack.len() {
+                        stack[sp] = r as u32;
+                        sp += 1;
+                    }
+                }
+            }
+        }
+
+        let dist = best_sq.sqrt();
+        // Odd/even parity along skewed non-axis ray avoids vertex/edge grazing degeneracies
+        let inside = self.count_intersections(p, Vec3::new(0.819_23, 0.422_62, 0.387_41)) % 2 == 1;
+        if inside { -dist } else { dist }
+    }
+
+    fn count_intersections(&self, origin: Vec3, dir: Vec3) -> usize {
+        let inv_dir = safe_inv_dir(dir);
+        let mut hits = 0usize;
+        let mut stack = [0u32; 64];
+        let mut sp = 0usize;
+        stack[sp] = 0;
+        sp += 1;
+        while sp > 0 {
+            sp -= 1;
+            let node = &self.nodes[stack[sp] as usize];
+            if ray_aabb_hit(origin, inv_dir, node.aabb_min, node.aabb_max, RAY_EPSILON, 1e6).is_infinite() {
+                continue;
+            }
+            if node.tri_count > 0 {
+                let first = node.left_or_first as usize;
+                let end = first + node.tri_count as usize;
+                for tri in &self.tris[first..end] {
+                    if ray_tri_hit(tri, origin, dir, RAY_EPSILON, 1e6).is_some() {
+                        hits += 1;
+                    }
+                }
+            } else {
+                let l = node.left_or_first;
+                if sp + 2 <= stack.len() {
+                    stack[sp] = l;
+                    stack[sp + 1] = l + 1;
+                    sp += 2;
+                }
+            }
+        }
+        hits
+    }
+}
+
+#[inline]
+fn safe_inv_dir(d: Vec3) -> Vec3 {
+    let inv = |v: f32| if v.abs() > 1e-8 { 1.0 / v } else { 1e8_f32.copysign(v) };
+    Vec3::new(inv(d.x), inv(d.y), inv(d.z))
+}
+
+#[inline]
+fn point_aabb_dist_sq(p: Vec3, bmin: Vec3, bmax: Vec3) -> f32 {
+    let clamped = Vec3::new(
+        p.x.clamp(bmin.x, bmax.x),
+        p.y.clamp(bmin.y, bmax.y),
+        p.z.clamp(bmin.z, bmax.z),
+    );
+    p.sub(clamped).len_sq()
+}
+
+/// Exact Ericson closest-point-on-triangle squared distance.
+fn point_triangle_dist_sq(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> f32 {
+    let ab = b.sub(a);
+    let ac = c.sub(a);
+    let ap = p.sub(a);
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return ap.len_sq();
+    }
+    let bp = p.sub(b);
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return bp.len_sq();
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3).max(1e-8);
+        return p.sub(a.add(ab.scale(v))).len_sq();
+    }
+    let cp = p.sub(c);
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return cp.len_sq();
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6).max(1e-8);
+        return p.sub(a.add(ac.scale(w))).len_sq();
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6)).max(1e-8);
+        return p.sub(b.add(c.sub(b).scale(w))).len_sq();
+    }
+    let denom = (va + vb + vc).max(1e-8);
+    let v = vb / denom;
+    let w = vc / denom;
+    p.sub(a.add(ab.scale(v)).add(ac.scale(w))).len_sq()
+}

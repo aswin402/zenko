@@ -34,6 +34,7 @@ import BookOpenRaw from 'lucide-react/dist/esm/icons/book-open.js'
 import BookOpenTextRaw from 'lucide-react/dist/esm/icons/book-open-text.js'
 import BookmarkRaw from 'lucide-react/dist/esm/icons/bookmark.js'
 import BotRaw from 'lucide-react/dist/esm/icons/bot.js'
+import BoxRaw from 'lucide-react/dist/esm/icons/box.js'
 import BracesRaw from 'lucide-react/dist/esm/icons/braces.js'
 import BrainRaw from 'lucide-react/dist/esm/icons/brain.js'
 import BriefcaseRaw from 'lucide-react/dist/esm/icons/briefcase.js'
@@ -274,6 +275,7 @@ export const BookOpen = createThemedIcon('memory', BookOpenRaw)
 export const BookOpenText = createThemedIcon('memory', BookOpenTextRaw)
 export const Bookmark = createThemedIcon('fileText', BookmarkRaw)
 export const Bot = createThemedIcon('bot', BotRaw)
+export const Box = createThemedIcon('package', BoxRaw)
 export const Braces = createThemedIcon('braces', BracesRaw)
 export const BrainIcon = createThemedIcon('brain', BrainRaw)
 export const Brain = BrainIcon

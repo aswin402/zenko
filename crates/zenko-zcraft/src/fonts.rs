@@ -290,6 +290,11 @@ impl FontBundle {
 
         let loaded = Self::load_system_uncached()?;
         if let Ok(mut guard) = cache.write() {
+            if let Some((cached_key, bundle)) = guard.as_ref()
+                && *cached_key == env_key
+            {
+                return Ok(bundle.clone());
+            }
             *guard = Some((env_key, loaded.clone()));
         }
         Ok(loaded)

@@ -45,6 +45,7 @@ import type { UiCustomization } from '@/lib/types'
 import { resolveComponentChrome } from '@/lib/chrome'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import { ZenkoVideoPlayer } from '@/components/ui/ZenkoVideoPlayer'
+import { ZenkoModel3DViewer } from '@/components/preview/ZenkoModel3DViewer'
 import type { VideoPlayerStyle } from '@/lib/media-generation'
 import { Markdown } from '@/components/ui/chatcn/markdown'
 import {
@@ -1083,7 +1084,10 @@ export function GlobalPreviewSidebar({
   }
 
   const showSourceToggle =
-    target.kind !== 'website' && target.kind !== 'image' && target.kind !== 'video'
+    target.kind !== 'website' &&
+    target.kind !== 'image' &&
+    target.kind !== 'video' &&
+    target.kind !== 'model3d'
   const desktopWidth = expanded ? '100%' : PREVIEW_WIDTH_DESKTOP[previewConfig.widthPreset]
   const effectiveAnimStyle: PreviewAnimationStyle = reducedMotion
     ? 'instant'
@@ -1148,6 +1152,17 @@ export function GlobalPreviewSidebar({
               className="max-h-full max-w-full rounded-xl border border-[var(--border)] object-contain shadow-sm"
             />
           ) : null}
+        </div>
+      )
+    }
+
+    if (target.kind === 'model3d') {
+      const meshUrl = filePath ? buildZCraftInlineMediaUrl(filePath) : downloadUrl
+      return meshUrl ? (
+        <ZenkoModel3DViewer key={meshUrl} src={meshUrl} ext={target.ext} title={target.title} />
+      ) : (
+        <div className="flex h-full items-center justify-center text-xs text-[var(--muted)]">
+          3D model source unavailable.
         </div>
       )
     }

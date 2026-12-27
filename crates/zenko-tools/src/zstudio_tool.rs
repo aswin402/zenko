@@ -106,11 +106,14 @@ impl Tool for ZStudioTool {
         let themes: Vec<&str> = DOCUMENT_THEMES.iter().map(|t| t.id).collect();
         let props: serde_json::Map<String, Value> = [
             ("action", json!({ "type": "string", "enum": ZSTUDIO_ACTIONS, "description": "Studio action: `list_templates`, `list_presets`, `list_recipes`, `render_template`, `render_recipe`, `render_html`, `create_diagram`, `create_svg`, `create_image`, `create_3d`, `edit_image`, `patch_project`, `render_storyboard`, `snapshot_frames`, `compare_renders`, `create_animation`, `create_video`, `edit_video`, `deck_to_video`, `website_to_video`, `brand_kit`, `synthesize_voice`, `analyze_audio`, or `analyze_reference`." })),
-            ("scene_3d", json!({ "type": "object", "description": "Pure-Rust 3D PBR/CelToon/Clay/Wireframe scene spec for `create_3d` (with `objects`, `camera`, `view`: `iso|front|back|left|right|top|quad|custom`, `shading`: `pbr|cel_toon|clay|normal|wireframe`, `lights`, `ground_grid`, `transparent_bg`, `post`: `{ssaa, shadows, ssao, bloom_strength, outline_width, tone_mapping: aces_filmic|agx|reinhard|linear}`). Primitives: `box`, `sphere`, `icosphere`, `cylinder`, `cone`, `capsule`, `torus`, `plane`, `extrude2d`, `lathe`, `tube`, `gear`. Top-level `objects`/`camera`/`view`/`shading`/`lights`/`post` also accepted directly." })),
-            ("objects", json!({ "type": "array", "items": { "type": "object" }, "description": "Top-level 3D `Object3D` array shorthand for `create_3d` (`geometry`, `material`, `position`, `rotation_deg`, `scale`, `spin_deg_per_sec`, `bob_amp`, `pattern_linear`, `pattern_radial`, `children`)." })),
-            ("camera", json!({ "type": "object", "description": "2D virtual camera (`pan_x`, `pan_y`, `zoom`, `rotation_deg`, `shake_amp`, `shake_freq`) for scenes/videos, or 3D camera (`projection`, `fov_deg`, `position`, `target`, `orbit_yaw_deg`, `orbit_pitch_deg`, `dolly`, `turntable_deg_per_sec`) for `create_3d`." })),
+            ("scene_3d", json!({ "type": "object", "description": "Pure-Rust multi-core tiled 3D PBR + SAH-BVH hybrid raytracing engine spec for `create_3d` (`objects`, `camera` [incl. `spline` Catmull-Rom flythrough], `view`: `iso|front|back|left|right|top|quad|custom`, `shading`: `pbr|path_trace|cel_toon|clay|normal|wireframe`, `environment`: `{preset: studio|daylight|sunset|overcast|night_neon|clean_white|void, intensity, rotation_deg, sun_elevation_deg, visible_background}`, `fog`: `{density, start, height_falloff, color}`, `lights`, `ground_grid`, `transparent_bg`, `post`: `{ssaa, shadows, raytraced_shadows, shadow_samples, raytraced_reflections, raytraced_ao, rtao_samples, path_trace_spp, denoise, ssao, bloom_strength, outline_width, tone_mapping: aces_filmic|agx|reinhard|linear, dof: {focus_distance, aperture, max_blur_px}}`). Primitives: `box`, `sphere`, `icosphere`, `cylinder`, `cone`, `capsule`, `torus`, `plane`, `extrude2d`, `lathe`, `tube`, `gear`, `text3d` (beveled OpenType 3D text), `sdf_tree` (organic IQ smooth-union/subtract/twist/bend/shell/mirror sculpted via Surface Nets), `boolean_csg` (exact hard-surface union/subtract/intersect), `import_mesh` (.glb/.obj/.stl). Physical materials support `metallic`, `roughness`, `clearcoat`, `transmission`, `ior`, `thickness`, `attenuation_color`, `sheen`, `iridescence`, `subsurface`, `bump_strength`, `triplanar`." })),
+            ("objects", json!({ "type": "array", "items": { "type": "object" }, "description": "Top-level 3D `Object3D` array shorthand for `create_3d` (`geometry`, `material`, `position`, `rotation_deg`, `scale`, `spin_deg_per_sec`, `bob_amp`, `sway_deg`, `pattern_linear`, `pattern_radial`, `children`)." })),
+            ("environment", json!({ "type": "object", "description": "Procedural HDRI / PMREM sky & studio lighting for `create_3d` (`preset`: `studio|daylight|sunset|overcast|night_neon|clean_white|void`, `intensity`, `rotation_deg`, `sun_elevation_deg`, `sun_azimuth_deg`, `turbidity`, `visible_background`)." })),
+            ("fog", json!({ "type": "object", "description": "Atmospheric distance/height fog for `create_3d` (`density`, `start`, `height_falloff`, `base_height`, `color`)." })),
+            ("import_mesh_path", json!({ "type": "string", "description": "Optional local workspace or `hub:` `.glb`, `.obj`, or `.stl` file path imported directly as an `Object3D` in `create_3d`." })),
+            ("camera", json!({ "type": "object", "description": "2D virtual camera (`pan_x`, `pan_y`, `zoom`, `rotation_deg`, `shake_amp`, `shake_freq`) for scenes/videos, or 3D camera (`projection`, `fov_deg`, `position`, `target`, `orbit_yaw_deg`, `orbit_pitch_deg`, `dolly`, `turntable_deg_per_sec`, `spline`) for `create_3d`." })),
             ("view", json!({ "type": "string", "enum": ["iso", "front", "back", "left", "right", "top", "quad", "custom"], "description": "Camera view preset for `create_3d` (`quad` renders a Sculta-style 4-view studio contact sheet)." })),
-            ("shading", json!({ "type": "string", "enum": ["pbr", "cel_toon", "clay", "normal", "wireframe"], "description": "Shading pipeline for `create_3d` (`pbr` Cook-Torrance GGX, `cel_toon` cartoon+ink outlines, `clay`, `normal`, `wireframe`)." })),
+            ("shading", json!({ "type": "string", "enum": ["pbr", "path_trace", "cel_toon", "clay", "normal", "wireframe"], "description": "Shading pipeline for `create_3d` (`pbr` tiled Cook-Torrance GGX + PMREM IBL + optional hybrid BVH rays, `path_trace` 2-bounce Monte Carlo GI + À-trous denoiser, `cel_toon` cartoon+ink outlines, `clay`, `normal`, `wireframe`)." })),
             ("export_mesh_path", json!({ "type": "string", "description": "Optional sibling `.glb`, `.obj`, or `.stl` 3D mesh export path written alongside a `create_3d` render." })),
             ("time_sec", json!({ "type": "number", "description": "Optional evaluation timestamp in seconds for `create_3d` still renders." })),
             ("text", json!({ "type": "string", "description": "Spoken script text for standalone `synthesize_voice` (produces `.wav` + `.srt` + per-frame lip-sync `mouth_open_per_frame` without creating any dummy video)." })),
@@ -4504,6 +4507,8 @@ async fn handle_create_3d(
             "camera",
             "view",
             "shading",
+            "environment",
+            "fog",
             "lights",
             "background_top",
             "background_bottom",
@@ -4518,12 +4523,57 @@ async fn handle_create_3d(
         Value::Object(flat)
     };
 
-    let spec: Scene3DSpec = serde_json::from_value(scene_val).map_err(|e| {
+    let mut spec: Scene3DSpec = serde_json::from_value(scene_val).map_err(|e| {
         ZStudioError::invalid_arg(
             format!("invalid `scene_3d` specification: {e}"),
-            "Provide `objects: [{ geometry: { kind: \"box|sphere|icosphere|cylinder|cone|capsule|torus|plane|extrude2d|lathe|tube|gear\", ... }, material: { color, metallic, roughness, ... }, position, rotation_deg, scale }]`.",
+            "Provide `objects: [{ geometry: { kind: \"box|sphere|icosphere|cylinder|cone|capsule|torus|plane|extrude2d|lathe|tube|gear|text3d|sdf_tree|boolean_csg|import_mesh\", ... }, material: { ... }, position, rotation_deg, scale }]` or `import_mesh_path`.",
         )
     })?;
+
+    // Optional direct workspace/`hub:` `.glb`/`.obj`/`.stl` file import into the 3D scene!
+    if let Some(raw_import) = args
+        .get("import_mesh_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let resolved = resolve_readable_path_for_session(
+            &ctx.workspace_dir,
+            &ctx.hub_dir,
+            &ctx.data_dir,
+            &ctx.session_id,
+            raw_import,
+            true,
+        )
+        .map_err(|e| {
+            ZStudioError::invalid_arg(
+                format!("`import_mesh_path` rejected: {e}"),
+                "Use a valid relative workspace or `hub:` path to a `.glb`, `.obj`, or `.stl` file.",
+            )
+        })?;
+        let raw_bytes = tokio::fs::read(&resolved).await?;
+        let ext = resolved
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("glb")
+            .to_ascii_lowercase();
+        let fmt = match ext.as_str() {
+            "obj" => Export3DFormat::Obj,
+            "stl" => Export3DFormat::Stl,
+            _ => Export3DFormat::Glb,
+        };
+        let encoded = encode_base64_minimal(&raw_bytes);
+        spec.objects.push(zenko_zstudio::Object3D {
+            id: Some("imported_mesh".into()),
+            geometry: Some(zenko_zstudio::Primitive3D::ImportMesh {
+                format: fmt,
+                data_base64: Some(encoded),
+                text_data: None,
+            }),
+            ..Default::default()
+        });
+    }
+
     if spec.objects.is_empty() {
         return Err(ZStudioError::invalid_arg(
             "3D scene must contain at least one entry in `objects`",

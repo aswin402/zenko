@@ -257,6 +257,27 @@ const FORMAT_DESCRIPTORS: Readonly<Record<string, ZCraftFormatDescriptor>> = {
     coloredBg: '#ea5829',
     coloredFg: '#ffffff',
   },
+  glb: {
+    kind: 'image',
+    label: '3D glTF Model',
+    shortTag: 'GLB',
+    coloredBg: '#ea5829',
+    coloredFg: '#ffffff',
+  },
+  obj: {
+    kind: 'image',
+    label: '3D OBJ Mesh',
+    shortTag: 'OBJ',
+    coloredBg: '#ea5829',
+    coloredFg: '#ffffff',
+  },
+  stl: {
+    kind: 'image',
+    label: '3D STL Mesh',
+    shortTag: 'STL',
+    coloredBg: '#ea5829',
+    coloredFg: '#ffffff',
+  },
   mov: {
     kind: 'video',
     label: 'QuickTime Video',

@@ -86,11 +86,14 @@ pub use encode_video::{
     encode_pixmaps_to_video, ffmpeg_is_available, render_studio_video, wav_duration_sec,
 };
 pub use engine3d::{
-    Axis3D, Camera3DSpec, Export3DFormat, Light3D, LinearPattern3D, Material3D, Object3D, PostFx3D,
-    Primitive3D, ProceduralTexture3D, Projection3D, RadialPattern3D, Scene3DSpec, Scene3DStats,
-    ShadingMode3D, ToneMapping3D, ViewPreset3D, export_scene3d_to_glb, export_scene3d_to_obj,
-    export_scene3d_to_stl, render_scene3d_to_pixmap, render_scene3d_to_png,
-    render_scene3d_to_rgba8,
+    Axis3D, BooleanOp3D, Camera3DSpec, CameraSpline3D, Dof3DSpec, Environment3DSpec,
+    EnvironmentPreset3D, Export3DFormat, Fog3DSpec, Light3D, LinearPattern3D, Material3D,
+    Object3D, PostFx3D, Primitive3D, ProceduralTexture3D, Projection3D, RadialPattern3D,
+    Scene3DSpec, Scene3DStats, SdfNode3D, ShadingMode3D, ToneMapping3D, Vec3 as Vec3D,
+    ViewPreset3D, eval_catmull_rom_3d, export_scene3d_to_glb, export_scene3d_to_obj,
+    export_scene3d_to_stl, import_glb_bytes, import_obj_str, import_stl_bytes,
+    render_scene3d_to_pixmap, render_scene3d_to_png, render_scene3d_to_rgba8,
+    solve_fabrik_chain_3d,
 };
 pub use error::{ZStudioError, ZStudioResult};
 pub use html_compile::{
@@ -2881,5 +2884,216 @@ LUT_3D_SIZE 2
                 "24-frame Pure-Rust H.264 MP4 (8-bit frame_num + BT.709 VUI) must decode cleanly"
             );
         }
+    }
+
+    #[test]
+    fn v333_tiled_pbr_pmrem_sky_physical_materials_sdf_csg_text3d_bvh_pathtrace_and_mesh_import() {
+        let theme = zenko_zcraft::constants::resolve_theme(None);
+
+        // 1. OpenType 3D Extruded Typography (`Text3D` with inner-hole glyphs like 'O', 'A', '8')
+        let text_scene = Scene3DSpec {
+            objects: vec![Object3D {
+                id: Some("hero_text".into()),
+                geometry: Some(Primitive3D::Text3D {
+                    text: "ZENKO 3D".into(),
+                    depth: 0.28,
+                    bevel: 0.03,
+                    bold: true,
+                    italic: false,
+                    mono: false,
+                    letter_spacing: 0.02,
+                }),
+                material: Material3D {
+                    color: "accent".into(),
+                    metallic: 0.85,
+                    roughness: 0.18,
+                    clearcoat: 0.8,
+                    iridescence: 0.5,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            environment: Environment3DSpec {
+                preset: EnvironmentPreset3D::Studio,
+                visible_background: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (text_png, text_stats) =
+            render_scene3d_to_png(&text_scene, 256, 144, 0.0, theme).expect("text3d png");
+        assert!(text_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(text_stats.triangle_count >= 100, "Text3D must extrude real glyph triangles");
+
+        // 2. Organic Inigo Quilez SDF Sculpt (`SmoothUnion` + `Mirror` + `Twist`) + Hard-Surface `BooleanCsg`
+        let sdf_cat_head = SdfNode3D::SmoothUnion {
+            k: 0.18,
+            children: vec![
+                SdfNode3D::Sphere {
+                    radius: 0.65,
+                    center: [0.0, 0.0, 0.0],
+                },
+                SdfNode3D::Mirror {
+                    axis: Axis3D::X,
+                    child: Box::new(SdfNode3D::Cone {
+                        radius: 0.24,
+                        height: 0.45,
+                        center: [0.38, 0.62, 0.0],
+                    }),
+                },
+                SdfNode3D::Ellipsoid {
+                    radii: [0.22, 0.14, 0.18],
+                    center: [0.0, -0.10, 0.56],
+                },
+            ],
+        };
+        let csg_and_sdf_scene = Scene3DSpec {
+            objects: vec![
+                Object3D {
+                    id: Some("organic_sdf".into()),
+                    geometry: Some(Primitive3D::SdfTree {
+                        node: Box::new(sdf_cat_head),
+                        resolution: Some(24),
+                        bounds_min: None,
+                        bounds_max: None,
+                    }),
+                    material: Material3D {
+                        color: "#f59e0b".into(),
+                        sheen: 0.85,
+                        sheen_color: Some("#fff7ed".into()),
+                        subsurface: 0.55,
+                        bump_strength: 0.25,
+                        triplanar: true,
+                        ..Default::default()
+                    },
+                    position: [-1.1, 0.0, 0.0],
+                    ..Default::default()
+                },
+                Object3D {
+                    id: Some("csg_bracket".into()),
+                    geometry: Some(Primitive3D::BooleanCsg {
+                        op: BooleanOp3D::Subtract,
+                        a: Box::new(Primitive3D::Box {
+                            size: [1.1, 1.1, 0.6],
+                            bevel: 0.08,
+                        }),
+                        b: Box::new(Primitive3D::Cylinder {
+                            radius_top: 0.28,
+                            radius_bottom: 0.28,
+                            height: 1.4,
+                            segments: 20,
+                            open_ended: false,
+                        }),
+                        a_offset: [0.0, 0.0, 0.0],
+                        b_offset: [0.0, 0.0, 0.0],
+                        resolution: Some(22),
+                    }),
+                    material: Material3D {
+                        color: "#38bdf8".into(),
+                        transmission: 0.78,
+                        ior: 1.52,
+                        thickness: 0.6,
+                        attenuation_color: Some("#bae6fd".into()),
+                        roughness: 0.08,
+                        ..Default::default()
+                    },
+                    position: [1.1, 0.0, 0.0],
+                    ..Default::default()
+                },
+            ],
+            environment: Environment3DSpec {
+                preset: EnvironmentPreset3D::Sunset,
+                visible_background: true,
+                ..Default::default()
+            },
+            fog: Some(Fog3DSpec {
+                density: 0.03,
+                start: 1.0,
+                height_falloff: 0.2,
+                base_height: -0.5,
+                color: None,
+            }),
+            camera: Camera3DSpec {
+                spline: Some(CameraSpline3D {
+                    positions: vec![[0.0, 1.2, 4.2], [2.4, 1.4, 3.2], [-2.2, 1.1, 3.4]],
+                    targets: vec![[0.0, 0.0, 0.0], [0.0, 0.1, 0.0]],
+                    duration_sec: 2.0,
+                    closed: false,
+                }),
+                ..Default::default()
+            },
+            ground_grid: true,
+            post: PostFx3D {
+                ssaa: 1,
+                raytraced_shadows: true,
+                shadow_samples: 2,
+                raytraced_reflections: true,
+                raytraced_ao: true,
+                rtao_samples: 3,
+                denoise: true,
+                dof: Some(Dof3DSpec {
+                    focus_distance: None,
+                    aperture: 0.25,
+                    max_blur_px: 5.0,
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let (hybrid_png, hybrid_stats) =
+            render_scene3d_to_png(&csg_and_sdf_scene, 200, 128, 0.8, theme)
+                .expect("hybrid BVH + SDF + CSG + DoF + Fog render");
+        assert!(hybrid_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(hybrid_stats.triangle_count >= 400);
+
+        // 3. Monte Carlo 2-bounce PathTrace + À-trous denoiser mode
+        let mut pt_scene = text_scene.clone();
+        pt_scene.shading = ShadingMode3D::PathTrace;
+        pt_scene.post.path_trace_spp = 2;
+        pt_scene.post.ssaa = 1;
+        let (pt_png, _) = render_scene3d_to_png(&pt_scene, 128, 80, 0.0, theme).expect("pathtrace");
+        assert!(pt_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        // 4. GLB (with KHR_materials_* extensions) / OBJ / STL Export -> Pure-Rust Import Roundtrip!
+        let (glb_bytes, orig_stats) =
+            export_scene3d_to_glb(&csg_and_sdf_scene, 0.0, theme).expect("glb export");
+        let glb_str = String::from_utf8_lossy(&glb_bytes);
+        assert!(glb_str.contains("KHR_materials_transmission"));
+        assert!(glb_str.contains("KHR_materials_sheen"));
+        let imported_glb = import_glb_bytes(&glb_bytes).expect("glb import");
+        assert_eq!(imported_glb.indices.len(), orig_stats.triangle_count);
+
+        let (obj_txt, _) = export_scene3d_to_obj(&text_scene, 0.0, theme).expect("obj export");
+        let imported_obj = import_obj_str(&obj_txt).expect("obj import");
+        assert_eq!(imported_obj.indices.len(), text_stats.triangle_count);
+
+        let (stl_bytes, _) = export_scene3d_to_stl(&text_scene, 0.0, theme).expect("stl export");
+        let imported_stl = import_stl_bytes(&stl_bytes).expect("stl import");
+        assert_eq!(imported_stl.indices.len(), text_stats.triangle_count);
+
+        // 5. FABRIK 3D Inverse Kinematics convergence + Catmull-Rom 3D spline smoothness
+        let mut joints = [
+            Vec3D::new(0.0, 0.0, 0.0),
+            Vec3D::new(0.0, 1.0, 0.0),
+            Vec3D::new(0.0, 2.0, 0.0),
+            Vec3D::new(0.0, 3.0, 0.0),
+        ];
+        let target = Vec3D::new(1.4, 1.6, 0.5);
+        solve_fabrik_chain_3d(&mut joints, target, 1e-3, 16);
+        assert!(
+            joints[3].sub(target).length() < 0.01,
+            "FABRIK end-effector must converge onto reachable target"
+        );
+        assert!(
+            joints[0].sub(Vec3D::ZERO).length() < 1e-5,
+            "FABRIK root must remain pinned"
+        );
+        let mid_spline = eval_catmull_rom_3d(
+            &[[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0]],
+            0.5,
+            false,
+        );
+        assert!((mid_spline.x - 1.0).abs() < 0.05 && (mid_spline.y - 1.0).abs() < 0.05);
     }
 }

@@ -463,6 +463,7 @@ pub(crate) fn parse_http_byte_range(
 fn is_safe_inline_media_mime(mime: &str) -> bool {
     mime.starts_with("video/")
         || mime.starts_with("audio/")
+        || mime.starts_with("model/")
         || matches!(
             mime,
             "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "image/apng"

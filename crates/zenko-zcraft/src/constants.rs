@@ -488,6 +488,10 @@ pub const DOCUMENT_MIME_TYPES: &[(&str, &str)] = &[
     ("mov", "video/quicktime"),
     ("wav", "audio/wav"),
     ("mp3", "audio/mpeg"),
+    ("glb", "model/gltf-binary"),
+    ("gltf", "model/gltf+json"),
+    ("obj", "model/obj"),
+    ("stl", "model/stl"),
 ];
 
 pub fn lookup_document_mime(ext: &str) -> &'static str {

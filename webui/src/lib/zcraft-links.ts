@@ -86,6 +86,10 @@ export const LOCAL_DOWNLOADABLE_FILE_EXTS: ReadonlySet<string> = new Set([
   'm4v',
   'webm',
   'mov',
+  'glb',
+  'gltf',
+  'obj',
+  'stl',
 ])
 
 /** File extensions recognized by the `+` quick-open bar so root filenames like `report.pdf` or `main.rs` open as files instead of `https://...`. */
