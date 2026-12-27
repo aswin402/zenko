@@ -1374,6 +1374,9 @@ pub const SKILL_SLUG_MAX_CHARS: usize = 64;
 pub const SKILL_REASON_MAX_CHARS: usize = 24;
 pub const SKILL_HISTORY_LIST_DEFAULT_LIMIT: usize = 25;
 pub const SKILL_CATALOG_MAX_TOKENS: usize = 2_400;
+/// Concise per-entry description ceiling in Tier-2 `<available_skills>` (keeps all active skills
+/// discoverable while slashing base system-prompt overhead by ~50%+).
+pub const SKILL_CATALOG_DESC_MAX_CHARS: usize = 115;
 pub const SKILL_SUBFILE_MAX_DEPTH: usize = 6;
 pub const SKILL_SUBFILE_MAX_COUNT: usize = 128;
 pub const SKILL_CRUD_DIFF_PREVIEW_MAX_BYTES: usize = 12_000;
@@ -3281,6 +3284,17 @@ pub const REPO_MARKER_FILES: &[(&str, &str)] = &[
     ("CLAUDE.md", "claude-rules"),
 ];
 
+/// Interpreters whose direct invocation of a test file (e.g. `python3 test_calc.py`,
+/// `node foo.test.js`) counts as a deterministic verification command alongside `VERIFICATION_CMD_PREFIXES`.
+pub const VERIFICATION_SCRIPT_RUNNERS: &[&str] = &[
+    "python",
+    "python3",
+    "node",
+    "bun",
+    "deno",
+    "ruby",
+];
+
 pub const VERIFICATION_CMD_PREFIXES: &[&[&str]] = &[
     &["cargo", "pretty", "check"],
     &["cargo", "pretty", "test"],
@@ -3599,6 +3613,11 @@ pub const ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS: &[&str] = &[
     TOOL_MEMORY,
     TOOL_PROJECT_BRAIN,
     TOOL_KNOWLEDGE_CATALOG,
+    TOOL_KNOWLEDGE_GRAPH,
+    TOOL_SKILL_MANAGE,
+    TOOL_SKILL_COMPILE,
+    TOOL_SKILL_EVAL,
+    TOOL_WORKFLOW,
     TOOL_HOST_ENV,
     TOOL_DESKTOP_OPEN,
     TOOL_ZCRAFT,

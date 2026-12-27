@@ -962,6 +962,25 @@ impl SqliteStore {
         }
 
         let mut clusters_out: Vec<MemoryConsolidationCluster> = Vec::new();
+        // Never merge memories already linked by an explicit `Supersedes` or `Contradicts` edge —
+        // preserving supersession provenance prevents older higher-access entries from absorbing
+        // and archiving newer truths or creating bidirectional supersession cycles.
+        let protected_pairs: std::collections::HashSet<(String, String)> = self
+            .with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT LOWER(from_uri), LOWER(to_uri) FROM context_relations
+                     WHERE relation_kind IN ('supersedes', 'contradicts')",
+                )?;
+                let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+                let mut set = std::collections::HashSet::new();
+                for pair in rows.flatten() {
+                    set.insert((pair.1.clone(), pair.0.clone()));
+                    set.insert(pair);
+                }
+                Ok(set)
+            })
+            .unwrap_or_default();
+
         let mut entries_merged = 0usize;
         let mut entries_archived = 0usize;
 
@@ -970,6 +989,10 @@ impl SqliteStore {
                 continue;
             }
             let n = group.len();
+            let uris: Vec<String> = group
+                .iter()
+                .map(|m| format!("{CONTEXT_URI_SCHEME}memories/{}", m.id).to_ascii_lowercase())
+                .collect();
             let texts: Vec<String> = group
                 .iter()
                 .map(|m| format!("{} {}", m.title, m.content))
@@ -979,6 +1002,9 @@ impl SqliteStore {
             let mut dsu = DisjointSet::new(n);
             for i in 0..n {
                 for j in (i + 1)..n {
+                    if protected_pairs.contains(&(uris[i].clone(), uris[j].clone())) {
+                        continue;
+                    }
                     let sim_match = hamming_distance(hashes[i], hashes[j])
                         <= MEMORY_CONSOLIDATE_SIMHASH_MAX_HAMMING;
                     let jac_match = shingle_jaccard(&texts[i], &texts[j])
@@ -1495,7 +1521,7 @@ impl SqliteStore {
         let now_str = Utc::now().to_rfc3339();
         let norm_uri = normalize_uri(uri);
         let norm_parent = normalize_uri(parent_uri);
-        self.with_conn(|conn| {
+        self.with_non_graph_conn(|conn| {
             conn.execute(
                 "INSERT INTO context_tier_cache
                  (uri, parent_uri, root, title, is_dir, content_sha256, l0_abstract, l1_overview, child_count, dirty, updated_at)
@@ -2005,6 +2031,116 @@ mod tests {
         let outcomes = store.list_context_outcomes(10).expect("outcomes");
         assert_eq!(outcomes.len(), 2);
         assert_eq!(outcomes[0].uri, good_uri);
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn consolidation_protects_supersedes_pairs_and_logs_do_not_bust_graph_epoch() {
+        let path = std::env::temp_dir().join(format!("zenko_r1_fixes_{}.db", new_id()));
+        let store = SqliteStore::open(&path).expect("open db");
+
+        // 1. Insert v1 (higher access_count) and v2 (newer truth) with explicit `v2 supersedes v1`
+        let v1 = store
+            .upsert_memory_dedup_with_secrets(
+                "global",
+                "fact",
+                "Database pool limit v1",
+                "Production database connection pool max_connections is set to 16.",
+                1.0,
+                None,
+                None,
+                false,
+                &[],
+            )
+            .expect("v1");
+        let v2 = store
+            .upsert_memory_dedup_with_secrets(
+                "global",
+                "fact",
+                "Database pool limit v2",
+                "Production database connection pool max_connections was raised to 64 in v2.",
+                1.0,
+                None,
+                None,
+                false,
+                &[],
+            )
+            .expect("v2");
+        let uri_v1 = format!("{CONTEXT_URI_SCHEME}memories/{}", v1.entry.id);
+        let uri_v2 = format!("{CONTEXT_URI_SCHEME}memories/{}", v2.entry.id);
+        store
+            .upsert_context_relation(
+                &uri_v2,
+                &uri_v1,
+                ContextRelationKind::Supersedes,
+                "v2 supersedes v1",
+                Some(0.99),
+            )
+            .expect("supersedes edge");
+
+        let report = store
+            .consolidate_memories_in_place(Some("global"), true, false)
+            .expect("consolidate");
+        assert_eq!(
+            report.entries_archived, 0,
+            "consolidate_similar_memories must never merge or archive an explicit Supersedes pair"
+        );
+        let v2_after = store.get_memory(&v2.entry.id).expect("get v2").expect("v2 exists");
+        assert!(
+            !v2_after.archived,
+            "newer superseding memory v2 must remain active after consolidation"
+        );
+
+        // 2. Non-graph writes (insert_log + upsert_context_tier_node) must NOT bust graph_write_epoch
+        let ep0 = store.graph_write_epoch();
+        let entry = zenko_core::LogEntry {
+            timestamp: Utc::now(),
+            level: "INFO".into(),
+            category: "http".into(),
+            target: "http".into(),
+            message: "--> HTTP GET /api/graph 200 1.2ms".into(),
+            session_id: None,
+            turn_id: None,
+            call_id: None,
+            payload: None,
+        };
+        store.insert_log(&entry).expect("insert_log");
+        store
+            .upsert_context_tier_node(
+                "zenko://skills/demo",
+                "zenko://skills",
+                "skills",
+                "Demo",
+                false,
+                "abc123",
+                "L0 summary",
+                "L1 overview",
+                0,
+            )
+            .expect("upsert tier cache");
+        let ep1 = store.graph_write_epoch();
+        assert_eq!(
+            ep0, ep1,
+            "insert_log and context_tier_cache writes must not invalidate graph_write_epoch"
+        );
+
+        // Real memory write MUST still invalidate graph_write_epoch immediately!
+        let _ = store
+            .upsert_memory_dedup_with_secrets(
+                "global",
+                "fact",
+                "Canary",
+                "Real graph mutation invalidates epoch.",
+                0.8,
+                None,
+                None,
+                false,
+                &[],
+            )
+            .expect("canary");
+        let ep2 = store.graph_write_epoch();
+        assert_ne!(ep1, ep2, "real memory mutation must invalidate graph_write_epoch");
 
         let _ = std::fs::remove_file(path);
     }

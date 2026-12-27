@@ -18,7 +18,7 @@ use crate::context_tiers::{extract_context_links, synthesize_l0_abstract};
 use crate::okf::scan_okf_catalog;
 use crate::snapshot::SnapshotManager;
 use crate::sqlite::SqliteStore;
-use crate::turboquant::TurboQuantCodec;
+use crate::turboquant::{TurboQuantCodec, TurboQuantVector};
 use crate::workflows::list_workflows;
 use chrono::Utc;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -1537,10 +1537,99 @@ fn assign_modularity_communities(
     summaries
 }
 
+/// Pre-indexed lexical + TurboQuant node representations for sub-millisecond repeated graph
+/// queries (`query_knowledge_graph_indexed`) against a cached `KnowledgeGraphSnapshot`.
+#[derive(Debug, Clone)]
+pub struct KnowledgeGraphSearchIndex {
+    entries: Vec<KnowledgeGraphSearchEntry>,
+}
+
+#[derive(Debug, Clone)]
+struct KnowledgeGraphSearchEntry {
+    hay_low: String,
+    doc_terms: BTreeSet<String>,
+    tq_vec: TurboQuantVector,
+}
+
+impl KnowledgeGraphSearchIndex {
+    /// Builds the pre-encoded lexical + TurboQuant search index once per graph snapshot.
+    pub fn build(snapshot: &KnowledgeGraphSnapshot) -> Self {
+        let codec = TurboQuantCodec::default_memory_codec();
+        let entries = snapshot
+            .nodes
+            .iter()
+            .map(|n| {
+                let hay = format!(
+                    "{} {} {} {} {} {}",
+                    n.id,
+                    n.label,
+                    n.subtype,
+                    n.summary_l0,
+                    n.why_exists.as_deref().unwrap_or(""),
+                    n.tags.join(" ")
+                );
+                let hay_low = hay.to_ascii_lowercase();
+                let doc_terms: BTreeSet<String> = tokenize_terms(&hay)
+                    .into_iter()
+                    .filter(|t| !is_stopword(t))
+                    .collect();
+                let tq_vec = codec.encode_text(&hay);
+                KnowledgeGraphSearchEntry {
+                    hay_low,
+                    doc_terms,
+                    tq_vec,
+                }
+            })
+            .collect();
+        Self { entries }
+    }
+}
+
 /// MegaMemory-style `understand` / Graphify `query_graph`: hybrid TurboQuant + lexical search
 /// returning matched nodes along with their connecting edges.
 pub fn query_knowledge_graph(
     snapshot: &KnowledgeGraphSnapshot,
+    query: &str,
+    domain_filter: Option<KnowledgeNodeDomain>,
+    limit: usize,
+) -> KnowledgeGraphQueryResult {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        let cap = limit.clamp(1, 32);
+        let top: Vec<KnowledgeGraphNode> = snapshot
+            .nodes
+            .iter()
+            .filter(|n| domain_filter.is_none_or(|d| n.domain == d))
+            .take(cap)
+            .cloned()
+            .collect();
+        let ids: BTreeSet<&str> = top.iter().map(|n| n.id.as_str()).collect();
+        let related_edges = snapshot
+            .edges
+            .iter()
+            .filter(|e| ids.contains(e.from.as_str()) || ids.contains(e.to.as_str()))
+            .take(40)
+            .cloned()
+            .collect();
+        return KnowledgeGraphQueryResult {
+            query: String::new(),
+            total_matches: top.len(),
+            matches: top,
+            related_edges,
+        };
+    }
+    let index = KnowledgeGraphSearchIndex::build(snapshot);
+    let csr = CsrKnowledgeGraph::from_snapshot(snapshot);
+    query_knowledge_graph_indexed(snapshot, &csr, &index, trimmed, domain_filter, limit)
+}
+
+/// Pre-indexed hybrid TurboQuant + lexical + CSR Personalized PageRank graph query.
+/// Reuses the cached `CsrKnowledgeGraph` and pre-encoded `KnowledgeGraphSearchIndex` with zero
+/// per-query node re-encoding or CSR reconstruction.
+pub fn query_knowledge_graph_indexed(
+    snapshot: &KnowledgeGraphSnapshot,
+    csr: &CsrKnowledgeGraph,
+    index: &KnowledgeGraphSearchIndex,
     query: &str,
     domain_filter: Option<KnowledgeNodeDomain>,
     limit: usize,
@@ -1581,33 +1670,25 @@ pub fn query_knowledge_graph(
 
     let mut base_scores: Vec<f64> = vec![0.0; snapshot.nodes.len()];
     let mut seeds: Vec<(usize, f64)> = Vec::new();
-    for (idx, n) in snapshot.nodes.iter().enumerate() {
-        let hay = format!(
-            "{} {} {} {} {} {}",
-            n.id,
-            n.label,
-            n.subtype,
-            n.summary_l0,
-            n.why_exists.as_deref().unwrap_or(""),
-            n.tags.join(" ")
-        );
-        let hay_low = hay.to_ascii_lowercase();
-        let exact_boost = if hay_low.contains(&q_low) { 0.45 } else { 0.0 };
-        let doc_terms: BTreeSet<String> = tokenize_terms(&hay)
-            .into_iter()
-            .filter(|t| !is_stopword(t))
-            .collect();
+    for (idx, (n, entry)) in snapshot
+        .nodes
+        .iter()
+        .zip(index.entries.iter())
+        .enumerate()
+    {
+        let exact_boost = match entry.hay_low.contains(&q_low) {
+            true => 0.45,
+            false => 0.0,
+        };
         let lex = match q_terms.is_empty() {
             true => 0.0,
-            false => q_terms.intersection(&doc_terms).count() as f64 / q_terms.len() as f64,
+            false => q_terms.intersection(&entry.doc_terms).count() as f64 / q_terms.len() as f64,
         };
-        let cos = codec.encode_text(&hay);
         let vec_sim = {
-            let c = tq_query.cosine(&cos);
-            if c >= TURBOQUANT_MIN_COSINE {
-                c as f64
-            } else {
-                0.0
+            let c = tq_query.cosine(&entry.tq_vec);
+            match c >= TURBOQUANT_MIN_COSINE {
+                true => c as f64,
+                false => 0.0,
             }
         };
         let total = exact_boost + lex * 0.55 + vec_sim * 0.35 + (n.centrality * 0.015).min(0.15);
@@ -1617,10 +1698,10 @@ pub fn query_knowledge_graph(
         }
     }
 
-    // Fuse Lazy-Retention CSR Personalized PageRank so multi-hop connected neighbors surface cleanly
+    // Fuse Lazy-Retention CSR Personalized PageRank using the prebuilt CSR adjacency structure
     let ppr = match seeds.is_empty() {
         true => vec![0.0; snapshot.nodes.len()],
-        false => CsrKnowledgeGraph::from_snapshot(snapshot).personalized_pagerank(&seeds),
+        false => csr.personalized_pagerank(&seeds),
     };
     let max_ppr = ppr.iter().copied().fold(0.0f64, f64::max);
 
@@ -1662,7 +1743,8 @@ pub fn query_knowledge_graph(
     }
 }
 
-/// Deterministic unweighted BFS shortest path between any two entities in the unified graph.
+/// Deterministic unweighted BFS shortest path between any two entities in the unified graph
+/// using zero-string-allocation integer indices over `snapshot.nodes` and `snapshot.edges`.
 pub fn shortest_knowledge_path(
     snapshot: &KnowledgeGraphSnapshot,
     from_uri: &str,
@@ -1681,51 +1763,72 @@ pub fn shortest_knowledge_path(
         };
     }
 
-    let mut adj: HashMap<String, Vec<(String, usize)>> = HashMap::new();
+    let n = snapshot.nodes.len();
+    let idx_by_id: HashMap<&str, usize> = snapshot
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, node)| (node.id.as_str(), i))
+        .collect();
+
+    let start_idx = snapshot
+        .nodes
+        .iter()
+        .position(|node| node.id.eq_ignore_ascii_case(from));
+    let goal_idx = snapshot
+        .nodes
+        .iter()
+        .position(|node| node.id.eq_ignore_ascii_case(to));
+
+    let (Some(start_i), Some(goal_i)) = (start_idx, goal_idx) else {
+        return KnowledgeGraphPathResult {
+            from: start_idx
+                .and_then(|i| snapshot.nodes.get(i))
+                .map(|node| node.id.clone())
+                .unwrap_or_else(|| from.to_string()),
+            to: goal_idx
+                .and_then(|i| snapshot.nodes.get(i))
+                .map(|node| node.id.clone())
+                .unwrap_or_else(|| to.to_string()),
+            found: false,
+            hops: 0,
+            node_ids: Vec::new(),
+            edges: Vec::new(),
+        };
+    };
+
+    let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
     for (ei, e) in snapshot.edges.iter().enumerate() {
-        adj.entry(e.from.clone())
-            .or_default()
-            .push((e.to.clone(), ei));
-        adj.entry(e.to.clone())
-            .or_default()
-            .push((e.from.clone(), ei));
+        if let (Some(&u), Some(&v)) = (idx_by_id.get(e.from.as_str()), idx_by_id.get(e.to.as_str()))
+        {
+            adj[u].push((v, ei));
+            adj[v].push((u, ei));
+        }
     }
 
-    let start = snapshot
-        .nodes
-        .iter()
-        .find(|n| n.id.eq_ignore_ascii_case(from))
-        .map(|n| n.id.clone())
-        .unwrap_or_else(|| from.to_string());
-    let goal = snapshot
-        .nodes
-        .iter()
-        .find(|n| n.id.eq_ignore_ascii_case(to))
-        .map(|n| n.id.clone())
-        .unwrap_or_else(|| to.to_string());
-
-    let mut visited: BTreeSet<String> = BTreeSet::new();
-    let mut parent: HashMap<String, (String, usize)> = HashMap::new();
-    let mut queue: VecDeque<String> = VecDeque::new();
-    visited.insert(start.clone());
-    queue.push_back(start.clone());
+    let mut visited = vec![false; n];
+    let mut parent: Vec<Option<(usize, usize)>> = vec![None; n];
+    let mut queue: VecDeque<usize> = VecDeque::new();
+    visited[start_i] = true;
+    queue.push_back(start_i);
 
     let mut found = false;
     while let Some(cur) = queue.pop_front() {
-        if cur == goal {
+        if cur == goal_i {
             found = true;
             break;
         }
-        if let Some(nbrs) = adj.get(&cur) {
-            for (next, ei) in nbrs {
-                if visited.insert(next.clone()) {
-                    parent.insert(next.clone(), (cur.clone(), *ei));
-                    queue.push_back(next.clone());
-                }
+        for &(next, ei) in &adj[cur] {
+            if !visited[next] {
+                visited[next] = true;
+                parent[next] = Some((cur, ei));
+                queue.push_back(next);
             }
         }
     }
 
+    let start = snapshot.nodes[start_i].id.clone();
+    let goal = snapshot.nodes[goal_i].id.clone();
     if !found {
         return KnowledgeGraphPathResult {
             from: start,
@@ -1739,14 +1842,14 @@ pub fn shortest_knowledge_path(
 
     let mut path_nodes = vec![goal.clone()];
     let mut path_edges = Vec::new();
-    let mut cur = goal.clone();
-    while let Some((prev, ei)) = parent.get(&cur) {
-        if let Some(edge) = snapshot.edges.get(*ei) {
+    let mut cur = goal_i;
+    while let Some((prev, ei)) = parent[cur] {
+        if let Some(edge) = snapshot.edges.get(ei) {
             path_edges.push(edge.clone());
         }
-        path_nodes.push(prev.clone());
-        cur = prev.clone();
-        if cur == start {
+        path_nodes.push(snapshot.nodes[prev].id.clone());
+        cur = prev;
+        if cur == start_i {
             break;
         }
     }
@@ -2894,6 +2997,86 @@ mod tests {
                     && e.to == "zenko://research/topic-alpha"))
                 && e.kind == "related_to"
         }));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn indexed_query_matches_unindexed_query_and_integer_bfs_finds_path() {
+        let root = std::env::temp_dir().join(format!("zenko_kg_idx_{}", zenko_core::new_id()));
+        let ws = root.join("ws");
+        let data = root.join("data");
+        std::fs::create_dir_all(&ws).expect("ws");
+        std::fs::create_dir_all(&data).expect("data");
+        let store = SqliteStore::open(data.join("zenko.db")).expect("open db");
+        let snaps = SnapshotManager::new(&data, &ws);
+        let skills_cfg = SkillsConfig::default();
+
+        let m1 = store
+            .upsert_memory_dedup_with_secrets(
+                "fact",
+                "Database connection pool limit v1",
+                "Production database max_connections is 16.",
+                "global",
+                0.8,
+                None,
+                None,
+                false,
+                &[],
+            )
+            .expect("m1");
+        let m2 = store
+            .upsert_memory_dedup_with_secrets(
+                "fact",
+                "Database connection pool limit v2",
+                "Production database max_connections raised to 64.",
+                "global",
+                0.9,
+                None,
+                None,
+                false,
+                &[],
+            )
+            .expect("m2");
+        store
+            .upsert_context_relation(
+                &format!("zenko://memories/{}", m2.entry.id),
+                &format!("zenko://memories/{}", m1.entry.id),
+                ContextRelationKind::Supersedes,
+                "v2 supersedes v1",
+                Some(0.99),
+            )
+            .expect("link");
+
+        let kg = build_unified_knowledge_graph(
+            &store,
+            &snaps,
+            &skills_cfg,
+            KnowledgeGraphBuildOptions {
+                include_inferred: false,
+                include_orphans: true,
+                ..KnowledgeGraphBuildOptions::default()
+            },
+        )
+        .expect("build kg");
+
+        let index = KnowledgeGraphSearchIndex::build(&kg);
+        let csr = CsrKnowledgeGraph::from_snapshot(&kg);
+        let q_direct = query_knowledge_graph(&kg, "database pool", None, 10);
+        let q_indexed = query_knowledge_graph_indexed(&kg, &csr, &index, "database pool", None, 10);
+        assert_eq!(q_direct.total_matches, q_indexed.total_matches);
+        assert_eq!(
+            q_direct.matches.iter().map(|n| &n.id).collect::<Vec<_>>(),
+            q_indexed.matches.iter().map(|n| &n.id).collect::<Vec<_>>()
+        );
+
+        let path = shortest_knowledge_path(
+            &kg,
+            &format!("zenko://memories/{}", m2.entry.id),
+            &format!("zenko://memories/{}", m1.entry.id),
+        );
+        assert!(path.found);
+        assert_eq!(path.hops, 1);
 
         let _ = std::fs::remove_dir_all(root);
     }

@@ -620,11 +620,13 @@ struct KnowledgeGraphCacheKey {
     max_nodes: usize,
 }
 
+#[derive(Clone)]
 struct CachedKnowledgeGraph {
     key: KnowledgeGraphCacheKey,
     snapshot: Arc<zenko_core::KnowledgeGraphSnapshot>,
     report_md: Arc<String>,
-    _csr: Arc<zenko_memory::CsrKnowledgeGraph>,
+    csr: Arc<zenko_memory::CsrKnowledgeGraph>,
+    search_index: Arc<std::sync::OnceLock<zenko_memory::KnowledgeGraphSearchIndex>>,
 }
 
 /// Fast deterministic filesystem metadata fingerprint (entry counts + mtimes) over disk-backed
@@ -2618,18 +2620,14 @@ impl AgentRuntime {
         zenko_memory::resolve_context_uri(&self.store, &self.snapshots, &cfg.skills, uri, tier)
     }
 
-    /// Builds (or returns cached) unified Zenko Knowledge Graph (all 10 `zenko://` roots + optional
-    /// live code subsystems from `arch_graph`) plus a Graphify-style `GRAPH_REPORT.md` briefing.
-    /// Automatically invalidates on any SQLite write epoch or disk artifact mtime/count change,
-    /// and persists compact `ZCSR` binary snapshots to `<data_dir>/cache/kg.zcsr`.
-    pub fn build_knowledge_graph_snapshot(
+    fn get_or_build_knowledge_graph_cached(
         &self,
         domains: Option<std::collections::BTreeSet<zenko_core::KnowledgeNodeDomain>>,
         include_inferred: bool,
         include_orphans: bool,
         include_code: bool,
         max_nodes: usize,
-    ) -> Result<(zenko_core::KnowledgeGraphSnapshot, String)> {
+    ) -> Result<CachedKnowledgeGraph> {
         let cfg = self.config();
         let data_dir = cfg.resolved_data_dir();
         let ws = self.snapshots.workspace_dir();
@@ -2650,7 +2648,7 @@ impl AgentRuntime {
             && let Some(ref cached) = *guard
             && cached.key == key
         {
-            return Ok(((*cached.snapshot).clone(), (*cached.report_md).clone()));
+            return Ok(cached.clone());
         }
 
         let (extra_nodes, extra_edges) = match include_code {
@@ -2683,15 +2681,59 @@ impl AgentRuntime {
                 }
             }
         }
+        let cached = CachedKnowledgeGraph {
+            key,
+            snapshot: Arc::new(snap),
+            report_md: Arc::new(report_md),
+            csr: Arc::new(csr),
+            search_index: Arc::new(std::sync::OnceLock::new()),
+        };
         if let Ok(mut guard) = self.kg_cache.lock() {
-            *guard = Some(CachedKnowledgeGraph {
-                key,
-                snapshot: Arc::new(snap.clone()),
-                report_md: Arc::new(report_md.clone()),
-                _csr: Arc::new(csr),
-            });
+            *guard = Some(cached.clone());
         }
-        Ok((snap, report_md))
+        Ok(cached)
+    }
+
+    /// Returns shared zero-clone `Arc` handles to the cached unified Knowledge Graph snapshot and
+    /// `GRAPH_REPORT.md` briefing.
+    pub fn get_knowledge_graph_snapshot_arc(
+        &self,
+        domains: Option<std::collections::BTreeSet<zenko_core::KnowledgeNodeDomain>>,
+        include_inferred: bool,
+        include_orphans: bool,
+        include_code: bool,
+        max_nodes: usize,
+    ) -> Result<(Arc<zenko_core::KnowledgeGraphSnapshot>, Arc<String>)> {
+        let cached = self.get_or_build_knowledge_graph_cached(
+            domains,
+            include_inferred,
+            include_orphans,
+            include_code,
+            max_nodes,
+        )?;
+        Ok((cached.snapshot, cached.report_md))
+    }
+
+    /// Builds (or returns cached) unified Zenko Knowledge Graph (all 10 `zenko://` roots + optional
+    /// live code subsystems from `arch_graph`) plus a Graphify-style `GRAPH_REPORT.md` briefing.
+    /// Automatically invalidates on any SQLite write epoch or disk artifact mtime/count change,
+    /// and persists compact `ZCSR` binary snapshots to `<data_dir>/cache/kg.zcsr`.
+    pub fn build_knowledge_graph_snapshot(
+        &self,
+        domains: Option<std::collections::BTreeSet<zenko_core::KnowledgeNodeDomain>>,
+        include_inferred: bool,
+        include_orphans: bool,
+        include_code: bool,
+        max_nodes: usize,
+    ) -> Result<(zenko_core::KnowledgeGraphSnapshot, String)> {
+        let (snap, report) = self.get_knowledge_graph_snapshot_arc(
+            domains,
+            include_inferred,
+            include_orphans,
+            include_code,
+            max_nodes,
+        )?;
+        Ok(((*snap).clone(), (*report).clone()))
     }
 
     /// Loads the latest persisted compact `ZCSR` binary graph snapshot from `<data_dir>/cache/kg.zcsr`.
@@ -2711,7 +2753,7 @@ impl AgentRuntime {
         include_code: bool,
     ) -> Result<zenko_core::KnowledgeGraphExplainResult> {
         let cfg = self.config();
-        let (snap, _) = self.build_knowledge_graph_snapshot(
+        let cached = self.get_or_build_knowledge_graph_cached(
             None,
             true,
             true,
@@ -2722,7 +2764,7 @@ impl AgentRuntime {
             &self.store,
             &self.snapshots,
             &cfg.skills,
-            &snap,
+            &cached.snapshot,
             uri,
         )
     }
@@ -2733,7 +2775,7 @@ impl AgentRuntime {
         to: &str,
         include_code: bool,
     ) -> Result<zenko_core::KnowledgeGraphPathResult> {
-        let (snap, _) = self.build_knowledge_graph_snapshot(
+        let cached = self.get_or_build_knowledge_graph_cached(
             None,
             true,
             true,
@@ -2741,7 +2783,9 @@ impl AgentRuntime {
             zenko_core::KNOWLEDGE_GRAPH_DEFAULT_MAX_NODES,
         )?;
         Ok(zenko_memory::knowledge_graph::shortest_knowledge_path(
-            &snap, from, to,
+            &cached.snapshot,
+            from,
+            to,
         ))
     }
 
@@ -2752,15 +2796,23 @@ impl AgentRuntime {
         limit: usize,
         include_code: bool,
     ) -> Result<zenko_core::KnowledgeGraphQueryResult> {
-        let (snap, _) = self.build_knowledge_graph_snapshot(
+        let cached = self.get_or_build_knowledge_graph_cached(
             None,
             true,
             true,
             include_code,
             zenko_core::KNOWLEDGE_GRAPH_DEFAULT_MAX_NODES,
         )?;
-        Ok(zenko_memory::knowledge_graph::query_knowledge_graph(
-            &snap, query, domain, limit,
+        let index = cached
+            .search_index
+            .get_or_init(|| zenko_memory::KnowledgeGraphSearchIndex::build(&cached.snapshot));
+        Ok(zenko_memory::knowledge_graph::query_knowledge_graph_indexed(
+            &cached.snapshot,
+            &cached.csr,
+            index,
+            query,
+            domain,
+            limit,
         ))
     }
 

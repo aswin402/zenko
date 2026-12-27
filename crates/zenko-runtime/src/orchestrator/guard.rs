@@ -26,8 +26,8 @@ use zenko_core::{
     TOOL_RECORD_BRAINSTORM, TOOL_SESSION_TASK, TOOL_SHELL_EXEC, TOOL_SPAWN_AGENT,
     TOOL_TOKEN_ECONOMY, TOOL_ZBROWSER, TOOL_ZPOWERS, UNIFIED_DIFF_DEV_NULL,
     UNIFIED_DIFF_NEW_PREFIX, UNIFIED_DIFF_OLD_PREFIX, UNIFIED_DIFF_RENAME_FROM,
-    UNIFIED_DIFF_RENAME_TO, VERIFICATION_CMD_PREFIXES, VERIFICATION_SHELL_TOOLS,
-    VERIFICATION_SPOOF_FLAGS_CI, VERIFICATION_SPOOF_FLAGS_EXACT,
+    UNIFIED_DIFF_RENAME_TO, VERIFICATION_CMD_PREFIXES, VERIFICATION_SCRIPT_RUNNERS,
+    VERIFICATION_SHELL_TOOLS, VERIFICATION_SPOOF_FLAGS_CI, VERIFICATION_SPOOF_FLAGS_EXACT,
     ZPOWERS_DEFAULT_DEBUG_STRIKE_LIMIT, ZPOWERS_GUIDED_MAX_GATE_REDIRECTS,
     ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS, ZPOWERS_MICRO_EDIT_MAX_BYTES, ZPOWERS_MICRO_EDIT_MAX_HUNKS,
     ZPOWERS_MICRO_EDIT_MAX_LINES, ZPOWERS_STRICT_HANDOFF_MIN_FILES,
@@ -2042,12 +2042,41 @@ fn segment_matches_verification(segment: &str) -> bool {
         .take(4)
         .map(|t| t.to_ascii_lowercase())
         .collect();
-    VERIFICATION_CMD_PREFIXES.iter().any(|prefix| {
+    let prefix_hit = VERIFICATION_CMD_PREFIXES.iter().any(|prefix| {
         lower_tokens.len() >= prefix.len()
             && lower_tokens[..prefix.len()]
                 .iter()
                 .zip(*prefix)
                 .all(|(a, b)| a.as_str() == *b)
+    });
+    if prefix_hit {
+        return true;
+    }
+    segment_matches_test_script_runner(&lower_tokens)
+}
+
+/// Deterministic zero-regex matcher for direct test-script runner invocations
+/// (e.g. `python3 test_calc.py`, `python3 tests/calc_test.py`, `node auth.test.js`).
+fn segment_matches_test_script_runner(lower_tokens: &[String]) -> bool {
+    let Some(runner) = lower_tokens.first().map(String::as_str) else {
+        return false;
+    };
+    let runner_base = runner.rsplit('/').next().unwrap_or(runner);
+    if !VERIFICATION_SCRIPT_RUNNERS.contains(&runner_base) {
+        return false;
+    }
+    lower_tokens.iter().skip(1).any(|tok| {
+        if tok.starts_with('-') {
+            return false;
+        }
+        let base = tok.rsplit('/').next().unwrap_or(tok.as_str());
+        let stem = base.rsplit_once('.').map(|(s, _)| s).unwrap_or(base);
+        stem.starts_with("test_")
+            || stem.ends_with("_test")
+            || stem.ends_with(".test")
+            || stem.ends_with(".spec")
+            || stem == "tests"
+            || stem == "test"
     })
 }
 

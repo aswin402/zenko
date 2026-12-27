@@ -83,7 +83,7 @@ pub use host_probe::{
     parse_mimeapps_defaults, parse_xdg_user_dirs, probe_host_apps, probe_host_dirs,
     probe_host_profile, sync_host_environment,
 };
-pub use knowledge_graph::CsrKnowledgeGraph;
+pub use knowledge_graph::{CsrKnowledgeGraph, KnowledgeGraphSearchIndex};
 pub use mental_model::{
     FaithfulnessReport, MentalModelRecord, audit_claim_faithfulness, get_or_refresh_mental_model,
     invalidate_mental_models_for_scope, normalize_mental_model_key,

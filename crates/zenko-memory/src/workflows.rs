@@ -692,7 +692,14 @@ pub fn rollback_workflow(
     let spec: WorkflowSpec = serde_json::from_str(&raw)
         .map_err(|e| ZenkoError::Tool(format!("corrupt workflow snapshot `{clean_id}`: {e}")))?;
     let ws_scope = spec.source == WorkflowSource::Workspace;
-    save_workflow(data_dir, workspace_dir, spec, ws_scope, known_secrets)
+    save_workflow_inner(
+        data_dir,
+        workspace_dir,
+        spec,
+        ws_scope,
+        known_secrets,
+        Some("rollback"),
+    )
 }
 
 fn load_workflows_from_dir(dir: &Path, source: WorkflowSource) -> Vec<WorkflowSpec> {
@@ -792,9 +799,27 @@ pub fn get_workflow(data_dir: &Path, workspace_dir: &Path, raw_slug: &str) -> Op
 pub fn save_workflow(
     data_dir: &Path,
     workspace_dir: &Path,
+    spec: WorkflowSpec,
+    workspace_scope: bool,
+    known_secrets: &[String],
+) -> Result<WorkflowSpec> {
+    save_workflow_inner(
+        data_dir,
+        workspace_dir,
+        spec,
+        workspace_scope,
+        known_secrets,
+        Some("save"),
+    )
+}
+
+fn save_workflow_inner(
+    data_dir: &Path,
+    workspace_dir: &Path,
     mut spec: WorkflowSpec,
     workspace_scope: bool,
     known_secrets: &[String],
+    snapshot_reason: Option<&str>,
 ) -> Result<WorkflowSpec> {
     spec.slug = sanitize_workflow_slug(&spec.slug)?;
     spec.name = compact_preview(
@@ -844,7 +869,9 @@ pub fn save_workflow(
     spec.source = src;
     spec.updated_at = Some(Utc::now().to_rfc3339());
 
-    let _ = snapshot_workflow_before_edit(data_dir, &target, &spec.slug, "save");
+    if let Some(reason) = snapshot_reason {
+        let _ = snapshot_workflow_before_edit(data_dir, &target, &spec.slug, reason);
+    }
     std::fs::create_dir_all(&dir)?;
     let bytes = serde_json::to_vec_pretty(&spec)
         .map_err(|e| ZenkoError::Tool(format!("failed to serialize workflow: {e}")))?;
@@ -934,7 +961,14 @@ pub fn patch_workflow(
             spec.stages.push(up);
         }
     }
-    let saved = save_workflow(data_dir, workspace_dir, spec, ws_scope, known_secrets)?;
+    let saved = save_workflow_inner(
+        data_dir,
+        workspace_dir,
+        spec,
+        ws_scope,
+        known_secrets,
+        None,
+    )?;
     Ok((saved, snap))
 }
 

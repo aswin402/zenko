@@ -4,6 +4,22 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.325] - 2026-12-27
+
+Real-world end-to-end live-agent stress testing, benchmarking, and iterative 3-round optimization across Skills, Workflows, Knowledge Graph, ContextFS, and Continual Self-Improvement.
+
+### Knowledge Graph Caching, Pre-Indexed Querying & Zero-Clone Hot Paths (`crates/zenko-memory/src/{knowledge_graph,lib,sqlite/{mod,cron_ui_logs,context_graph}}.rs`, `crates/zenko-runtime/src/runtime/mod.rs`, `crates/zenko-webui/src/api/knowledge_graph.rs`)
+- **Fixed Production KG Cache Invalidation Bug (`13.6x–18x` faster `/api/graph`):** Added `non_graph_db_changes: Arc<AtomicU64>` and `with_non_graph_conn` in `SqliteStore` so HTTP request logging (`hono_logger_middleware` → `insert_log`) and read-through `upsert_context_tier_node` writes never falsely advance `graph_write_epoch()` (raising live daemon warm cache hits from `0/5` @ `42.36 ms` to `5/5` @ `2.35–3.31 ms` while preserving immediate invalidation on real graph/memory mutations).
+- **Pre-Indexed `KnowledgeGraphSearchIndex` + Cached `CsrKnowledgeGraph` Reuse (`38.2x` faster `/api/graph/query`):** Added lazily-initialized (`OnceLock`) `KnowledgeGraphSearchIndex` (pre-computed lowercase haystacks, stopword-filtered term sets, and `TurboQuantVector` embeddings) and `query_knowledge_graph_indexed`, reusing the cached `Arc<CsrKnowledgeGraph>` instead of re-encoding all nodes and rebuilding CSR on every query (`48.51 ms` → `1.27 ms` warm avg, `1.19 ms` steady-state).
+- **Zero-Clone `Arc` Snapshot Sharing & Integer-Index BFS (`48.9x` faster `/api/graph/path`):** Added `get_knowledge_graph_snapshot_arc` and replaced `String`-cloning `HashMap`/`BTreeSet` BFS in `shortest_knowledge_path` with zero-string-allocation `usize` index traversal (`37.65 ms` → `0.77 ms` warm avg).
+
+### Dream `Supersedes`/`Contradicts` Merge Protection & Live Agent Workflow/Skill Hardening (`crates/zenko-memory/src/{sqlite/context_graph,workflows,snapshot}.rs`, `crates/zenko-core/src/constants.rs`, `crates/zenko-runtime/src/orchestrator/guard.rs`)
+- **Preserved Explicit `Supersedes`/`Contradicts` Relations During Dream Consolidation:** Loaded existing `supersedes` and `contradicts` pairs into `protected_pairs` inside `consolidate_memories_in_place` so Stage-0 fuzzy clustering never merges a newer superseding memory (`v2`) back into an older higher-access entry (`v1`) or creates reversed cycles (`archived=0, merged=0` on verified live Dream runs).
+- **Eliminated ZPowers Plan-First False Friction on Knowledge/Workflow Meta-Tools:** Added `TOOL_KNOWLEDGE_GRAPH`, `TOOL_SKILL_MANAGE`, `TOOL_SKILL_COMPILE`, `TOOL_SKILL_EVAL`, and `TOOL_WORKFLOW` to `ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS` so live multi-stage workflow creation, validation, and DAG runs execute with zero unnecessary `phase_gate` redirects.
+- **Direct Test-Script Runner Verification Detection:** Added declarative `VERIFICATION_SCRIPT_RUNNERS` (`python`, `python3`, `node`, `bun`, `deno`, `ruby`) and deterministic zero-regex `segment_matches_test_script_runner` in `orchestrator/guard.rs` so commands like `python3 test_calc.py` are recognized as real verification runs by both the orchestrator guard and AWM `workflow_miner` (capturing `workflow_trajectories` and episodic `Case` memories automatically).
+- **Eliminated Duplicate `patch_workflow` Snapshots:** Routed `save_workflow`, `patch_workflow`, and `rollback_workflow` through `save_workflow_inner(..., snapshot_reason)` so `patch_workflow` writes exactly 1 rollback snapshot instead of 2.
+- **Compacted Tier-2 `<available_skills>` System Prompt Catalog (`-27.0%`):** Added `SKILL_CATALOG_DESC_MAX_CHARS = 115` and `compact_preview` formatting in `SnapshotManager::render_skills_catalog`, shrinking `<available_skills>` from `9,581` to `6,997` chars (`-2,584` chars / `~650` tokens saved per turn; total prompt `17,279` → `14,689` chars).
+
 ## [0.1.324] - 2026-12-27
 
 Fixed live desktop UX regressions (right-side preview placement, activity badge icons, Linux Wayland blank tray menu) and all 4 runtime issues discovered in live session `01MASZZQJ643FRMXH4Y52JN9VD`.

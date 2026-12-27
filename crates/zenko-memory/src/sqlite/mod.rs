@@ -63,6 +63,7 @@ pub struct SqliteStore {
     path: PathBuf,
     conn: Arc<Mutex<Connection>>,
     log_inserts: Arc<AtomicU64>,
+    non_graph_db_changes: Arc<AtomicU64>,
     memory_revision: Arc<AtomicU64>,
     graph_epoch: Arc<AtomicU64>,
     query_cache: Arc<Mutex<SemanticQueryCache>>,
@@ -94,6 +95,7 @@ impl SqliteStore {
             path: path_buf,
             conn: Arc::new(Mutex::new(conn)),
             log_inserts: Arc::new(AtomicU64::new(0)),
+            non_graph_db_changes: Arc::new(AtomicU64::new(0)),
             memory_revision: Arc::new(AtomicU64::new(1)),
             graph_epoch: Arc::new(AtomicU64::new(1)),
             query_cache: Arc::new(Mutex::new(SemanticQueryCache::new())),
@@ -132,17 +134,18 @@ impl SqliteStore {
     pub fn graph_write_epoch(&self) -> u64 {
         let ep = self.graph_epoch.load(Ordering::Acquire);
         let mem = self.memory_revision.load(Ordering::Acquire);
-        let (changes, data_ver) = self
+        let (graph_changes, data_ver) = self
             .with_conn(|conn| {
                 let tc = conn.total_changes();
+                let non_graph = self.non_graph_db_changes.load(Ordering::Acquire);
                 let dv: i64 = conn
                     .query_row("PRAGMA data_version", [], |r| r.get(0))
                     .unwrap_or(1);
-                Ok((tc, dv.max(0) as u64))
+                Ok((tc.saturating_sub(non_graph), dv.max(0) as u64))
             })
             .unwrap_or((0, 1));
         let mut h = 0xcbf2_9ce4_8422_2325u64;
-        for v in [ep, mem, changes, data_ver] {
+        for v in [ep, mem, graph_changes, data_ver] {
             h ^= v;
             h = h.wrapping_mul(0x0000_0100_0000_01b3);
         }
@@ -164,6 +167,27 @@ impl SqliteStore {
             .lock()
             .map_err(|_| ZenkoError::Storage("sqlite mutex poisoned".into()))?;
         f(&guard).map_err(|e| ZenkoError::Storage(e.to_string()))
+    }
+
+    /// Executes a non-graph SQLite write (such as structured HTTP/tool logs or read-through L0/L1
+    /// tier cache writes) while recording its `total_changes()` delta so `graph_write_epoch()` is
+    /// not falsely invalidated by unrelated log/cache writes.
+    pub(crate) fn with_non_graph_conn<T>(
+        &self,
+        f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> Result<T> {
+        let guard = self
+            .conn
+            .lock()
+            .map_err(|_| ZenkoError::Storage("sqlite mutex poisoned".into()))?;
+        let before = guard.total_changes();
+        let res = f(&guard).map_err(|e| ZenkoError::Storage(e.to_string()));
+        let after = guard.total_changes();
+        let delta = after.saturating_sub(before);
+        if delta > 0 {
+            self.non_graph_db_changes.fetch_add(delta, Ordering::AcqRel);
+        }
+        res
     }
 
     pub fn db_size_bytes(&self) -> u64 {

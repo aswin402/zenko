@@ -16,12 +16,13 @@ use zenko_core::{
     MAX_PROJECT_MEMORY_DOC_TOKENS, MAX_REPO_RULES_BYTES, MAX_SKILL_SUBFILE_BYTES,
     MAX_USER_DOC_TOKENS, MAX_ZENKO_DOC_TOKENS, MEMORY_HISTORY_DIR_NAME,
     MEMORY_MAX_HISTORY_SNAPSHOTS, MEMORY_PROJECTS_DIR_NAME, MEMORY_SCOPE_PROJECT_PREFIX,
-    MemoryDocSnapshot, PROJECT_MEMORY_DOC_NAME, REPO_RULE_FILES, Result, SKILL_DEFAULT_DESCRIPTION,
-    SKILL_HISTORY_DIR_NAME, SKILL_MAX_CONTENT_BYTES, SKILL_MAX_HISTORY_SNAPSHOTS,
-    SKILL_OVERRIDES_FILE_NAME, SKILL_REASON_MAX_CHARS, SKILL_SLUG_MAX_CHARS,
-    SKILL_SUBFILE_MAX_COUNT, SKILL_SUBFILE_MAX_DEPTH, SUPERSEDED_SKILL_TEMPLATES, SkillAuthor,
-    SkillContextMode, SkillMetadataPatch, SkillSource, SkillStatus, SkillVersionSnapshot,
-    SkillsConfig, TOOL_SKILL_VIEW, WORKSPACE_SKILL_DIRS, WorkspaceSkillPolicy, ZenkoError,
+    MemoryDocSnapshot, PROJECT_MEMORY_DOC_NAME, REPO_RULE_FILES, Result,
+    SKILL_CATALOG_DESC_MAX_CHARS, SKILL_DEFAULT_DESCRIPTION, SKILL_HISTORY_DIR_NAME,
+    SKILL_MAX_CONTENT_BYTES, SKILL_MAX_HISTORY_SNAPSHOTS, SKILL_OVERRIDES_FILE_NAME,
+    SKILL_REASON_MAX_CHARS, SKILL_SLUG_MAX_CHARS, SKILL_SUBFILE_MAX_COUNT,
+    SKILL_SUBFILE_MAX_DEPTH, SUPERSEDED_SKILL_TEMPLATES, SkillAuthor, SkillContextMode,
+    SkillMetadataPatch, SkillSource, SkillStatus, SkillVersionSnapshot, SkillsConfig,
+    TOOL_SKILL_VIEW, WORKSPACE_SKILL_DIRS, WorkspaceSkillPolicy, ZenkoError, compact_preview,
 };
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2158,10 +2159,8 @@ impl SnapshotManager {
                     true => String::new(),
                     false => format!(" [{} ref files]", skill.subfiles.len()),
                 };
-                let line = format!(
-                    "- {} (`{}`): {}{sub_note}\n",
-                    skill.name, skill.slug, skill.description
-                );
+                let brief = compact_preview(&skill.description, SKILL_CATALOG_DESC_MAX_CHARS);
+                let line = format!("- {} (`{}`): {brief}{sub_note}\n", skill.name, skill.slug);
                 let line_toks = estimate_tokens(&line);
                 if budget_tokens > 0
                     && rendered_count > 0

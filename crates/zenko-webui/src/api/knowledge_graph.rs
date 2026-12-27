@@ -40,7 +40,7 @@ pub async fn api_get_knowledge_graph(
     let rt = state.runtime.clone();
 
     let res = tokio::task::spawn_blocking(move || {
-        rt.build_knowledge_graph_snapshot(
+        rt.get_knowledge_graph_snapshot_arc(
             domains,
             include_inferred,
             include_orphans,
@@ -52,8 +52,8 @@ pub async fn api_get_knowledge_graph(
 
     match res {
         Ok(Ok((snapshot, report_md))) => Json(json!({
-            "graph": snapshot,
-            "report_md": report_md,
+            "graph": snapshot.as_ref(),
+            "report_md": report_md.as_str(),
         }))
         .into_response(),
         Ok(Err(e)) => (

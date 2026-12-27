@@ -485,7 +485,7 @@ impl SqliteStore {
         let should_prune =
             (self.log_inserts.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(LOG_SQLITE_PRUNE_INTERVAL);
 
-        self.with_conn(|conn| {
+        self.with_non_graph_conn(|conn| {
             conn.execute(
                 "INSERT INTO logs (id, ts, level, category, target, session_id, turn_id, call_id, message, payload_json)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
