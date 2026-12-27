@@ -663,10 +663,10 @@ export function ZenkoModel3DViewer({
               type="button"
               onClick={onOpenFullscreenBrowser}
               className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] px-2 py-1 text-[11px] text-[var(--fg)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
-              title="Open full screen in Zenko Browser"
+              title="Open full screen in ZBrowser"
             >
               <Maximize2 className="size-3" />
-              <span>Zenko Browser</span>
+              <span>ZBrowser</span>
             </button>
           ) : null}
         </div>

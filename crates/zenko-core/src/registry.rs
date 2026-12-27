@@ -10,7 +10,8 @@ use crate::{
     VAULT_KEY_CARTESIA_VOICE, VAULT_KEY_DEEPGRAM_VOICE, VAULT_KEY_ELEVENLABS_VOICE,
     VAULT_KEY_GEMINI_VOICE, VAULT_KEY_GROQ_VOICE, VAULT_KEY_SARVAM_VOICE,
     VAULT_KEY_VOICE_CUSTOM, VOICE_CHOTU_DEFAULT_VOICE, VOICE_INPUT_MODE_LIVE_FLOW,
-    VOICE_INPUT_MODE_RECORDER, VOICE_KITTEN_DEFAULT_VOICE, VOICE_KOKORO_DEFAULT_VOICE,
+    VOICE_INPUT_MODE_LIVE_VOICE, VOICE_INPUT_MODE_RECORDER, VOICE_KITTEN_DEFAULT_VOICE,
+    VOICE_KOKORO_DEFAULT_VOICE,
     VOICE_LIVE_ENDPOINT_SILENCE_MS, VOICE_LIVE_FRAME_SAMPLES, VOICE_LIVE_MAX_WINDOW_SAMPLES,
     VOICE_LIVE_STEP_SAMPLES_CLOUD, VOICE_LIVE_STEP_SAMPLES_LOCAL, VOICE_NEUTTS_DEFAULT_VOICE,
     VOICE_PHONON_DEFAULT_VOICE, VOICE_TTS_CHUNK_CHARS_GROQ,
@@ -4305,6 +4306,13 @@ pub const VOICE_INPUT_MODE_REGISTRY: &[VoiceInputModeDescriptor] = &[
         description: "Stream words live into the prompt input as you speak via Zenko's native Rust PCM16 WebSocket, adaptive VAD, and LocalAgreement-2 stabilizer.",
     },
     VoiceInputModeDescriptor {
+        id: VOICE_INPUT_MODE_LIVE_VOICE,
+        label: "Live Voice",
+        short_label: "Live",
+        badge: "Full-Duplex · Voice Chat",
+        description: "Hands-free conversational Live Voice session with continuous listening, AI replies, and spoken audio playback.",
+    },
+    VoiceInputModeDescriptor {
         id: VOICE_INPUT_MODE_RECORDER,
         label: "Voice Recorder",
         short_label: "Record",
@@ -4317,6 +4325,7 @@ pub const VOICE_INPUT_MODE_REGISTRY: &[VoiceInputModeDescriptor] = &[
 pub fn normalize_voice_input_mode(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
         "recorder" | "clip" | "dictation_recorder" => VOICE_INPUT_MODE_RECORDER,
+        "live_voice" | "live" | "voice_chat" | "conversational" => VOICE_INPUT_MODE_LIVE_VOICE,
         _ => VOICE_INPUT_MODE_LIVE_FLOW,
     }
 }
@@ -5875,6 +5884,7 @@ mod tests {
             VoiceSttLiveTransport::DeepgramWs
         );
         assert_eq!(normalize_voice_input_mode("recorder"), VOICE_INPUT_MODE_RECORDER);
+        assert_eq!(normalize_voice_input_mode("live_voice"), VOICE_INPUT_MODE_LIVE_VOICE);
         assert_eq!(normalize_voice_input_mode("live_flow"), VOICE_INPUT_MODE_LIVE_FLOW);
         assert_eq!(normalize_voice_input_mode(""), VOICE_INPUT_MODE_LIVE_FLOW);
     }

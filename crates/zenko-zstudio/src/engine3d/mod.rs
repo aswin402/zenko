@@ -39,7 +39,10 @@ use constants::{
 };
 use environment::PmremCubemap;
 use geometry::{Vertex3D, build_plane_mesh, build_primitive_mesh};
-use io::{write_scene_to_glb, write_scene_to_obj, write_scene_to_stl};
+use io::{
+    decode_base64_bytes, import_glb_scene_parts, write_scene_to_glb, write_scene_to_obj,
+    write_scene_to_stl,
+};
 use math::{resolve_linear_rgb, rotate_around_axis};
 use raster::{ShadowMap, render_single_view};
 use serde::{Deserialize, Serialize};
@@ -570,6 +573,17 @@ pub enum Primitive3D {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text_data: Option<String>,
     },
+    /// Arbitrary sculpted/indexed triangle mesh (`positions`, `indices`, optional `normals`/`uvs`).
+    #[serde(alias = "mesh", alias = "triangles")]
+    CustomMesh {
+        positions: Vec<[f32; 3]>,
+        #[serde(default)]
+        indices: Vec<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        normals: Option<Vec<[f32; 3]>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uvs: Option<Vec<[f32; 2]>>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1070,12 +1084,62 @@ fn flatten_object_recursive(
         instances.push(parent_xform.mul(base_local));
     }
 
-    let base_mesh = obj.geometry.as_ref().map(build_primitive_mesh);
     let mat = resolve_material(&obj.material, theme);
     let node_name = obj.id.as_deref().unwrap_or(fallback_name);
 
+    // Preserve multi-part & multi-material glTF 2.0 `.glb` imports losslessly!
+    let imported_glb_parts = match &obj.geometry {
+        Some(Primitive3D::ImportMesh {
+            format: Export3DFormat::Glb,
+            data_base64: Some(b64),
+            ..
+        }) => {
+            let raw = decode_base64_bytes(b64);
+            import_glb_scene_parts(&raw).ok().filter(|p| !p.is_empty())
+        }
+        _ => None,
+    };
+    let base_mesh = if imported_glb_parts.is_some() {
+        None
+    } else {
+        obj.geometry.as_ref().map(build_primitive_mesh)
+    };
+
     for (inst_idx, world_m) in instances.into_iter().enumerate() {
-        if let Some(ref raw) = base_mesh {
+        if let Some(ref parts) = imported_glb_parts {
+            for (p_idx, part) in parts.iter().enumerate() {
+                if *total_tris + part.mesh.indices.len() > MAX_3D_TRIANGLES {
+                    return Err(ZStudioError::SceneLimit {
+                        message: format!("3D scene triangle count exceeded {MAX_3D_TRIANGLES}"),
+                    });
+                }
+                let mut world_verts = Vec::with_capacity(part.mesh.vertices.len());
+                for v in &part.mesh.vertices {
+                    let wp = world_m.transform_point(v.pos);
+                    let wn = world_m.transform_normal(v.normal);
+                    *bmin = bmin.min(wp);
+                    *bmax = bmax.max(wp);
+                    world_verts.push(Vertex3D {
+                        pos: wp,
+                        normal: wn,
+                        uv: v.uv,
+                    });
+                }
+                *total_verts += world_verts.len();
+                *total_tris += part.mesh.indices.len();
+                let part_name = if inst_idx == 0 {
+                    part.name.clone()
+                } else {
+                    format!("{}_{}_{}", part.name, inst_idx, p_idx)
+                };
+                out_meshes.push(WorldMesh {
+                    name: part_name,
+                    vertices: world_verts,
+                    indices: part.mesh.indices.clone(),
+                    material: part.material.clone().unwrap_or_else(|| mat.clone()),
+                });
+            }
+        } else if let Some(ref raw) = base_mesh {
             if *total_tris + raw.indices.len() > MAX_3D_TRIANGLES {
                 return Err(ZStudioError::SceneLimit {
                     message: format!("3D scene triangle count exceeded {MAX_3D_TRIANGLES}"),

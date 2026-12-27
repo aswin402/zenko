@@ -454,13 +454,13 @@ export function SttSettingsPanel({
           <div className="border-t border-[var(--border)] px-4 py-3.5">
             <div className="mb-2 flex items-center justify-between gap-2">
               <div className="flex flex-col gap-0.5">
-                <span className="text-[12px] font-medium text-[var(--fg)]">Dictation Mode</span>
+                <span className="text-[12px] font-medium text-[var(--fg)]">Chat Input Voice Mode</span>
                 <span className="text-[11px] text-[var(--muted)]">
-                  Choose live voice-to-words streaming or classic clip recording in the Prompt Input Shell.
+                  Choose the single voice button shown in the chat input bar: Voice Flow dictation, hands-free Live Voice, or Voice Recorder.
                 </span>
               </div>
             </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
               {inputModes.map((mode) => {
                 const active = normalizeVoiceInputMode(cfg.stt_input_mode) === mode.id
                 return (

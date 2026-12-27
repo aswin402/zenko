@@ -2623,7 +2623,7 @@ fn default_dashboard_chart_theme() -> String { "monochrome_accent".into() }
 fn default_dashboard_heatmap_shape() -> String { "square".into() }
 fn default_dashboard_heatmap_range() -> String { "year".into() }
 
-/// Zenko Browser appearance, Border Beam / Aura, Bibata AI Cursor, and Floating Menu customization
+/// ZBrowser appearance, Border Beam / Aura, Bibata AI Cursor, and Floating Menu customization
 /// exposed inside Theme Studio (`AppearanceStudio`) and kept in sync with `[browser].overlay`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowserSlotConfig {

@@ -609,7 +609,7 @@ pub struct BrowserOpenUrlReq {
 
 /// `POST /api/browser/open`
 /// Launches (or single-instance IPC-forwards) a validated `http(s)://` URL directly inside
-/// standalone **Zenko Browser** (`zenko-browser`), inheriting Zenko's active 60/30/10 theme.
+/// standalone **ZBrowser** (`zenko-browser`), inheriting Zenko's active 60/30/10 theme.
 pub async fn api_browser_open(
     State(state): State<WebState>,
     Json(req): Json<BrowserOpenUrlReq>,

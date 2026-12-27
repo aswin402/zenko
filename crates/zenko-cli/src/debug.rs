@@ -889,7 +889,7 @@ pub async fn run_debug_bench_browser(
     }
 
     println!(
-        "Zenko Browser Engine Benchmark Arena ({}/{} PASS · total {:.2}ms · mode={})",
+        "ZBrowser Engine Benchmark Arena ({}/{} PASS · total {:.2}ms · mode={})",
         report.passed_count,
         report.total_count,
         report.total_elapsed_us as f64 / 1000.0,
@@ -942,7 +942,7 @@ pub fn run_debug_browser_doctor(config_path: &Path, json_out: bool) -> Result<()
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
-    println!("Zenko Browser Doctor (bridge v{})", report["bridge_version"]);
+    println!("ZBrowser Doctor (bridge v{})", report["bridge_version"]);
     println!(
         "  Backend: {} (mode={}, available=[{}])",
         report["configured_backend"].as_str().unwrap_or("auto"),

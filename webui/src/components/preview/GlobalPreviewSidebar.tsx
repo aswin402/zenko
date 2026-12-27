@@ -194,7 +194,7 @@ const STUDIO_DEMO_TABS: readonly GlobalPreviewItem[] = [
       '',
       '- Live **WebGL2 3D Preview** (`.glb`, `.obj`, `.stl`) with PBR, Clay & Wireframe',
       '- Instant pure-Rust **PDF, PPTX & DOCX** continuous scroll',
-      '- Full-screen expansion powered directly by **Zenko Browser**',
+      '- Full-screen expansion powered directly by **ZBrowser**',
     ].join('\n'),
   },
   {
@@ -1177,7 +1177,7 @@ export function GlobalPreviewSidebar({
     setBrowserLaunchBusy(true)
     try {
       const res = await openUrlInZenkoBrowser(launchUrl, { fullscreen: true })
-      flashStatus(res.ok ? 'Opened in Zenko Browser' : res.error || 'Opened in browser')
+      flashStatus(res.ok ? 'Opened in ZBrowser' : res.error || 'Opened in browser')
     } finally {
       setBrowserLaunchBusy(false)
     }
@@ -1296,7 +1296,7 @@ export function GlobalPreviewSidebar({
                 className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] font-medium text-[var(--fg)] transition-colors hover:border-[var(--accent)]/60 hover:text-[var(--accent)]"
               >
                 <Maximize2 className="size-3.5" />
-                <span>Zenko Browser</span>
+                <span>ZBrowser</span>
               </button>
             ) : null}
           </form>
@@ -1316,7 +1316,7 @@ export function GlobalPreviewSidebar({
                     Launch Interactive 3D Studio Showcase
                   </div>
                   <div className="text-[11px] text-[var(--muted)]">
-                    Test live WebGL2 orbit, Studio PBR / Clay / Wireframe &amp; Zenko Browser fullscreen
+                    Test live WebGL2 orbit, Studio PBR / Clay / Wireframe &amp; ZBrowser fullscreen
                   </div>
                 </div>
               </div>
@@ -1327,7 +1327,7 @@ export function GlobalPreviewSidebar({
           {cat === 'website' ? (
             <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)]/45 p-3 text-[11.5px] text-[var(--muted)]">
               Paste any <span className="font-mono text-[var(--fg)]">https://</span> or local dev URL above to inspect it side-by-side in the Preview Sidebar, or click{' '}
-              <span className="font-medium text-[var(--accent)]">Zenko Browser</span> to launch it full screen directly inside your standalone Zenko Browser.
+              <span className="font-medium text-[var(--accent)]">ZBrowser</span> to launch it full screen directly inside your standalone ZBrowser.
             </div>
           ) : (
             <div className="flex flex-col gap-1.5">
@@ -1395,7 +1395,7 @@ export function GlobalPreviewSidebar({
             <Globe className="size-8 text-[var(--accent)]" />
             <div className="font-mono text-xs text-[var(--fg)]">{safeUrl}</div>
             <div className="max-w-xs text-[11.5px] text-[var(--muted)]">
-              Live sandboxed website preview renders here with editable URL bar, Reload, and 1-click Full Screen in Zenko Browser.
+              Live sandboxed website preview renders here with editable URL bar, Reload, and 1-click Full Screen in ZBrowser.
             </div>
           </div>
         )
@@ -1418,14 +1418,14 @@ export function GlobalPreviewSidebar({
           </div>
           <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border)] bg-[var(--surface)]/75 px-3 py-1.5 text-[11px] text-[var(--muted)]">
             <span className="truncate">
-              If a website blocks embedded frames, open it full screen in Zenko Browser.
+              If a website blocks embedded frames, open it full screen in ZBrowser.
             </span>
             <button
               type="button"
               onClick={() => void handleOpenFullscreenInZenkoBrowser(safeUrl)}
               className="inline-flex shrink-0 cursor-pointer items-center gap-1 font-medium text-[var(--accent)] hover:underline"
             >
-              <span>Zenko Browser</span>
+              <span>ZBrowser</span>
               <ExternalLink className="size-3" />
             </button>
           </div>
@@ -1670,7 +1670,7 @@ export function GlobalPreviewSidebar({
 
   const innerBody = (
     <div className="flex h-full w-full min-w-[320px] flex-row overflow-hidden">
-      {/* Compact Vertical Preview Side Menu Bar (3D Preview, Web, Docs, Media, Sheets, Code & Zenko Browser Fullscreen) */}
+      {/* Compact Vertical Preview Side Menu Bar (3D Preview, Web, Docs, Media, Sheets, Code & ZBrowser Fullscreen) */}
       <nav
         aria-label="Preview side menu bar"
         data-slot="preview-side-menu-bar"
@@ -1704,10 +1704,10 @@ export function GlobalPreviewSidebar({
         <div className="flex flex-col items-center gap-1 pt-2">
           <div className="mb-0.5 h-px w-5 bg-[var(--border)]" />
           {!inlinePreview && target.kind !== 'launcher' ? (
-            <ZenkoTooltip label="Full screen in Zenko Browser" side="left">
+            <ZenkoTooltip label="Full screen in ZBrowser" side="left">
               <button
                 type="button"
-                aria-label="Open full screen in Zenko Browser"
+                aria-label="Open full screen in ZBrowser"
                 disabled={browserLaunchBusy}
                 onClick={() => void handleOpenFullscreenInZenkoBrowser()}
                 className="flex size-7 cursor-pointer items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--bg)]/80 hover:text-[var(--accent)] disabled:opacity-50"
@@ -1945,12 +1945,12 @@ export function GlobalPreviewSidebar({
           ) : null}
 
           {!inlinePreview && target.kind !== 'launcher' ? (
-            <ZenkoTooltip label="Full screen in Zenko Browser" side="bottom">
+            <ZenkoTooltip label="Full screen in ZBrowser" side="bottom">
               <button
                 type="button"
                 disabled={browserLaunchBusy}
                 onClick={() => void handleOpenFullscreenInZenkoBrowser()}
-                aria-label="Open full screen in Zenko Browser"
+                aria-label="Open full screen in ZBrowser"
                 className="inline-flex size-7 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--accent)] disabled:opacity-50"
               >
                 {browserLaunchBusy ? (
@@ -2035,12 +2035,12 @@ export function GlobalPreviewSidebar({
                   )}
                 </button>
               </ZenkoTooltip>
-              <ZenkoTooltip label="Open full screen in Zenko Browser" side="bottom">
+              <ZenkoTooltip label="Open full screen in ZBrowser" side="bottom">
                 <button
                   type="button"
                   disabled={browserLaunchBusy}
                   onClick={() => void handleOpenFullscreenInZenkoBrowser(target.url)}
-                  aria-label="Open website in Zenko Browser"
+                  aria-label="Open website in ZBrowser"
                   className="inline-flex size-7 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--accent)] disabled:opacity-50"
                 >
                   <ExternalLink className="size-3.5" />

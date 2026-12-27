@@ -243,6 +243,39 @@ impl Mat4 {
         t.mul(rz).mul(ry).mul(rx).mul(s)
     }
 
+    /// Builds a column-major 4x4 matrix from a 16-element glTF column-major array.
+    pub fn from_cols_array(c: [f32; 16]) -> Self {
+        Self {
+            m: [
+                [c[0], c[1], c[2], c[3]],
+                [c[4], c[5], c[6], c[7]],
+                [c[8], c[9], c[10], c[11]],
+                [c[12], c[13], c[14], c[15]],
+            ],
+        }
+    }
+
+    /// Builds a rotation matrix from a glTF `[x, y, z, w]` quaternion.
+    pub fn from_quat(q: [f32; 4]) -> Self {
+        let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+        let (x, y, z, w) = if len > 1e-7 {
+            (q[0] / len, q[1] / len, q[2] / len, q[3] / len)
+        } else {
+            (0.0, 0.0, 0.0, 1.0)
+        };
+        let (xx, yy, zz) = (x * x, y * y, z * z);
+        let (xy, xz, yz) = (x * y, x * z, y * z);
+        let (wx, wy, wz) = (w * x, w * y, w * z);
+        Self {
+            m: [
+                [1.0 - 2.0 * (yy + zz), 2.0 * (xy + wz), 2.0 * (xz - wy), 0.0],
+                [2.0 * (xy - wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz + wx), 0.0],
+                [2.0 * (xz + wy), 2.0 * (yz - wx), 1.0 - 2.0 * (xx + yy), 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+        }
+    }
+
     pub fn mul(self, rhs: Self) -> Self {
         let mut out = [[0.0_f32; 4]; 4];
         for col in 0..4 {

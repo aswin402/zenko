@@ -4,6 +4,22 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.335] - 2026-12-27
+
+Unified the chat composer into a **single configurable Voice button** (`Voice Flow` / `Live Voice` / `Voice Recorder`), fixed all **session `01MAWA4NGHGYP8GYHBVTAPE0QH`** 3D & browser bugs (multi-material `.glb` preservation, shorthand `create_3d` schema, `CustomMesh`, zero-triangle guard, native WebKit sidecar discovery, and `eval_js` parameter aliases), and fully rebranded **Zenko Browser → ZBrowser**.
+
+### Single Configurable Chat Input Voice Button (`crates/zenko-core/src/{constants,registry}.rs`, `webui/src/lib/voice.ts`, `webui/src/components/chat/PromptComposer.tsx`, `webui/src/components/views/SttSettingsPanel.tsx`)
+- Added `VOICE_INPUT_MODE_LIVE_VOICE` (`live_voice`) to `VOICE_INPUT_MODE_REGISTRY` alongside `live_flow` (Voice Flow) and `recorder` (Voice Recorder).
+- Replaced the duplicate Mic + AudioLines icons in `PromptComposer` with **strictly one** voice trigger controlled by Settings → Speech-to-Text → **Chat Input Voice Mode** (with `Alt+Space` matching the active mode).
+
+### Session `01MAWA4NGHGYP8GYHBVTAPE0QH` Fixes (`crates/zenko-zstudio/src/engine3d/{io,geometry,math,mod}.rs`, `crates/zenko-tools/src/{zstudio_tool,browser_tool}.rs`, `crates/zenko-core/src/constants.rs`, `../zenko-browser/crates/zenko-browser/src/{discovery,webkit}.rs`)
+- **Multi-Material & Scene-Graph `.glb` Preservation (`io.rs`, `mod.rs`, `math.rs`):** Upgraded `import_glb_scene_parts` to parse all glTF 2.0 `materials[]` (including `KHR_materials_clearcoat`, `KHR_materials_transmission`, `KHR_materials_ior`, `KHR_materials_sheen`, `KHR_materials_iridescence`) and traverse hierarchical node TRS/matrix transforms, keeping every imported sub-mesh and PBR material intact across ZStudio rendering and `.glb` re-export.
+- **Native `CustomMesh`, Shorthand `Object3D` Normalization & Zero-Mesh Guard (`geometry.rs`, `zstudio_tool.rs`, `constants.rs`):** Added `Primitive3D::CustomMesh`, declarative shorthand normalization (`kind`/`type`, `color`/`metallic`/`roughness`, `name`, `background.color`), explicit rejection of 0-triangle exports (never returning `success: true` on empty `.glb` files), and documented `create_3d` + built-in 360° WebGL2 Preview / ZBrowser fullscreen directly in `ZSTUDIO_ENVIRONMENT_POLICY`.
+- **Fixed `zbrowser` Firefox Fallback & `eval_js` Aliases (`discovery.rs`, `webkit.rs`, `browser_tool.rs`):** Fixed `discover_webkit_sidecar` to discover the unified `zbrowser` binary and explicitly pass `--rpc` in `WebKitBackend::launch` so `zbrowser(action="open", mode="gui")` launches native **ZBrowser** instead of falling back to Firefox; added declarative `script` / `js` / `code` aliases for `eval_js`.
+
+### Full Rebrand: Zenko Browser → ZBrowser (`crates/`, `webui/src/`, `scripts/build.sh`, `../zenko-browser/`)
+- Rebranded user-facing UI, CLI, Studio categories, policies, desktop launchers, icons, sockets, and standalone binary (`ZBROWSER_APP_NAME = "ZBrowser"`, `ZBROWSER_APP_ID = "zbrowser"`, `ZBROWSER_DESKTOP_BINARY = "zbrowser"`, `ZBROWSER_IPC_SOCKET_NAME = "zbrowser.sock"`) with seamless backwards-compatible discovery fallback for legacy binaries.
+
 ## [0.1.334] - 2026-12-27
 
 Added a declarative **Preview Side Menu Bar** (3D Preview, Web, Docs & Slides, Images & Video, Sheets & Data, Code & Markdown) and routed **Full Screen** previews and external links directly through standalone **Zenko Browser** (`zenko-browser`).

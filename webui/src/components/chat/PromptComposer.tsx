@@ -909,13 +909,14 @@ export const PromptComposer = memo(function PromptComposer({
   })
   const voiceInputMode: VoiceInputMode = normalizeVoiceInputMode(voiceFlow.voiceCfg.stt_input_mode)
 
-  // Wispr-style keyboard ergonomics: Alt+Space toggles Voice Flow / Recorder; Escape cancels active Voice Flow.
+  // Wispr-style keyboard ergonomics: Alt+Space activates the configured Voice Input Mode; Escape cancels active Voice Flow.
   useEffect(() => {
     if (!showVoiceMic || previewBackdrop) return
     const onKey = (e: KeyboardEvent) => {
       if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.code === 'Space') {
         e.preventDefault()
-        if (voiceInputMode === 'live_flow') voiceFlow.toggle()
+        if (voiceInputMode === 'live_voice' && onOpenLiveVoice) onOpenLiveVoice()
+        else if (voiceInputMode === 'live_flow') voiceFlow.toggle()
         else voiceRecorder.toggle()
       } else if (e.key === 'Escape' && voiceFlow.isActive) {
         e.preventDefault()
@@ -924,7 +925,7 @@ export const PromptComposer = memo(function PromptComposer({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [previewBackdrop, showVoiceMic, voiceFlow, voiceInputMode, voiceRecorder])
+  }, [onOpenLiveVoice, previewBackdrop, showVoiceMic, voiceFlow, voiceInputMode, voiceRecorder])
   const showVoiceDeck =
     showVoiceMic &&
     voiceInputMode === 'recorder' &&
@@ -1214,28 +1215,30 @@ export const PromptComposer = memo(function PromptComposer({
           ) : null
 
           const voiceMicNode = showVoiceMic ? (
-            <span className="inline-flex shrink-0 items-center gap-1">
+            voiceInputMode === 'live_voice' && onOpenLiveVoice ? (
+              <Tooltip content="Live Voice Mode" shortcut="⇧⌥V">
+                <button
+                  type="button"
+                  aria-label="Open Live Voice Mode"
+                  data-slot="prompt-live-voice-trigger"
+                  onClick={onOpenLiveVoice}
+                  className={cn(
+                    'grid size-8 shrink-0 cursor-pointer place-items-center rounded-full text-[var(--muted)] transition-colors hover:bg-chatcn-fill-hover hover:text-[var(--accent)]',
+                    voiceMicChrome,
+                  )}
+                >
+                  <AudioLines className="size-4" />
+                </button>
+              </Tooltip>
+            ) : (
               <VoiceMicButton
                 variant={voiceMicVariant}
                 recorder={voiceRecorder}
                 liveFlow={voiceFlow}
-                voiceMode={voiceInputMode}
+                voiceMode={voiceInputMode === 'recorder' ? 'recorder' : 'live_flow'}
                 className={voiceMicChrome}
               />
-              {onOpenLiveVoice ? (
-                <Tooltip content="Live Voice Mode" shortcut="⇧⌥V">
-                  <button
-                    type="button"
-                    aria-label="Open Live Voice Mode"
-                    data-slot="prompt-live-voice-trigger"
-                    onClick={onOpenLiveVoice}
-                    className="grid size-8 shrink-0 cursor-pointer place-items-center rounded-full text-[var(--muted)] transition-colors hover:bg-chatcn-fill-hover hover:text-[var(--accent)]"
-                  >
-                    <AudioLines className="size-4" />
-                  </button>
-                </Tooltip>
-              ) : null}
-            </span>
+            )
           ) : null
 
           const customShellClass =

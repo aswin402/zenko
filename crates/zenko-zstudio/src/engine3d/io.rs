@@ -4,10 +4,13 @@
 //! - Wavefront `.obj` export AND zero-regex `.obj` import
 //! - Binary `.stl` export AND binary/ASCII `.stl` import
 
-use super::constants::MAX_3D_TRIANGLES;
+use super::constants::{
+    DEFAULT_IOR, DEFAULT_IRIDESCENCE_IOR, DEFAULT_IRIDESCENCE_THICKNESS_NM, DEFAULT_RIM_STRENGTH,
+    DEFAULT_ROUGHNESS, DEFAULT_TEX_SCALE, MAX_3D_TRIANGLES,
+};
 use super::geometry::{RawMesh, Vertex3D};
-use super::math::{Vec2, Vec3};
-use super::{FlattenedScene3D, Scene3DStats};
+use super::math::{Mat4, Vec2, Vec3};
+use super::{FlattenedScene3D, ProceduralTexture3D, ResolvedMaterial3D, Scene3DStats};
 use crate::error::{ZStudioError, ZStudioResult};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -327,8 +330,183 @@ fn read_f32_le(bytes: &[u8], off: usize) -> Option<f32> {
     Some(f32::from_le_bytes(sl))
 }
 
-/// Imports a glTF 2.0 binary (`.glb`) buffer into a unified `RawMesh` (zero external crates).
-pub fn import_glb_bytes(bytes: &[u8]) -> ZStudioResult<RawMesh> {
+/// Single preserved part extracted from a glTF 2.0 `.glb` scene graph, keeping its node
+/// transform, part name, and full physical PBR material intact.
+#[derive(Debug, Clone)]
+pub(crate) struct ImportedGlbPart {
+    pub name: String,
+    pub mesh: RawMesh,
+    pub material: Option<ResolvedMaterial3D>,
+}
+
+fn parse_gltf_vec3(v: &Value, fallback: Vec3) -> Vec3 {
+    v.as_array()
+        .filter(|a| a.len() >= 3)
+        .map(|a| {
+            Vec3::new(
+                a[0].as_f64().unwrap_or(f64::from(fallback.x)) as f32,
+                a[1].as_f64().unwrap_or(f64::from(fallback.y)) as f32,
+                a[2].as_f64().unwrap_or(f64::from(fallback.z)) as f32,
+            )
+        })
+        .unwrap_or(fallback)
+}
+
+fn parse_gltf_material(mat: &Value) -> ResolvedMaterial3D {
+    let pbr = &mat["pbrMetallicRoughness"];
+    let base_arr = pbr["baseColorFactor"].as_array();
+    let base_color = base_arr
+        .filter(|a| a.len() >= 3)
+        .map(|a| {
+            Vec3::new(
+                a[0].as_f64().unwrap_or(1.0) as f32,
+                a[1].as_f64().unwrap_or(1.0) as f32,
+                a[2].as_f64().unwrap_or(1.0) as f32,
+            )
+            .clamp01()
+        })
+        .unwrap_or(Vec3::new(0.8, 0.8, 0.8));
+    let opacity = base_arr
+        .and_then(|a| a.get(3))
+        .and_then(Value::as_f64)
+        .map(|v| (v as f32).clamp(0.02, 1.0))
+        .unwrap_or(1.0);
+    let metallic = pbr["metallicFactor"]
+        .as_f64()
+        .map(|v| (v as f32).clamp(0.0, 1.0))
+        .unwrap_or(0.0);
+    let roughness = pbr["roughnessFactor"]
+        .as_f64()
+        .map(|v| (v as f32).clamp(0.04, 1.0))
+        .unwrap_or(DEFAULT_ROUGHNESS);
+    let emissive = parse_gltf_vec3(&mat["emissiveFactor"], Vec3::ZERO).clamp01();
+    let double_sided = mat["doubleSided"].as_bool().unwrap_or(false);
+
+    let exts = &mat["extensions"];
+    let clearcoat = exts["KHR_materials_clearcoat"]["clearcoatFactor"]
+        .as_f64()
+        .map(|v| (v as f32).clamp(0.0, 1.0))
+        .unwrap_or(0.0);
+    let transmission = exts["KHR_materials_transmission"]["transmissionFactor"]
+        .as_f64()
+        .map(|v| (v as f32).clamp(0.0, 1.0))
+        .unwrap_or(0.0);
+    let ior = exts["KHR_materials_ior"]["ior"]
+        .as_f64()
+        .map(|v| (v as f32).clamp(1.0, 2.5))
+        .unwrap_or(DEFAULT_IOR);
+    let sheen_color_raw = parse_gltf_vec3(&exts["KHR_materials_sheen"]["sheenColorFactor"], Vec3::ZERO);
+    let sheen = sheen_color_raw.x.max(sheen_color_raw.y).max(sheen_color_raw.z).clamp(0.0, 1.0);
+    let sheen_color = if sheen > 1e-4 {
+        sheen_color_raw.scale(1.0 / sheen).clamp01()
+    } else {
+        Vec3::ONE
+    };
+    let sheen_roughness = exts["KHR_materials_sheen"]["sheenRoughnessFactor"]
+        .as_f64()
+        .map(|v| (v as f32).clamp(0.05, 1.0))
+        .unwrap_or(0.5);
+    let iridescence = exts["KHR_materials_iridescence"]["iridescenceFactor"]
+        .as_f64()
+        .map(|v| (v as f32).clamp(0.0, 1.0))
+        .unwrap_or(0.0);
+    let iridescence_ior = exts["KHR_materials_iridescence"]["iridescenceIor"]
+        .as_f64()
+        .map(|v| (v as f32).clamp(1.0, 2.5))
+        .unwrap_or(DEFAULT_IRIDESCENCE_IOR);
+    let iridescence_thickness_nm = exts["KHR_materials_iridescence"]["iridescenceThicknessMaximum"]
+        .as_f64()
+        .map(|v| (v as f32).clamp(100.0, 1200.0))
+        .unwrap_or(DEFAULT_IRIDESCENCE_THICKNESS_NM);
+
+    ResolvedMaterial3D {
+        base_color,
+        secondary_color: base_color.scale(0.55),
+        metallic,
+        roughness,
+        emissive,
+        opacity,
+        clearcoat,
+        rim_strength: DEFAULT_RIM_STRENGTH * 0.5,
+        flat_shading: false,
+        double_sided,
+        texture: ProceduralTexture3D::None,
+        texture_scale: DEFAULT_TEX_SCALE,
+        ior,
+        transmission,
+        thickness: 0.5,
+        attenuation_color: base_color,
+        attenuation_distance: 1.0,
+        sheen,
+        sheen_roughness,
+        sheen_color,
+        iridescence,
+        iridescence_ior,
+        iridescence_thickness_nm,
+        subsurface: 0.0,
+        subsurface_color: base_color,
+        bump_strength: 0.0,
+        triplanar: false,
+    }
+}
+
+fn parse_gltf_node_matrix(node: &Value) -> Mat4 {
+    if let Some(arr) = node["matrix"].as_array()
+        && arr.len() == 16
+    {
+        let mut cols = [0.0_f32; 16];
+        for (i, slot) in cols.iter_mut().enumerate() {
+            *slot = arr[i].as_f64().unwrap_or(0.0) as f32;
+        }
+        return Mat4::from_cols_array(cols);
+    }
+    let t = parse_gltf_vec3(&node["translation"], Vec3::ZERO);
+    let s = parse_gltf_vec3(&node["scale"], Vec3::ONE);
+    let r = node["rotation"]
+        .as_array()
+        .filter(|a| a.len() == 4)
+        .map(|a| {
+            Mat4::from_quat([
+                a[0].as_f64().unwrap_or(0.0) as f32,
+                a[1].as_f64().unwrap_or(0.0) as f32,
+                a[2].as_f64().unwrap_or(0.0) as f32,
+                a[3].as_f64().unwrap_or(1.0) as f32,
+            ])
+        })
+        .unwrap_or(Mat4::IDENTITY);
+    Mat4::from_translation(t).mul(r).mul(Mat4::from_scale(s))
+}
+
+fn collect_glb_node_meshes(
+    nodes: &[Value],
+    node_idx: usize,
+    parent: Mat4,
+    depth: usize,
+    out: &mut Vec<(usize, Mat4, Option<String>)>,
+) {
+    if depth > 32 {
+        return;
+    }
+    let Some(node) = nodes.get(node_idx) else {
+        return;
+    };
+    let world = parent.mul(parse_gltf_node_matrix(node));
+    if let Some(mi) = node["mesh"].as_u64().map(|v| v as usize) {
+        let nm = node["name"].as_str().map(ToOwned::to_owned);
+        out.push((mi, world, nm));
+    }
+    if let Some(children) = node["children"].as_array() {
+        for ch in children {
+            if let Some(ci) = ch.as_u64().map(|v| v as usize) {
+                collect_glb_node_meshes(nodes, ci, world, depth + 1, out);
+            }
+        }
+    }
+}
+
+/// Imports a glTF 2.0 binary (`.glb`) buffer into multi-part `ImportedGlbPart` records preserving
+/// ALL scene-graph node transforms, part names, and embedded glTF 2.0 PBR materials.
+pub(crate) fn import_glb_scene_parts(bytes: &[u8]) -> ZStudioResult<Vec<ImportedGlbPart>> {
     if bytes.len() < 20 || &bytes[0..4] != b"glTF" {
         return Err(ZStudioError::invalid_arg(
             "invalid GLB header (expected `glTF` magic)",
@@ -366,6 +544,32 @@ pub fn import_glb_bytes(bytes: &[u8]) -> ZStudioResult<RawMesh> {
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     let meshes = root["meshes"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let gltf_materials: Vec<ResolvedMaterial3D> = root["materials"]
+        .as_array()
+        .map(|arr| arr.iter().map(parse_gltf_material).collect())
+        .unwrap_or_default();
+    let nodes = root["nodes"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+
+    // Walk default scene hierarchy to preserve node TRS/matrix transforms; fall back to direct mesh list.
+    let mut instances = Vec::<(usize, Mat4, Option<String>)>::new();
+    let default_scene = root["scene"].as_u64().unwrap_or(0) as usize;
+    if let Some(root_nodes) = root["scenes"]
+        .as_array()
+        .and_then(|s| s.get(default_scene))
+        .and_then(|s| s["nodes"].as_array())
+        && !nodes.is_empty()
+    {
+        for rn in root_nodes {
+            if let Some(ni) = rn.as_u64().map(|v| v as usize) {
+                collect_glb_node_meshes(nodes, ni, Mat4::IDENTITY, 0, &mut instances);
+            }
+        }
+    }
+    if instances.is_empty() {
+        for mi in 0..meshes.len() {
+            instances.push((mi, Mat4::IDENTITY, None));
+        }
+    }
 
     let read_accessor_span = |acc_idx: usize| -> Option<(usize, usize, usize, u32)> {
         let acc = accessors.get(acc_idx)?;
@@ -379,12 +583,22 @@ pub fn import_glb_bytes(bytes: &[u8]) -> ZStudioResult<RawMesh> {
         Some((bv_off + acc_off, stride, count, comp))
     };
 
-    let mut out = RawMesh::default();
-    let mut any_normals = false;
+    let mut parts = Vec::<ImportedGlbPart>::new();
+    let mut total_tris = 0usize;
 
-    for m in meshes {
+    for (inst_idx, (mesh_idx, world_xform, node_name)) in instances.into_iter().enumerate() {
+        let Some(m) = meshes.get(mesh_idx) else {
+            continue;
+        };
+        let mesh_name = node_name
+            .or_else(|| m["name"].as_str().map(ToOwned::to_owned))
+            .unwrap_or_else(|| format!("glb_part_{inst_idx}"));
         let prims = m["primitives"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-        for prim in prims {
+
+        for (prim_idx, prim) in prims.iter().enumerate() {
+            if total_tris >= MAX_3D_TRIANGLES {
+                break;
+            }
             let Some(pos_idx) = prim["attributes"]["POSITION"].as_u64().map(|v| v as usize) else {
                 continue;
             };
@@ -400,7 +614,8 @@ pub fn import_glb_bytes(bytes: &[u8]) -> ZStudioResult<RawMesh> {
                 .as_u64()
                 .and_then(|i| read_accessor_span(i as usize));
 
-            let base_v = out.vertices.len() as u32;
+            let mut part_mesh = RawMesh::default();
+            let mut any_normals = false;
             for vi in 0..v_count {
                 let p_off = pos_off + vi * pos_stride;
                 let (Some(px), Some(py), Some(pz)) = (
@@ -410,7 +625,8 @@ pub fn import_glb_bytes(bytes: &[u8]) -> ZStudioResult<RawMesh> {
                 ) else {
                     break;
                 };
-                let nrm = if let Some((n_off, n_sr, _, _)) = norm_info {
+                let raw_p = Vec3::new(px, py, pz);
+                let raw_n = if let Some((n_off, n_sr, _, _)) = norm_info {
                     any_normals = true;
                     let ns = if n_sr > 0 { n_sr } else { 12 };
                     let o = n_off + vi * ns;
@@ -433,9 +649,9 @@ pub fn import_glb_bytes(bytes: &[u8]) -> ZStudioResult<RawMesh> {
                 } else {
                     Vec2::new(0.0, 0.0)
                 };
-                out.vertices.push(Vertex3D {
-                    pos: Vec3::new(px, py, pz),
-                    normal: nrm,
+                part_mesh.vertices.push(Vertex3D {
+                    pos: world_xform.transform_point(raw_p),
+                    normal: world_xform.transform_normal(raw_n),
                     uv,
                 });
             }
@@ -451,29 +667,69 @@ pub fn import_glb_bytes(bytes: &[u8]) -> ZStudioResult<RawMesh> {
                         5125 => read_u32_le(bin, i_off + k * 4),
                         _ => None,
                     };
-                    if let Some(iv) = val {
-                        raw_idx.push(base_v + iv);
+                    if let Some(iv) = val
+                        && (iv as usize) < part_mesh.vertices.len()
+                    {
+                        raw_idx.push(iv);
                     }
                 }
                 for tri in raw_idx.chunks_exact(3) {
-                    if out.indices.len() >= MAX_3D_TRIANGLES {
+                    if total_tris >= MAX_3D_TRIANGLES {
                         break;
                     }
-                    out.indices.push([tri[0], tri[1], tri[2]]);
+                    part_mesh.indices.push([tri[0], tri[1], tri[2]]);
+                    total_tris += 1;
                 }
             } else {
-                for k in (0..v_count).step_by(3) {
-                    if k + 2 < v_count && out.indices.len() < MAX_3D_TRIANGLES {
-                        out.indices
-                            .push([base_v + k as u32, base_v + (k + 1) as u32, base_v + (k + 2) as u32]);
+                for k in (0..part_mesh.vertices.len()).step_by(3) {
+                    if k + 2 < part_mesh.vertices.len() && total_tris < MAX_3D_TRIANGLES {
+                        part_mesh
+                            .indices
+                            .push([k as u32, (k + 1) as u32, (k + 2) as u32]);
+                        total_tris += 1;
                     }
                 }
             }
+
+            if part_mesh.indices.is_empty() {
+                continue;
+            }
+            if !any_normals {
+                part_mesh.recompute_smooth_normals();
+            }
+            let mat = prim["material"]
+                .as_u64()
+                .and_then(|mi| gltf_materials.get(mi as usize))
+                .cloned();
+            let part_name = if prims.len() <= 1 {
+                mesh_name.clone()
+            } else {
+                format!("{mesh_name}_p{prim_idx}")
+            };
+            parts.push(ImportedGlbPart {
+                name: part_name,
+                mesh: part_mesh,
+                material: mat,
+            });
         }
     }
 
-    if !any_normals {
-        out.recompute_smooth_normals();
+    Ok(parts)
+}
+
+/// Imports a glTF 2.0 binary (`.glb`) buffer into a unified `RawMesh` (zero external crates).
+pub fn import_glb_bytes(bytes: &[u8]) -> ZStudioResult<RawMesh> {
+    let parts = import_glb_scene_parts(bytes)?;
+    let mut out = RawMesh::default();
+    for part in parts {
+        let base_v = out.vertices.len() as u32;
+        out.vertices.extend(part.mesh.vertices);
+        for [a, b, c] in part.mesh.indices {
+            if out.indices.len() >= MAX_3D_TRIANGLES {
+                break;
+            }
+            out.indices.push([base_v + a, base_v + b, base_v + c]);
+        }
     }
     Ok(out)
 }

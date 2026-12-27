@@ -24,7 +24,7 @@ export interface ZenkoVideoPlayerProps {
   /** Optional interactive Studio preview canvas when no real `src` URL is supplied. */
   demoSlot?: ReactNode
   demoDurationSec?: number
-  /** Optional override for the Fullscreen button (e.g. launching full screen in Zenko Browser). */
+  /** Optional override for the Fullscreen button (e.g. launching full screen in ZBrowser). */
   onFullscreenOverride?: () => void
   fullscreenLabel?: string
 }
@@ -267,8 +267,8 @@ export function ZenkoVideoPlayer({
       <button
         type="button"
         onClick={toggleFullscreen}
-        aria-label={fullscreenLabel || (onFullscreenOverride ? 'Open full screen in Zenko Browser' : 'Toggle fullscreen')}
-        title={fullscreenLabel || (onFullscreenOverride ? 'Open full screen in Zenko Browser' : 'Toggle fullscreen')}
+        aria-label={fullscreenLabel || (onFullscreenOverride ? 'Open full screen in ZBrowser' : 'Toggle fullscreen')}
+        title={fullscreenLabel || (onFullscreenOverride ? 'Open full screen in ZBrowser' : 'Toggle fullscreen')}
         className="inline-flex size-6 shrink-0 items-center justify-center rounded-full text-[var(--muted)] transition-colors hover:text-[var(--fg)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent)]"
       >
         <Maximize2 className="size-3.5" />

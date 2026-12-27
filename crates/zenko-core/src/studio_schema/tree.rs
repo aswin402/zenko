@@ -4291,7 +4291,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
     // ─── 6. ZENKO BROWSER ──────────────────────────────────────────────────────
     StudioCategory {
         id: "zenko_browser",
-        label: "Zenko Browser",
+        label: "ZBrowser",
         description: "Customize Zenko's native browser top bar, window controls, Border Beam & Aura animation, AI Cursor, and Floating Control Menu.",
         preview: "browser_chrome",
         sub_components: &[
@@ -4316,7 +4316,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     StudioControl {
                         path: "components.browser.window_controls",
                         label: "Window Controls",
-                        description: "Minimize, maximize/restore, and close button style in Zenko Browser's top bar.",
+                        description: "Minimize, maximize/restore, and close button style in ZBrowser's top bar.",
                         kind: ControlKind::Cards,
                         options: OPT_BROWSER_WINDOW_CONTROLS,
                         min: None,

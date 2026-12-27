@@ -587,8 +587,8 @@ export interface ZenkoBrowserOpenResponse {
 }
 
 /**
- * Builds the URL that **Zenko Browser** should open for a full-screen preview tab:
- * - Websites open directly at their validated `http(s)://` URL inside Zenko Browser.
+ * Builds the URL that **ZBrowser** should open for a full-screen preview tab:
+ * - Websites open directly at their validated `http(s)://` URL inside ZBrowser.
  * - Local/Hub 3D models, videos, images, PDFs, decks, sheets, Markdown, and code open in
  *   Zenko's dedicated zero-chrome `?zenko_preview=fullscreen` stage on the loopback origin.
  */
@@ -615,9 +615,9 @@ export function buildFullscreenPreviewUrl(params: {
 }
 
 /**
- * Opens a URL directly inside standalone **Zenko Browser** via `POST /api/browser/open`
+ * Opens a URL directly inside standalone **ZBrowser** via `POST /api/browser/open`
  * (single-instance IPC forwarding when already open, or launches a themed standalone window),
- * falling back cleanly to `window.open` only when Zenko Browser is unavailable.
+ * falling back cleanly to `window.open` only when ZBrowser is unavailable.
  */
 export async function openUrlInZenkoBrowser(
   url: string,
@@ -648,6 +648,6 @@ export async function openUrlInZenkoBrowser(
     if (opts?.fallbackToWindowOpen !== false && typeof window !== 'undefined') {
       window.open(trimmed, '_blank', 'noopener,noreferrer')
     }
-    return { ok: false, error: 'Failed to reach Zenko Browser launcher' }
+    return { ok: false, error: 'Failed to reach ZBrowser launcher' }
   }
 }

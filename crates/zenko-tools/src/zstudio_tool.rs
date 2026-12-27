@@ -4491,6 +4491,136 @@ async fn handle_synthesize_voice(
     Ok(out)
 }
 
+/// Declarative key tables for normalizing shorthand `Object3D` JSON into canonical `Scene3DSpec`
+/// (zero regex, zero ad-hoc `if/else` ladders).
+const OBJECT3D_WRAPPER_KEYS: &[&str] = &[
+    "id",
+    "geometry",
+    "material",
+    "position",
+    "rotation_deg",
+    "scale",
+    "spin_deg_per_sec",
+    "bob_amp",
+    "bob_freq",
+    "bob_phase",
+    "sway_deg",
+    "sway_freq",
+    "pattern_linear",
+    "pattern_radial",
+    "visible",
+    "children",
+];
+
+const MATERIAL3D_SHORTHAND_KEYS: &[&str] = &[
+    "color",
+    "secondary_color",
+    "metallic",
+    "roughness",
+    "emissive",
+    "emissive_strength",
+    "opacity",
+    "clearcoat",
+    "rim_strength",
+    "flat_shading",
+    "double_sided",
+    "texture",
+    "texture_scale",
+    "ior",
+    "transmission",
+    "thickness",
+    "attenuation_color",
+    "attenuation_distance",
+    "sheen",
+    "sheen_roughness",
+    "sheen_color",
+    "iridescence",
+    "iridescence_ior",
+    "iridescence_thickness_nm",
+    "subsurface",
+    "subsurface_color",
+    "bump_strength",
+    "triplanar",
+];
+
+fn normalize_object3d_shorthand(obj: &mut Value) {
+    let Some(map) = obj.as_object_mut() else {
+        return;
+    };
+    if !map.contains_key("id")
+        && let Some(name) = map.remove("name")
+    {
+        map.insert("id".into(), name);
+    }
+    if let Some(children) = map.get_mut("children").and_then(Value::as_array_mut) {
+        for ch in children {
+            normalize_object3d_shorthand(ch);
+        }
+    }
+
+    // Lift top-level material shorthand (`color`, `metallic`, `roughness`, etc.) into `material`
+    if !map.contains_key("material") {
+        let mut mat_map = serde_json::Map::new();
+        for &mk in MATERIAL3D_SHORTHAND_KEYS {
+            if let Some(v) = map.remove(mk) {
+                mat_map.insert(mk.into(), v);
+            }
+        }
+        if !mat_map.is_empty() {
+            map.insert("material".into(), Value::Object(mat_map));
+        }
+    }
+
+    // Lift top-level primitive shorthand (`kind` or `type` + shape params) into `geometry`
+    if !map.contains_key("geometry")
+        && (map.contains_key("kind") || map.contains_key("type"))
+    {
+        let mut geom_map = serde_json::Map::new();
+        if let Some(kind_v) = map.remove("kind").or_else(|| map.remove("type")) {
+            geom_map.insert("kind".into(), kind_v);
+        }
+        let extra_keys: Vec<String> = map
+            .keys()
+            .filter(|k| !OBJECT3D_WRAPPER_KEYS.contains(&k.as_str()))
+            .cloned()
+            .collect();
+        for ek in extra_keys {
+            if let Some(v) = map.remove(&ek) {
+                geom_map.insert(ek, v);
+            }
+        }
+        map.insert("geometry".into(), Value::Object(geom_map));
+    }
+}
+
+fn normalize_scene3d_value(scene_val: &mut Value, top_args: &Value) {
+    let Some(map) = scene_val.as_object_mut() else {
+        return;
+    };
+    if let Some(objs) = map.get_mut("objects").and_then(Value::as_array_mut) {
+        for obj in objs {
+            normalize_object3d_shorthand(obj);
+        }
+    }
+    // Map `background: { color: "#..." }` into `background_top`/`background_bottom` when omitted.
+    if !map.contains_key("background_top")
+        && let Some(bg_col) = top_args
+            .get("background")
+            .and_then(|b| b.get("color").or_else(|| b.get("from")))
+            .and_then(Value::as_str)
+    {
+        map.insert("background_top".into(), Value::String(bg_col.to_string()));
+        if !map.contains_key("background_bottom") {
+            let bot = top_args
+                .get("background")
+                .and_then(|b| b.get("to"))
+                .and_then(Value::as_str)
+                .unwrap_or(bg_col);
+            map.insert("background_bottom".into(), Value::String(bot.to_string()));
+        }
+    }
+}
+
 /// Pure-Rust Sculta + Three.js 3D Studio action (`create_3d`): renders PBR/CelToon/Clay/Wireframe
 /// stills, Sculta 4-view `quad` studio sheets, animated 3D MP4/WebM/GIF/APNG turntables, and/or
 /// exports native `.glb` (glTF 2.0), `.obj`, and binary `.stl` 3D meshes.
@@ -4498,7 +4628,7 @@ async fn handle_create_3d(
     ctx: &ToolContext,
     args: &Value,
 ) -> std::result::Result<ToolOutput, ZStudioError> {
-    let scene_val = if let Some(s) = args.get("scene_3d") {
+    let mut scene_val = if let Some(s) = args.get("scene_3d") {
         s.clone()
     } else {
         let mut flat = serde_json::Map::new();
@@ -4522,11 +4652,12 @@ async fn handle_create_3d(
         }
         Value::Object(flat)
     };
+    normalize_scene3d_value(&mut scene_val, args);
 
     let mut spec: Scene3DSpec = serde_json::from_value(scene_val).map_err(|e| {
         ZStudioError::invalid_arg(
             format!("invalid `scene_3d` specification: {e}"),
-            "Provide `objects: [{ geometry: { kind: \"box|sphere|icosphere|cylinder|cone|capsule|torus|plane|extrude2d|lathe|tube|gear|text3d|sdf_tree|boolean_csg|import_mesh\", ... }, material: { ... }, position, rotation_deg, scale }]` or `import_mesh_path`.",
+            "Provide `objects: [{ geometry: { kind: \"box|sphere|icosphere|cylinder|cone|capsule|torus|plane|extrude2d|lathe|tube|gear|text3d|sdf_tree|boolean_csg|custom_mesh|import_mesh\", ... }, material: { color: \"#...\", metallic, roughness }, position: [x,y,z], rotation_deg: [rx,ry,rz], scale: [sx,sy,sz] }]` or `import_mesh_path`.",
         )
     })?;
 
@@ -4652,6 +4783,13 @@ async fn handle_create_3d(
         })
         .await
         .map_err(|e| ZStudioError::render(format!("3D mesh export worker failed: {e}")))??;
+
+        if stats.triangle_count == 0 {
+            return Err(ZStudioError::invalid_arg(
+                "3D scene produced 0 triangles — refusing to export an empty mesh",
+                "Each entry in `objects` must include a valid `geometry` (e.g. `{ geometry: { kind: \"sphere\", radius: 0.5 }, material: { color: \"#222536\" }, position: [0,0,0] }`), `sdf_tree`, `boolean_csg`, `custom_mesh`, or `import_mesh_path`.",
+            ));
+        }
 
         let raw_out = args
             .get("output")

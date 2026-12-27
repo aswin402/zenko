@@ -390,7 +390,7 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         action: Option<HostCmd>,
     },
-    /// Launch, install, or inspect standalone desktop Zenko Browser (`zenko-browser`)
+    /// Launch, install, or inspect standalone desktop ZBrowser (`zenko-browser`)
     Browser {
         #[command(subcommand)]
         action: Option<BrowserCmd>,
@@ -1061,7 +1061,7 @@ pub(crate) enum DebugCmd {
         #[arg(long)]
         backend: Option<String>,
     },
-    /// Inspect Zenko Browser health (WebKit2GTK, GStreamer H.264/VP9/AAC codecs, cookies DB, search engines, vault logins)
+    /// Inspect ZBrowser health (WebKit2GTK, GStreamer H.264/VP9/AAC codecs, cookies DB, search engines, vault logins)
     BrowserDoctor,
 }
 
@@ -1318,7 +1318,7 @@ pub(crate) enum WorkflowsCmd {
 
 #[derive(Subcommand)]
 pub(crate) enum BrowserCmd {
-    /// Launch standalone desktop Zenko Browser (or open URLs in the already-running instance)
+    /// Launch standalone desktop ZBrowser (or open URLs in the already-running instance)
     Open {
         /// Optional URLs or !bang search queries to open in tabs
         urls: Vec<String>,
@@ -1331,13 +1331,13 @@ pub(crate) enum BrowserCmd {
     },
     /// Install `zenko-browser` into ~/.local/bin + XDG desktop launcher & hicolor icon
     Install {
-        /// Also register Zenko Browser as the system default web browser (`xdg-settings`)
+        /// Also register ZBrowser as the system default web browser (`xdg-settings`)
         #[arg(long)]
         set_default: bool,
     },
     /// Remove desktop launcher entry, icon, and ~/.local/bin/zenko-browser (keeps bookmarks & vault)
     Uninstall,
-    /// Show desktop install status and inspect any live standalone Zenko Browser instance
+    /// Show desktop install status and inspect any live standalone ZBrowser instance
     Status,
     /// Run browser codec, profile, and standalone IPC diagnostics
     Doctor,

@@ -125,10 +125,10 @@ Persist the verified recipe (flow name, parameters, output schema, and edge-case
 
 ## The Efficient Browser Loop
 1. **Static pages first:** Prefer `zsearch`, `web_fetch`, or `zcrawl` when JS rendering or interaction is unnecessary.
-2. **Default to Zenko Browser (`auto` → `webkit`) and pick the right mode/policy:**
-   - ALWAYS omit `backend` (default `auto` launches Zenko Browser `webkit` first, then `firefox` BiDi, then `chrome`/`cdp`) unless the user explicitly requests Firefox or Chrome or the default backend fails.
+2. **Default to ZBrowser (`auto` → `webkit`) and pick the right mode/policy:**
+   - ALWAYS omit `backend` (default `auto` launches ZBrowser `webkit` first, then `firefox` BiDi, then `chrome`/`cdp`) unless the user explicitly requests Firefox or Chrome or the default backend fails.
    - Pass `resource_policy="text_only"` or `full_render` directly on `zbrowser(action="open", ...)` or switch live via `zbrowser(action="emulate", resource_policy=...)` (also supports `device="mobile"|"tablet"|"desktop"`, `timezone`, `color_scheme`).
-   - Use `mode="gui"` (with `backend` omitted!) for video/media studios, YouTube/MSE playback, visual verification, or interactive login — Zenko Browser enables full GPU compositing, WebGL, and GStreamer media in GUI mode with zero need to override `backend="cdp"`.
+   - Use `mode="gui"` (with `backend` omitted!) for video/media studios, YouTube/MSE playback, visual verification, or interactive login — ZBrowser enables full GPU compositing, WebGL, and GStreamer media in GUI mode with zero need to override `backend="cdp"`.
    - Use `full_render` before visual `screenshot` or `taste_responsive` audits.
 3. **Compact Perception:** Call `zbrowser(action="page_agent", page_agent_op="observe")` for a unified semantic tree (with `*[N]` new-element deltas, scrollable containers, `<select>` options, and `Media[video]: ... [AD_SHOWING] [SKIP_AVAILABLE: @eN]` status lines — click Skip first instead of polling with `eval_js`), or `zbrowser(action="tree", axtree=true, wait_stable=true)` for `@eN`/`axN` refs.
 4. **Act Precisely & Batch Safely:**

@@ -783,7 +783,7 @@ export function BrowserProfilePanel({
             </div>
             {logins.length === 0 ? (
               <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-3 py-3 text-[11.5px] text-[var(--muted)]">
-                No saved logins yet. Add a site above or sign in directly inside Zenko Browser GUI with Remember Sessions enabled.
+                No saved logins yet. Add a site above or sign in directly inside ZBrowser GUI with Remember Sessions enabled.
               </div>
             ) : (
               <div className="divide-y divide-[var(--border)] overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)]">
@@ -851,7 +851,7 @@ export function BrowserProfilePanel({
             </div>
             {bookmarks.length === 0 ? (
               <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-3 py-3 text-[11.5px] text-[var(--muted)]">
-                No bookmarks yet. Press ☆ or Ctrl+D inside Zenko Browser GUI, or add one here.
+                No bookmarks yet. Press ☆ or Ctrl+D inside ZBrowser GUI, or add one here.
               </div>
             ) : (
               <div className="divide-y divide-[var(--border)] overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)]">

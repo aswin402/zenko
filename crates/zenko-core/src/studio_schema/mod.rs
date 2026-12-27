@@ -2414,7 +2414,7 @@ pub(crate) const OPT_MODE_INDICATOR_STYLE: &[StudioOption] = &[
 
 pub(crate) const OPT_MODE_FLOAT_MENU_STYLE: &[StudioOption] = &[
     StudioOption { value: "floating_pill", label: "Floating Capsule (Default)", hint: "Zenko-style floating pill with mode indicator, Save/Approve & Exit controls" },
-    StudioOption { value: "glass_bar", label: "Frosted Glass Bar", hint: "Translucent blurred glass floating toolbar matching Zenko Browser HUD" },
+    StudioOption { value: "glass_bar", label: "Frosted Glass Bar", hint: "Translucent blurred glass floating toolbar matching ZBrowser HUD" },
     StudioOption { value: "minimal_chip", label: "Minimal Chip", hint: "Compact low-profile floating tag with quick action icons" },
     StudioOption { value: "compact_badge", label: "Quiet Corner Badge", hint: "Smallest discreet floating badge showing active mode only" },
 ];
@@ -2959,8 +2959,8 @@ pub const EXECUTION_POLICY_OPTIONS: &[StudioOption] = &[
 ];
 
 pub const BROWSER_ENGINE_OPTIONS: &[StudioOption] = &[
-    StudioOption { value: "auto", label: "Auto (Native WebKit -> Chromium CDP)", hint: "Use lightweight native Zenko Browser with automatic Chromium CDP fallback" },
-    StudioOption { value: "native", label: "Native Zenko Browser (WebKitGTK)", hint: "Ultra-low-RAM embedded WebKitGTK window with theme-matched top bar" },
+    StudioOption { value: "auto", label: "Auto (Native WebKit -> Chromium CDP)", hint: "Use lightweight native ZBrowser with automatic Chromium CDP fallback" },
+    StudioOption { value: "native", label: "Native ZBrowser (WebKitGTK)", hint: "Ultra-low-RAM embedded WebKitGTK window with theme-matched top bar" },
     StudioOption { value: "chromium", label: "Chromium CDP", hint: "System Chrome / Brave / Edge / Chromium driven over Chrome DevTools Protocol" },
 ];
 

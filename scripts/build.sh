@@ -222,7 +222,7 @@ build_external_browser_bins() {
   local dest_dir="${TARGET_DIR}/${profile}"
   mkdir -p "${dest_dir}"
 
-  local browser_label="zenko-browser + zenko-webkit"
+  local browser_label="zbrowser + zenko-webkit"
   local -a build_args=(build)
   case "${profile}" in
     release)
@@ -256,7 +256,7 @@ build_external_browser_bins() {
     rm -rf "${browser_repo}/target/debug" 2>/dev/null || true
   fi
 
-  for bin in zenko-browser zenko-webkit; do
+  for bin in zbrowser zenko-webkit; do
     local src_bin="${browser_repo}/target/${profile}/${bin}"
     local dst_bin="${dest_dir}/${bin}"
     if [[ -f "${src_bin}" && ( ! -f "${dst_bin}" || "${src_bin}" -nt "${dst_bin}" ) ]]; then
@@ -359,8 +359,8 @@ case "${cmd}" in
     if [[ -f "${TARGET_DIR}/release/zenko-webkit" ]]; then
       echo "[zenko-build] Sidecar binary: ${TARGET_DIR}/release/zenko-webkit ($(du -sh "${TARGET_DIR}/release/zenko-webkit" | awk '{print $1}'))"
     fi
-    if [[ -f "${TARGET_DIR}/release/zenko-browser" ]]; then
-      echo "[zenko-build] Desktop browser: ${TARGET_DIR}/release/zenko-browser ($(du -sh "${TARGET_DIR}/release/zenko-browser" | awk '{print $1}'))"
+    if [[ -f "${TARGET_DIR}/release/zbrowser" ]]; then
+      echo "[zenko-build] Desktop browser: ${TARGET_DIR}/release/zbrowser ($(du -sh "${TARGET_DIR}/release/zbrowser" | awk '{print $1}'))"
     fi
     ;;
   dev)

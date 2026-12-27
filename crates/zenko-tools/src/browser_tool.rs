@@ -174,6 +174,9 @@ impl Tool for ZBrowserTool {
             ("level", json!({ "type": "string", "enum": ["error", "warn", "log"], "description": "Console log level filter." })),
             ("limit", json!({ "type": "integer", "description": "Max entries returned." })),
             ("expression", json!({ "type": "string", "description": "JS expression for eval_js." })),
+            ("script", json!({ "type": "string", "description": "Alias for `expression` in eval_js." })),
+            ("js", json!({ "type": "string", "description": "Alias for `expression` in eval_js." })),
+            ("code", json!({ "type": "string", "description": "Alias for `expression` in eval_js." })),
             ("format", json!({ "type": "string", "enum": ZCRAWL_EXTRACT_FORMATS, "description": "Extract output format." })),
             ("max_chars", json!({ "type": "integer", "description": "Char cap (800..24000)." })),
             ("viewport_width", json!({ "type": "integer", "description": "Viewport width (px)." })),
@@ -1703,12 +1706,20 @@ impl ZBrowserTool {
     ) -> Result<ToolOutput> {
         match action {
             BrowserAction::EvalJs => {
-                let expr = args
-                    .get("expression")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| ZenkoError::Tool("`eval_js` requires `expression`".into()))?;
+                let expr = ["expression", "script", "js", "code"]
+                    .iter()
+                    .find_map(|k| {
+                        args.get(*k)
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    })
+                    .ok_or_else(|| {
+                        ZenkoError::Tool(
+                            "`eval_js` requires `expression` (or alias `script` / `js` / `code`)"
+                                .into(),
+                        )
+                    })?;
                 let timeout_secs = args
                     .get("timeout_ms")
                     .and_then(Value::as_u64)

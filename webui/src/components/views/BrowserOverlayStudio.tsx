@@ -223,7 +223,7 @@ export function BibataCursorPreview({
 }
 
 /**
- * Full interactive live preview of Zenko Browser: themed top bar (`minimal` | `compact` | `stealth`),
+ * Full interactive live preview of ZBrowser: themed top bar (`minimal` | `compact` | `stealth`),
  * custom window controls (`minimal_glyphs` | `macos_dots` | `pill_icons`), Libraries.dev Border Beam
  * / Ambient Aura, live gliding `ful1e5/Bibata_Cursor`, Page-Agent HUD, and Floating Control Menu.
  */
@@ -297,7 +297,7 @@ export function ZenkoBrowserLivePreview({
           tall ? 'h-[214px]' : 'h-[144px]',
         )}
       >
-        {/* Minimal Theme-Matched Zenko Browser Top Bar */}
+        {/* Minimal Theme-Matched ZBrowser Top Bar */}
         <div
           className={cn(
             'flex items-center justify-between border-b bg-[var(--bg)] px-2.5 text-[10px]',
@@ -307,7 +307,7 @@ export function ZenkoBrowserLivePreview({
           <div className="flex items-center gap-1.5 text-[var(--muted)]">
             <img
               src="/zenko-browser-icon.png"
-              alt="Zenko Browser"
+              alt="ZBrowser"
               className="h-4 w-4 shrink-0 rounded-[4px] object-cover"
             />
             <span>‹</span>
@@ -474,10 +474,10 @@ export function BrowserOverlayStudio({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-col">
           <span className="text-[12px] font-medium text-[var(--text)]">
-            Zenko Browser Chrome, Border Beam / Aura &amp; Bibata Cursor
+            ZBrowser Chrome, Border Beam / Aura &amp; Bibata Cursor
           </span>
           <span className="text-[10.5px] text-[var(--muted)]">
-            Synced automatically with Theme Studio → Zenko Browser and pushed live into your browser window.
+            Synced automatically with Theme Studio → ZBrowser and pushed live into your browser window.
           </span>
         </div>
       </div>
@@ -489,7 +489,7 @@ export function BrowserOverlayStudio({
         <div className="flex flex-col gap-1 text-[11px] text-[var(--muted)]">
           <span>Top Bar Style</span>
           <ZenkoSelect
-            ariaLabel="Zenko Browser Top Bar Style"
+            ariaLabel="ZBrowser Top Bar Style"
             value={overlay.chrome_style || 'minimal'}
             onChange={(v) => onChange({ ...overlay, chrome_style: v })}
             options={effectiveChromeStyles.map((s) => ({ value: s.id, label: s.label }))}
@@ -498,7 +498,7 @@ export function BrowserOverlayStudio({
         <div className="flex flex-col gap-1 text-[11px] text-[var(--muted)]">
           <span>Window Controls</span>
           <ZenkoSelect
-            ariaLabel="Zenko Browser Window Controls"
+            ariaLabel="ZBrowser Window Controls"
             value={overlay.window_controls || 'minimal_glyphs'}
             onChange={(v) => onChange({ ...overlay, window_controls: v })}
             options={effectiveWinControls.map((s) => ({ value: s.id, label: s.label }))}

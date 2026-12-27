@@ -590,7 +590,7 @@ pub async fn execute_desktop_open(
     })
 }
 
-/// Outcome of launching or single-instance IPC-forwarding a URL inside standalone **Zenko Browser**.
+/// Outcome of launching or single-instance IPC-forwarding a URL inside standalone **ZBrowser**.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ZenkoBrowserLaunchOutcome {
     pub binary: String,
@@ -599,7 +599,7 @@ pub struct ZenkoBrowserLaunchOutcome {
     pub new_window: bool,
 }
 
-/// Validates that a URL is safe to forward to standalone **Zenko Browser**:
+/// Validates that a URL is safe to forward to standalone **ZBrowser**:
 /// strict `http://` or `https://` scheme, bounded length, and zero ASCII control characters.
 pub fn validate_zenko_browser_launch_url(raw: &str) -> std::result::Result<String, String> {
     let trimmed = raw.trim();
@@ -616,13 +616,13 @@ pub fn validate_zenko_browser_launch_url(raw: &str) -> std::result::Result<Strin
         .iter()
         .any(|prefix| trimmed.len() > prefix.len() && trimmed[..prefix.len()].eq_ignore_ascii_case(prefix));
     if !has_safe_scheme {
-        return Err("only http:// and https:// URLs can be opened in Zenko Browser".into());
+        return Err("only http:// and https:// URLs can be opened in ZBrowser".into());
     }
     Ok(trimmed.to_string())
 }
 
 /// Launches (or single-instance IPC-forwards) a validated `http(s)://` URL inside standalone
-/// **Zenko Browser** (`zenko-browser`), optionally syncing the active Zenko 60/30/10 theme tokens.
+/// **ZBrowser** (`zenko-browser`), optionally syncing the active Zenko 60/30/10 theme tokens.
 pub fn launch_standalone_zenko_browser(
     raw_url: &str,
     data_dir: Option<&Path>,
@@ -633,7 +633,7 @@ pub fn launch_standalone_zenko_browser(
     let url = validate_zenko_browser_launch_url(raw_url)?;
     let bin = zenko_browser::discovery::discover_desktop_browser_binary().ok_or_else(|| {
         format!(
-            "`{}` binary not found; install Zenko Browser via `zenko browser install` or build the workspace.",
+            "`{}` binary not found; install ZBrowser via `zenko browser install` or build the workspace.",
             zenko_core::ZBROWSER_DESKTOP_BINARY
         )
     })?;

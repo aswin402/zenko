@@ -1,6 +1,6 @@
 /**
  * Dedicated Zero-Chrome Full-Screen Preview Stage designed to open directly inside
- * standalone **Zenko Browser** (`/?zenko_preview=fullscreen&kind=...&path=...&title=...&ext=...`).
+ * standalone **ZBrowser** (`/?zenko_preview=fullscreen&kind=...&path=...&title=...&ext=...`).
  * Inherits Zenko's active 60/30/10 theme via `/api/bootstrap?lite=1` without loading Chat/Graph/Sidebar overhead.
  */
 import { useCallback, useEffect, useState } from 'react'
@@ -96,7 +96,7 @@ export function FullscreenPreviewStage() {
 
   // Hydrate Zenko's active 60/30/10 theme immediately
   useEffect(() => {
-    document.title = `${params.title} · Zenko Browser`
+    document.title = `${params.title} · ZBrowser`
     void fetch('/api/bootstrap?lite=1')
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { active_profile?: UiProfile } | null) => {
@@ -107,7 +107,7 @@ export function FullscreenPreviewStage() {
       .catch(() => {})
   }, [params.title])
 
-  // Redirect website previews cleanly to the real page inside Zenko Browser
+  // Redirect website previews cleanly to the real page inside ZBrowser
   useEffect(() => {
     if (params.kind !== 'website') return
     const safe = normalizeSafeWebsiteUrl(params.url)
@@ -216,7 +216,7 @@ export function FullscreenPreviewStage() {
           </span>
           <span className="hidden items-center gap-1 rounded-md border border-[var(--accent)]/35 bg-[var(--accent)]/10 px-1.5 py-0.5 font-mono text-[10px] text-[var(--accent)] md:inline-flex">
             <Globe className="size-2.5" />
-            <span>Zenko Browser</span>
+            <span>ZBrowser</span>
           </span>
         </div>
 

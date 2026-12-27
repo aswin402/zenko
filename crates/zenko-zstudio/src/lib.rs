@@ -3095,5 +3095,81 @@ LUT_3D_SIZE 2
             false,
         );
         assert!((mid_spline.x - 1.0).abs() < 0.05 && (mid_spline.y - 1.0).abs() < 0.05);
+
+        // 6. Multi-part, multi-material GLB import -> re-export preservation + CustomMesh primitive
+        let multi_mat_scene = Scene3DSpec {
+            objects: vec![
+                Object3D {
+                    id: Some("mantle".into()),
+                    geometry: Some(Primitive3D::Sphere {
+                        radius: 0.45,
+                        segments: 12,
+                        rings: 8,
+                    }),
+                    material: Material3D {
+                        color: "#1b2845".into(),
+                        metallic: 0.25,
+                        roughness: 0.42,
+                        ..Default::default()
+                    },
+                    position: [0.0, 0.5, 0.0],
+                    ..Default::default()
+                },
+                Object3D {
+                    id: Some("beak".into()),
+                    geometry: Some(Primitive3D::CustomMesh {
+                        positions: vec![
+                            [0.0, 0.0, 0.0],
+                            [0.4, 0.0, 0.0],
+                            [0.2, 0.3, 0.0],
+                            [0.2, 0.1, 0.4],
+                        ],
+                        indices: vec![0, 1, 2, 0, 1, 3, 1, 2, 3, 2, 0, 3],
+                        normals: None,
+                        uvs: None,
+                    }),
+                    material: Material3D {
+                        color: "#ea5829".into(),
+                        metallic: 0.05,
+                        roughness: 0.28,
+                        clearcoat: 0.65,
+                        ..Default::default()
+                    },
+                    position: [0.8, 0.5, 0.0],
+                    ..Default::default()
+                },
+            ],
+            ground_grid: false,
+            ..Default::default()
+        };
+        let (src_glb, src_stats) =
+            export_scene3d_to_glb(&multi_mat_scene, 0.0, theme).expect("multi-mat glb export");
+        assert_eq!(src_stats.mesh_count, 2);
+        let b64 = crate::render_svg::encode_base64(&src_glb);
+        let reimport_scene = Scene3DSpec {
+            objects: vec![Object3D {
+                id: Some("reimported".into()),
+                geometry: Some(Primitive3D::ImportMesh {
+                    format: Export3DFormat::Glb,
+                    data_base64: Some(b64),
+                    text_data: None,
+                }),
+                ..Default::default()
+            }],
+            ground_grid: false,
+            ..Default::default()
+        };
+        let (re_glb, re_stats) =
+            export_scene3d_to_glb(&reimport_scene, 0.0, theme).expect("re-export multi-mat glb");
+        assert_eq!(
+            re_stats.mesh_count, 2,
+            "multi-part GLB import must preserve every sub-mesh instead of flattening into 1 mesh"
+        );
+        assert_eq!(re_stats.triangle_count, src_stats.triangle_count);
+        let re_str = String::from_utf8_lossy(&re_glb);
+        assert!(
+            re_str.contains("KHR_materials_clearcoat"),
+            "multi-material GLB roundtrip must preserve per-part physical PBR extensions"
+        );
     }
 }

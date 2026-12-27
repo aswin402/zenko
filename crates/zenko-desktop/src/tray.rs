@@ -97,7 +97,7 @@ impl TrayHibernateController {
     }
 }
 
-/// Open an external `http://` or `https://` URL, preferring Zenko's native **Zenko Browser**
+/// Open an external `http://` or `https://` URL, preferring Zenko's native **ZBrowser**
 /// (`zenko-browser`) when installed and falling back cleanly to the host OS default browser.
 pub fn open_external_url(url: &str) {
     let trimmed = url.trim();

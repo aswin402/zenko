@@ -1,6 +1,6 @@
 import { api } from '@/lib/api'
 
-export type VoiceInputMode = 'live_flow' | 'recorder'
+export type VoiceInputMode = 'live_flow' | 'live_voice' | 'recorder'
 
 export interface VoiceInputModeDescriptor {
   id: VoiceInputMode
@@ -41,6 +41,14 @@ export const DEFAULT_VOICE_INPUT_MODES: VoiceInputModeDescriptor[] = [
       'Stream words live into the prompt input as you speak via Zenko native Rust PCM16 WebSocket, adaptive VAD, and LocalAgreement-2.',
   },
   {
+    id: 'live_voice',
+    label: 'Live Voice',
+    short_label: 'Live',
+    badge: 'Full-Duplex · Voice Chat',
+    description:
+      'Hands-free conversational Live Voice session with continuous listening, AI replies, and spoken audio playback.',
+  },
+  {
     id: 'recorder',
     label: 'Voice Recorder',
     short_label: 'Record',
@@ -50,8 +58,21 @@ export const DEFAULT_VOICE_INPUT_MODES: VoiceInputModeDescriptor[] = [
   },
 ]
 
+const VOICE_INPUT_MODE_ALIASES: Readonly<Record<string, VoiceInputMode>> = {
+  live_flow: 'live_flow',
+  flow: 'live_flow',
+  live_voice: 'live_voice',
+  live: 'live_voice',
+  voice_chat: 'live_voice',
+  conversational: 'live_voice',
+  recorder: 'recorder',
+  clip: 'recorder',
+  dictation_recorder: 'recorder',
+}
+
 export function normalizeVoiceInputMode(raw?: string): VoiceInputMode {
-  return raw === 'recorder' ? 'recorder' : 'live_flow'
+  const key = (raw || '').trim().toLowerCase()
+  return VOICE_INPUT_MODE_ALIASES[key] ?? 'live_flow'
 }
 
 export function buildVoiceLiveWsUrl(params: {

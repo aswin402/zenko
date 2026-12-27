@@ -86,7 +86,7 @@ pub async fn run_browser_open(
         );
     } else {
         println!(
-            "Launched Zenko Browser (pid={pid}, bin={})",
+            "Launched ZBrowser (pid={pid}, bin={})",
             bin.display()
         );
     }
@@ -148,7 +148,7 @@ pub async fn run_browser_install(set_default: bool, json_out: bool) -> Result<()
     if json_out {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        println!("Installed Zenko Browser as a standalone Linux desktop app:");
+        println!("Installed ZBrowser as a standalone Linux desktop app:");
         if let Some(p) = report.get("binary_path").and_then(Value::as_str) {
             println!("  Binary:  {p}");
         }
@@ -189,9 +189,9 @@ pub async fn run_browser_uninstall(json_out: bool) -> Result<()> {
             serde_json::to_string_pretty(&json!({ "ok": true, "removed": removed }))?
         );
     } else if removed.is_empty() {
-        println!("Zenko Browser desktop integration is not installed.");
+        println!("ZBrowser desktop integration is not installed.");
     } else {
-        println!("Removed Zenko Browser desktop integration (bookmarks & SecretVault preserved):");
+        println!("Removed ZBrowser desktop integration (bookmarks & SecretVault preserved):");
         for r in &removed {
             println!("  - {r}");
         }
@@ -226,7 +226,7 @@ pub async fn run_browser_status(config_path: &Path, json_out: bool) -> Result<()
             .as_bool()
             .unwrap_or(false);
         println!(
-            "Zenko Browser Desktop: {} · Live Instance: {}",
+            "ZBrowser Desktop: {} · Live Instance: {}",
             match installed_bin && installed_desktop {
                 true => "installed",
                 false => "not installed (run `zenko browser install`)",

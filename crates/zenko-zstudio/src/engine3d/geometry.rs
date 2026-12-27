@@ -184,7 +184,64 @@ pub fn build_primitive_mesh(prim: &Primitive3D) -> RawMesh {
             data_base64,
             text_data,
         } => build_imported_mesh(*format, data_base64.as_deref(), text_data.as_deref()),
+        Primitive3D::CustomMesh {
+            positions,
+            indices,
+            normals,
+            uvs,
+        } => build_custom_mesh(positions, indices, normals.as_deref(), uvs.as_deref()),
     }
+}
+
+fn build_custom_mesh(
+    positions: &[[f32; 3]],
+    indices: &[u32],
+    normals: Option<&[[f32; 3]]>,
+    uvs: Option<&[[f32; 2]]>,
+) -> RawMesh {
+    let mut out = RawMesh::default();
+    let v_count = positions.len();
+    if v_count == 0 {
+        return out;
+    }
+    let has_normals = normals.is_some_and(|n| n.len() == v_count);
+    for i in 0..v_count {
+        let p = Vec3::from_array(positions[i]);
+        let n = if has_normals {
+            Vec3::from_array(normals.map(|ns| ns[i]).unwrap_or([0.0, 1.0, 0.0])).normalize()
+        } else {
+            Vec3::UP
+        };
+        let uv = uvs
+            .and_then(|u| u.get(i))
+            .map(|a| Vec2::new(a[0], a[1]))
+            .unwrap_or(Vec2::new(0.0, 0.0));
+        out.vertices.push(Vertex3D { pos: p, normal: n, uv });
+    }
+    let max_tris = super::constants::MAX_3D_TRIANGLES;
+    if !indices.is_empty() {
+        for tri in indices.chunks_exact(3) {
+            if out.indices.len() >= max_tris {
+                break;
+            }
+            if (tri[0] as usize) < v_count
+                && (tri[1] as usize) < v_count
+                && (tri[2] as usize) < v_count
+            {
+                out.indices.push([tri[0], tri[1], tri[2]]);
+            }
+        }
+    } else {
+        for k in (0..v_count).step_by(3) {
+            if k + 2 < v_count && out.indices.len() < max_tris {
+                out.indices.push([k as u32, (k + 1) as u32, (k + 2) as u32]);
+            }
+        }
+    }
+    if !has_normals {
+        out.recompute_smooth_normals();
+    }
+    out
 }
 
 fn build_imported_mesh(
