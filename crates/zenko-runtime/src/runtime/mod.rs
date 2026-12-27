@@ -5123,6 +5123,8 @@ impl AgentRuntime {
             cache_salt: None,
             skip_kv_cache_save: false,
             prompt_cache_ttl: None,
+            llama_slot_id: None,
+            llama_n_keep: None,
         };
 
         let out = tokio::time::timeout(Duration::from_secs(10), async {
@@ -5313,6 +5315,8 @@ impl AgentRuntime {
             cache_salt: None,
             skip_kv_cache_save: false,
             prompt_cache_ttl: None,
+            llama_slot_id: None,
+            llama_n_keep: None,
         };
 
         let cancel = CancellationToken::new();
@@ -5431,6 +5435,8 @@ impl AgentRuntime {
             cache_salt: None,
             skip_kv_cache_save: false,
             prompt_cache_ttl: None,
+            llama_slot_id: None,
+            llama_n_keep: None,
         };
 
         let llm_attempt = tokio::time::timeout(Duration::from_secs(45), async {

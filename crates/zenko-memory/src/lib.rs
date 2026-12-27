@@ -37,19 +37,20 @@ pub mod turboquant;
 pub mod workflows;
 
 pub use algorithms::{
-    ConsolidationGuardVerdict, FtsQueryPlan, build_fts5_queries, build_fts5_query_plan,
+    ConsolidationGuardVerdict, FtsQueryPlan, ProvenanceVerdict, build_fts5_queries,
+    build_fts5_query_plan, check_chronological_supersede_freshness, check_lossless_merge_literals,
     compute_simhash64, evaluate_consolidation_guard, extract_consolidation_depth,
-    extract_consolidation_provenance, extract_memory_file_paths, extract_normative_tokens,
-    extract_searchable_event_text, filter_query_terms, find_missing_workspace_paths,
-    hamming_distance, hybrid_memory_score, hybrid_memory_score_with_vector, is_generic_code_term,
-    is_stopword, parse_since_window, project_scope_for_workspace, relaxed_term_overlap,
-    resolve_git_root,
-    sanitize_memory_text, sanitize_memory_text_with_secrets, shingle_jaccard,
-    stamp_consolidation_metadata, tokenize_terms,
+    extract_consolidation_provenance, extract_hard_literals, extract_memory_file_paths,
+    extract_normative_tokens, extract_searchable_event_text, filter_query_terms,
+    find_missing_workspace_paths, hamming_distance, hybrid_memory_score,
+    hybrid_memory_score_with_vector, is_generic_code_term, is_stopword, parse_since_window,
+    project_scope_for_workspace, relaxed_term_overlap, resolve_git_root, sanitize_memory_text,
+    sanitize_memory_text_with_secrets, shingle_jaccard, stamp_consolidation_metadata,
+    tokenize_terms, verify_hard_literal_provenance,
 };
 pub use belief::{
-    BeliefRevisionDecision, Opinion, SourceTrust, canonical_claim_key,
-    evaluate_structured_claim_revision,
+    BeliefRevisionDecision, MemoryAuthorityTier, Opinion, SourceTrust, can_supersede_memory,
+    canonical_claim_key, evaluate_structured_claim_revision,
 };
 pub use branch::{
     BranchDiffDelta, BranchDiffReport, BranchInfo, BranchMemoryRecord, BranchMergeAction,

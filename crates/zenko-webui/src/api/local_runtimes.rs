@@ -42,6 +42,12 @@ pub struct UpsertLocalRuntimeReq {
     #[serde(default)]
     stop_on_switch: Option<bool>,
     #[serde(default)]
+    kv_slot_count: Option<u16>,
+    #[serde(default)]
+    min_available_ram_mib: Option<u64>,
+    #[serde(default)]
+    cpu_affinity: Option<String>,
+    #[serde(default)]
     env: Option<std::collections::BTreeMap<String, String>>,
     #[serde(default)]
     activate: bool,
@@ -152,6 +158,14 @@ pub async fn api_upsert_local_runtime(
         startup_timeout_secs,
         idle_unload_secs,
         stop_on_switch,
+        kv_slot_count: req.kv_slot_count,
+        min_available_ram_mib: req.min_available_ram_mib,
+        cpu_affinity: req
+            .cpu_affinity
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from),
         env,
     };
 

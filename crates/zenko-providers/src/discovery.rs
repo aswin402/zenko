@@ -585,6 +585,61 @@ pub fn parse_llama_cpp_props_json(val: &Value) -> (Option<u64>, Option<String>, 
     (n_ctx, model_name, supports_tools, supports_reasoning)
 }
 
+/// Extracts `total_slots` from a `llama-server` `GET /props` response when advertised.
+pub fn parse_llama_cpp_props_total_slots(val: &Value) -> Option<usize> {
+    val.get("total_slots")
+        .and_then(value_as_nonzero_u64)
+        .map(|n| {
+            (n as usize).clamp(
+                zenko_core::LLAMA_CPP_SLOTS_DEFAULT_COUNT,
+                zenko_core::LLAMA_CPP_SLOTS_MAX_COUNT,
+            )
+        })
+}
+
+/// Parses a `llama-server` `GET /slots` JSON array and returns the active parallel slot count.
+pub fn parse_llama_cpp_slots_json(val: &Value) -> Option<usize> {
+    let arr = val.as_array()?;
+    match arr.is_empty() {
+        true => None,
+        false => Some(arr.len().clamp(
+            zenko_core::LLAMA_CPP_SLOTS_DEFAULT_COUNT,
+            zenko_core::LLAMA_CPP_SLOTS_MAX_COUNT,
+        )),
+    }
+}
+
+/// Probes `GET /slots` (falling back to `GET /props` `total_slots`) on a local `llama-server`
+/// to discover the active parallel KV slot count (`-np`).
+pub async fn probe_llama_cpp_slot_count(client: &Client, base_url: &str) -> Option<usize> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    let origin = trimmed.strip_suffix("/v1").unwrap_or(trimmed);
+    let slots_url = format!("{origin}{}", zenko_core::LLAMA_CPP_SLOTS_PATH);
+    if let Ok(resp) = client
+        .get(&slots_url)
+        .timeout(Duration::from_secs(LLAMA_CPP_PROPS_TIMEOUT_SECS))
+        .send()
+        .await
+        && resp.status().is_success()
+        && let Ok(v) = resp.json::<Value>().await
+        && let Some(n) = parse_llama_cpp_slots_json(&v)
+    {
+        return Some(n);
+    }
+    let props_url = format!("{origin}/props");
+    if let Ok(resp) = client
+        .get(&props_url)
+        .timeout(Duration::from_secs(LLAMA_CPP_PROPS_TIMEOUT_SECS))
+        .send()
+        .await
+        && resp.status().is_success()
+        && let Ok(v) = resp.json::<Value>().await
+    {
+        return parse_llama_cpp_props_total_slots(&v);
+    }
+    None
+}
+
 fn clean_gguf_display_name(raw_id: &str) -> String {
     let base = raw_id.rsplit('/').next().unwrap_or(raw_id).trim();
     base.strip_suffix(".gguf")
@@ -1307,5 +1362,14 @@ mod tests {
             clean_gguf_display_name("/home/aswin/llama.cpp/models/LFM3-1.7B-QAD-Q4_0.gguf"),
             "LFM3-1.7B-QAD-Q4_0"
         );
+        assert_eq!(
+            parse_llama_cpp_props_total_slots(&json!({ "total_slots": 4 })),
+            Some(4)
+        );
+        assert_eq!(
+            parse_llama_cpp_slots_json(&json!([{ "id": 0 }, { "id": 1 }, { "id": 2 }])),
+            Some(3)
+        );
+        assert_eq!(parse_llama_cpp_slots_json(&json!([])), None);
     }
 }

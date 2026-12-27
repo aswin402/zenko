@@ -1193,6 +1193,14 @@ pub struct ChatRequest {
     /// Optional provider prompt-cache TTL / retention hint (`"5m"`, `"1h"`, `"24h"`, `"in_memory"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_cache_ttl: Option<String>,
+    /// Native `llama-server` / `ik_llama.cpp` KV slot affinity (`id_slot`, `0..n_slots`) keeping
+    /// each session pinned to a stable server KV slot without thrashing sibling streams.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llama_slot_id: Option<i32>,
+    /// Native `llama-server` prefix pin count (`n_keep`) preserving Tier-1+Tier-2 system/tool
+    /// tokens across server-side context shifts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llama_n_keep: Option<u32>,
 }
 
 fn default_req_true() -> bool {
@@ -1596,6 +1604,14 @@ pub struct MemoryEntry {
     pub forgotten_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forget_reason: Option<String>,
+    /// Epistemic source trust label persisted in SQLite `memory_entries.source_trust`
+    /// (`human_spec`, `verified_test`, `verified_tool`, `internal_workspace`, `agent_inferred`, `unverified`).
+    #[serde(default = "default_memory_source_trust")]
+    pub source_trust: String,
+}
+
+fn default_memory_source_trust() -> String {
+    "agent_inferred".to_string()
 }
 
 /// Cryptographic Proof-of-Execution Memory (`PoEM`) receipt binding verified tool/test passes
@@ -12085,6 +12101,38 @@ pub fn compute_kv_cache_salt(signing_key: &[u8], session_id: &str, model_id: &st
     let mac = crate::security::hmac_sha256_bytes(signing_key, payload.as_bytes());
     let full = hex::encode(mac);
     full.get(..32).unwrap_or(&full).to_string()
+}
+
+/// Deterministic FNV-1a session-to-KV-slot assignment (`id_slot` in `0..slot_count`) for
+/// `llama-server` / `ik_llama.cpp`, eliminating KV slot thrashing across concurrent sessions.
+pub fn compute_deterministic_llama_slot(session_id: &str, slot_count: usize) -> i32 {
+    let slots = slot_count.clamp(
+        crate::LLAMA_CPP_SLOTS_DEFAULT_COUNT,
+        crate::LLAMA_CPP_SLOTS_MAX_COUNT,
+    );
+    if slots <= 1 {
+        return 0;
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in session_id.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    (h % (slots as u64)) as i32
+}
+
+/// Computes bounded `llama-server` `n_keep` prefix pin count from estimated Tier-1+Tier-2 prefix
+/// tokens and active `n_ctx` so server context shifting never evicts the frozen system prefix.
+pub fn compute_llama_n_keep(prefix_tokens: usize, context_window: usize) -> Option<u32> {
+    if context_window == 0 || prefix_tokens == 0 {
+        return None;
+    }
+    let max_keep = ((context_window as f64) * crate::LLAMA_CPP_N_KEEP_MAX_RATIO) as u32;
+    if max_keep < crate::LLAMA_CPP_N_KEEP_MIN_TOKENS {
+        return None;
+    }
+    let raw = u32::try_from(prefix_tokens).unwrap_or(max_keep);
+    Some(raw.clamp(crate::LLAMA_CPP_N_KEEP_MIN_TOKENS, max_keep))
 }
 
 /// Per-layer scrub tally inside a signed multi-layer `ErasureReceipt`.

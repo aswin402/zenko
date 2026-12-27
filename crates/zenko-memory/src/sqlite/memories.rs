@@ -266,6 +266,23 @@ impl SqliteStore {
                             || (!clean_title.is_empty()
                                 && prev.title.eq_ignore_ascii_case(&clean_title)) =>
                     {
+                        // Kernel Authority Lock (MemKernel U > T > A): lower-authority writes can
+                        // never overwrite or archive a higher-authority existing memory.
+                        if !crate::belief::can_supersede_memory(
+                            crate::belief::SourceTrust::AgentInferred.as_str(),
+                            &norm_kind,
+                            &prev.source_trust,
+                            prev.kind.as_str(),
+                            prev.immutable,
+                        ) {
+                            return Ok(MemoryUpsertResult {
+                                entry: prev,
+                                merged: true,
+                                similarity: sim,
+                                verdict: zenko_core::MemoryDedupVerdict::Skip,
+                                superseded_id: None,
+                            });
+                        }
                         // Close bi-temporal interval on older preference/rule and fall through.
                         let _ = self.with_conn(|conn| {
                             conn.execute(
@@ -350,7 +367,12 @@ impl SqliteStore {
                         prev.content_simhash = merged_hash;
                         prev.source_session_id = merged_sid;
                         prev.source_event_id = merged_eid;
-                        self.bump_memory_revision();
+                        self.bump_memory_revision_incremental_upsert(
+                            &prev.id,
+                            &prev.scope,
+                            &merged_model_tag,
+                            &merged_tq,
+                        );
                         return Ok(MemoryUpsertResult {
                             entry: prev,
                             merged: true,
@@ -390,6 +412,7 @@ impl SqliteStore {
             forget_after: None,
             forgotten_at: None,
             forget_reason: None,
+            source_trust: SourceTrust::AgentInferred.as_str().to_string(),
         };
         let (entry_tq, entry_model_tag) =
             encode_memory_vector(&tq_codec, model_opt.as_deref(), &combined);
@@ -452,8 +475,14 @@ impl SqliteStore {
                 &new_uri,
                 "Superseded by newer typed memory",
             );
+            let _ = self.bump_memory_revision_incremental_delete(old_id);
         }
-        self.bump_memory_revision();
+        self.bump_memory_revision_incremental_upsert(
+            &entry.id,
+            &entry.scope,
+            &entry_model_tag,
+            &entry_tq,
+        );
         let verdict = match superseded_prev_id.is_some() {
             true => zenko_core::MemoryDedupVerdict::Supersede,
             false => zenko_core::MemoryDedupVerdict::Create,
@@ -569,7 +598,7 @@ impl SqliteStore {
 
         let existing_opt: Option<(MemoryEntry, SourceTrust)> = self.with_conn(|conn| {
             let sql = format!(
-                "SELECT {MEMORY_SELECT_COLS}, source_trust
+                "SELECT {MEMORY_SELECT_COLS}
                  FROM memory_entries
                  WHERE scope = ?1 AND claim_key = ?2 AND archived = 0 AND valid_until IS NULL
                  ORDER BY COALESCE(valid_from, created_at) DESC
@@ -577,12 +606,8 @@ impl SqliteStore {
             );
             conn.query_row(&sql, params![norm_scope, canonical_key], |r| {
                 let entry = row_to_memory(r)?;
-                let trust_s = r
-                    .get::<_, Option<String>>("source_trust")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default();
-                Ok((entry, SourceTrust::parse(&trust_s)))
+                let trust = SourceTrust::parse(&entry.source_trust);
+                Ok((entry, trust))
             })
             .optional()
         })?;
@@ -671,6 +696,7 @@ impl SqliteStore {
                 forget_after: None,
                 forgotten_at: None,
                 forget_reason: None,
+                source_trust: source_trust.as_str().to_string(),
             };
             insert_claim_row(&entry, source_trust, true)?;
             self.bump_memory_revision();
@@ -769,6 +795,7 @@ impl SqliteStore {
                     forget_after: None,
                     forgotten_at: None,
                     forget_reason: None,
+                    source_trust: source_trust.as_str().to_string(),
                 };
                 insert_claim_row(&new_entry, source_trust, true)?;
                 self.bump_memory_revision();
@@ -820,6 +847,7 @@ impl SqliteStore {
                     forget_after: None,
                     forgotten_at: None,
                     forget_reason: None,
+                    source_trust: source_trust.as_str().to_string(),
                 };
                 insert_claim_row(&disputed, source_trust, false)?;
                 self.bump_memory_revision();
@@ -881,6 +909,7 @@ impl SqliteStore {
                     forget_after: None,
                     forgotten_at: None,
                     forget_reason: None,
+                    source_trust: source_trust.as_str().to_string(),
                 };
                 insert_claim_row(&conflicting, source_trust, true)?;
                 self.bump_memory_revision();
@@ -1038,7 +1067,7 @@ impl SqliteStore {
             Ok(changed)
         })?;
         if n > 0 {
-            self.bump_memory_revision();
+            self.bump_memory_revision_incremental_delete(id);
             let uri = format!("{CONTEXT_URI_SCHEME}memories/{id}");
             let _ = self.invalidate_context_uri_caches(&uri);
         }
@@ -1390,7 +1419,10 @@ impl SqliteStore {
                     }
                 }
 
-                let _ = slab.compact_cold_tier(zenko_core::TURBOQUANT_SLAB_HOT_CAPACITY);
+                let _ = slab.compact_cold_tier_by_leverage(
+                    zenko_core::TURBOQUANT_SLAB_HOT_CAPACITY,
+                    &[],
+                );
                 if let Ok(mut guard) = self.vector_slab.lock() {
                     *guard = Some(slab);
                 }
@@ -1573,6 +1605,110 @@ impl SqliteStore {
         }
 
         Ok(scored)
+    }
+
+    /// MemKernel-style MVCC Cold History lookup: runs active `search_memory_hybrid_opts` PLUS
+    /// recalls matching explicitly-superseded historical rows (`archived = 1`, `valid_until IS NOT NULL`,
+    /// `forgotten_at IS NULL`, non-tombstone) discounted by `MVCC_SUPERSEDED_COARSE_PENALTY` and
+    /// annotated with `[SUPERSEDED on YYYY-MM-DD]` so historical change queries see both live and
+    /// prior values without polluting normal active searches.
+    pub fn search_memory_with_mvcc_history(
+        &self,
+        query: &str,
+        project_scope: Option<&str>,
+        include_global: bool,
+        workspace_dir: Option<&Path>,
+        limit: usize,
+    ) -> Result<Vec<ScoredMemoryHit>> {
+        let cap = limit.clamp(1, 50);
+        let mut hits = self.search_memory_hybrid_opts(
+            query,
+            project_scope,
+            include_global,
+            workspace_dir,
+            cap,
+            0.0,
+            false,
+        )?;
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(hits);
+        }
+
+        let q_terms = crate::algorithms::filter_query_terms(trimmed);
+        if q_terms.is_empty() {
+            return Ok(hits);
+        }
+        let archived_rows: Vec<MemoryEntry> = self.with_conn(|conn| {
+            let mut sql = format!(
+                "SELECT {MEMORY_SELECT_COLS}
+                 FROM memory_entries
+                 WHERE archived = 1 AND valid_until IS NOT NULL AND forgotten_at IS NULL
+                   AND kind != ?"
+            );
+            let mut binds: Vec<rusqlite::types::Value> = vec![rusqlite::types::Value::Text(
+                MEMORY_KIND_SUPPRESSION_TOMBSTONE.to_string(),
+            )];
+            match (project_scope, include_global) {
+                (Some(ps), true) => {
+                    sql.push_str(" AND (scope = ? OR scope = ?)");
+                    binds.push(rusqlite::types::Value::Text(ps.to_string()));
+                    binds.push(rusqlite::types::Value::Text(MEMORY_SCOPE_GLOBAL.to_string()));
+                }
+                (Some(ps), false) => {
+                    sql.push_str(" AND scope = ?");
+                    binds.push(rusqlite::types::Value::Text(ps.to_string()));
+                }
+                (None, false) => {
+                    sql.push_str(" AND scope = ?");
+                    binds.push(rusqlite::types::Value::Text(MEMORY_SCOPE_GLOBAL.to_string()));
+                }
+                (None, true) => {}
+            }
+            sql.push_str(" ORDER BY valid_until DESC LIMIT 48");
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(binds), row_to_memory)?;
+            Ok(rows.flatten().collect())
+        })?;
+
+        let existing_ids: std::collections::HashSet<String> =
+            hits.iter().map(|h| h.entry.id.clone()).collect();
+        let top_active = hits.first().map(|h| h.score).unwrap_or(0.60).max(0.30);
+        for mut entry in archived_rows {
+            if existing_ids.contains(&entry.id) {
+                continue;
+            }
+            let doc_text = format!("{} {}", entry.title, entry.content);
+            let overlap = relaxed_term_overlap(&q_terms, &doc_text);
+            if overlap < MEMORY_RELAXED_MIN_OVERLAP {
+                continue;
+            }
+            let date_str = entry
+                .valid_until
+                .or(entry.updated_at)
+                .unwrap_or(entry.created_at)
+                .format("%Y-%m-%d")
+                .to_string();
+            let tag = format!("{}{date_str}] ", zenko_core::MVCC_SUPERSEDED_TAG_PREFIX);
+            if !entry.title.starts_with(zenko_core::MVCC_SUPERSEDED_TAG_PREFIX) {
+                entry.title = format!("{tag}{}", entry.title);
+            }
+            let hist_score =
+                (top_active * overlap - zenko_core::MVCC_SUPERSEDED_COARSE_PENALTY).max(0.05);
+            hits.push(ScoredMemoryHit {
+                entry,
+                score: hist_score,
+                stale_paths: Vec::new(),
+            });
+        }
+
+        hits.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        hits.truncate(cap);
+        Ok(hits)
     }
 
     /// Bi-temporal point-in-time memory recall: returns memories (including superseded historical

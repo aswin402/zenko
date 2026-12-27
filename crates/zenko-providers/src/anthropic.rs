@@ -674,6 +674,8 @@ mod tests {
             cache_salt: None,
             skip_kv_cache_save: false,
             prompt_cache_ttl: None,
+            llama_slot_id: None,
+            llama_n_keep: None,
         };
 
         let body = build_anthropic_request_body(&req);

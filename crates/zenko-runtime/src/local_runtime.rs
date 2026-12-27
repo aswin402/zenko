@@ -26,13 +26,15 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
-    KILL_BIN_UNIX, LOCAL_RUNTIME_HEALTH_POLL_INITIAL_MS, LOCAL_RUNTIME_HEALTH_POLL_MAX_MS,
-    LOCAL_RUNTIME_IDLE_CHECK_INTERVAL_SECS, LOCAL_RUNTIME_MAX_LOG_LINES,
+    KILL_BIN_UNIX, LLAMA_CPP_SLOTS_DEFAULT_COUNT, LLAMA_CPP_SLOTS_MAX_COUNT,
+    LOCAL_RUNTIME_CPU_AFFINITY_BIN, LOCAL_RUNTIME_HEALTH_POLL_INITIAL_MS,
+    LOCAL_RUNTIME_HEALTH_POLL_MAX_MS, LOCAL_RUNTIME_IDLE_CHECK_INTERVAL_SECS,
+    LOCAL_RUNTIME_MAX_LOG_LINES, LOCAL_RUNTIME_MEMINFO_PATH, LOCAL_RUNTIME_MIN_FREE_RAM_MIB_FLOOR,
     LOCAL_RUNTIME_PORT_RELEASE_WAIT_MS, LOCAL_RUNTIME_PROBE_TIMEOUT_MS,
     LOCAL_RUNTIME_SIGKILL_WAIT_MS, LOCAL_RUNTIME_STOP_GRACE_MS, LocalModelRuntimeConfig,
-    LocalRuntimeSnapshot, LocalRuntimeStateKind, LogChannel, LogDirection,
-    LogStatusTone, Result, SAFE_SHELL_ENV_KEYS, SHELL_BIN_BASH_UNIX, SHELL_BIN_UNIX, ZenkoConfig,
-    ZenkoError, emit_hono_line, expand_tilde, find_provider, is_loopback_http_url,
+    LocalRuntimeSnapshot, LocalRuntimeStateKind, LogChannel, LogDirection, LogStatusTone,
+    PROVIDER_ID_LLAMA_CPP, Result, SAFE_SHELL_ENV_KEYS, SHELL_BIN_BASH_UNIX, SHELL_BIN_UNIX,
+    ZenkoConfig, ZenkoError, emit_hono_line, expand_tilde, find_provider, is_loopback_http_url,
 };
 
 struct ManagedChild {
@@ -57,6 +59,7 @@ struct SupervisorInner {
     last_used_mono: Option<Instant>,
     last_error: Option<String>,
     idle_unload_secs: u64,
+    active_slot_count: usize,
     log_ring: VecDeque<String>,
 }
 
@@ -80,6 +83,7 @@ impl SupervisorInner {
         self.started_at = None;
         self.last_used_mono = None;
         self.idle_unload_secs = 0;
+        self.active_slot_count = LLAMA_CPP_SLOTS_DEFAULT_COUNT;
     }
 
     fn to_snapshot(&self, entries: &[LocalModelRuntimeConfig]) -> LocalRuntimeSnapshot {
@@ -141,6 +145,19 @@ impl LocalRuntimeSupervisor {
             g.last_used_at = Some(Utc::now());
             g.last_used_mono = Some(Instant::now());
         }
+    }
+
+    /// Returns the discovered or configured parallel KV slot count (`-np`) for the active local
+    /// `llama-server` (always clamped to `1..=LLAMA_CPP_SLOTS_MAX_COUNT`).
+    pub fn active_llama_slot_count(&self) -> usize {
+        self.inner
+            .read()
+            .ok()
+            .map(|g| {
+                g.active_slot_count
+                    .clamp(LLAMA_CPP_SLOTS_DEFAULT_COUNT, LLAMA_CPP_SLOTS_MAX_COUNT)
+            })
+            .unwrap_or(LLAMA_CPP_SLOTS_DEFAULT_COUNT)
     }
 
     fn emit_sys_log(&self, detail: &str, badge: &str, tone: LogStatusTone, meta: Option<&str>) {
@@ -206,6 +223,7 @@ impl LocalRuntimeSupervisor {
                     .any(|m| m.eq_ignore_ascii_case(entry.model_id.trim()));
             if matches_requested {
                 let resolved = resolve_preferred_model_id(entry, &live_models);
+                let discovered_slots = resolve_llama_slot_count(&self.http, entry).await;
                 let now = Utc::now();
                 if let Ok(mut g) = self.inner.write() {
                     g.status = LocalRuntimeStateKind::Attached;
@@ -221,6 +239,7 @@ impl LocalRuntimeSupervisor {
                     g.last_used_mono = Some(Instant::now());
                     g.last_error = None;
                     g.idle_unload_secs = entry.idle_unload_secs;
+                    g.active_slot_count = discovered_slots;
                 }
                 self.emit_sys_log(
                     &format!("attached to existing local server for `{}`", entry.label),
@@ -241,7 +260,19 @@ impl LocalRuntimeSupervisor {
             }
         }
 
-        // 4. Spawn managed local server command/script
+        // 4. Preflight host RAM headroom check (StrideKV/FreeKV-style `/proc/meminfo` OOM guard)
+        let required_ram_mib = entry
+            .min_available_ram_mib
+            .unwrap_or(LOCAL_RUNTIME_MIN_FREE_RAM_MIB_FLOOR);
+        if required_ram_mib > 0
+            && let Err(msg) = check_host_ram_headroom(required_ram_mib)
+        {
+            self.set_failed_state(entry, msg.clone());
+            self.emit_sys_log(&msg, "local", LogStatusTone::Err, Some("ram-preflight"));
+            return Err(ZenkoError::Provider(msg));
+        }
+
+        // 5. Spawn managed local server command/script
         let cmd_text = entry.command.trim();
         if cmd_text.is_empty() {
             let msg = format!(
@@ -352,6 +383,7 @@ impl LocalRuntimeSupervisor {
         match ready_models {
             Ok(live_models) => {
                 let resolved = resolve_preferred_model_id(entry, &live_models);
+                let discovered_slots = resolve_llama_slot_count(&self.http, entry).await;
                 {
                     let mut slot = self.managed_child.lock().await;
                     *slot = Some(ManagedChild {
@@ -368,10 +400,12 @@ impl LocalRuntimeSupervisor {
                     g.last_used_at = Some(ready_at);
                     g.last_used_mono = Some(Instant::now());
                     g.last_error = None;
+                    g.active_slot_count = discovered_slots;
                     g.push_log(format!(
-                        "[zenko] ready: {} (pid={})",
+                        "[zenko] ready: {} (pid={}, kv_slots={})",
                         entry.base_url,
-                        pid.map(|p| p.to_string()).unwrap_or_else(|| "?".into())
+                        pid.map(|p| p.to_string()).unwrap_or_else(|| "?".into()),
+                        discovered_slots
                     ));
                 }
                 self.emit_sys_log(
@@ -746,12 +780,78 @@ fn resolve_preferred_model_id(
     live_models.first().cloned()
 }
 
+async fn resolve_llama_slot_count(client: &Client, entry: &LocalModelRuntimeConfig) -> usize {
+    if let Some(explicit) = entry.kv_slot_count
+        && explicit > 0
+    {
+        return (explicit as usize).clamp(LLAMA_CPP_SLOTS_DEFAULT_COUNT, LLAMA_CPP_SLOTS_MAX_COUNT);
+    }
+    if entry.provider.eq_ignore_ascii_case(PROVIDER_ID_LLAMA_CPP)
+        && let Some(probed) =
+            zenko_providers::discovery::probe_llama_cpp_slot_count(client, &entry.base_url).await
+    {
+        return probed.clamp(LLAMA_CPP_SLOTS_DEFAULT_COUNT, LLAMA_CPP_SLOTS_MAX_COUNT);
+    }
+    LLAMA_CPP_SLOTS_DEFAULT_COUNT
+}
+
+/// Zero-regex parser for Linux `/proc/meminfo` extracting `MemAvailable` in MiB.
+pub fn parse_proc_meminfo_available_mib(raw: &str) -> Option<u64> {
+    for line in raw.lines() {
+        let Some(rest) = line.strip_prefix("MemAvailable:") else {
+            continue;
+        };
+        let kib = rest
+            .split_ascii_whitespace()
+            .next()
+            .and_then(|tok| tok.parse::<u64>().ok())?;
+        return Some(kib / 1024);
+    }
+    None
+}
+
+fn check_host_ram_headroom(min_mib: u64) -> std::result::Result<Option<u64>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(raw) = std::fs::read_to_string(LOCAL_RUNTIME_MEMINFO_PATH) else {
+            return Ok(None);
+        };
+        let Some(avail_mib) = parse_proc_meminfo_available_mib(&raw) else {
+            return Ok(None);
+        };
+        if avail_mib < min_mib {
+            return Err(format!(
+                "Host RAM headroom preflight failed: only {avail_mib} MiB MemAvailable (< required floor {min_mib} MiB). Free memory or lower `--ctx-size`/`min_available_ram_mib` before launching."
+            ));
+        }
+        Ok(Some(avail_mib))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = min_mib;
+        Ok(None)
+    }
+}
+
 fn build_local_runtime_command(entry: &LocalModelRuntimeConfig) -> Command {
     let shell_bin = match Path::new(SHELL_BIN_BASH_UNIX).is_file() {
         true => SHELL_BIN_BASH_UNIX,
         false => SHELL_BIN_UNIX,
     };
-    let mut cmd = Command::new(shell_bin);
+    let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|raw| std::env::split_paths(&raw).collect())
+        .unwrap_or_default();
+    let use_taskset = cfg!(target_os = "linux")
+        && entry.validated_cpu_affinity().is_some()
+        && zenko_memory::find_binary_on_path(LOCAL_RUNTIME_CPU_AFFINITY_BIN, &path_dirs).is_some();
+    let mut cmd = match (use_taskset, entry.validated_cpu_affinity()) {
+        (true, Some(affinity)) => {
+            let mut c = Command::new(LOCAL_RUNTIME_CPU_AFFINITY_BIN);
+            c.arg("-c").arg(affinity).arg(shell_bin);
+            c
+        }
+        _ => Command::new(shell_bin),
+    };
     cmd.arg("-c")
         .arg(entry.command.trim())
         .stdin(Stdio::null())
@@ -891,6 +991,9 @@ mod tests {
             startup_timeout_secs: 15,
             idle_unload_secs: 0,
             stop_on_switch: true,
+            kv_slot_count: None,
+            min_available_ram_mib: None,
+            cpu_affinity: None,
         }
     }
 
@@ -911,9 +1014,33 @@ mod tests {
             startup_timeout_secs: 10,
             idle_unload_secs: 0,
             stop_on_switch: true,
+            kv_slot_count: None,
+            min_available_ram_mib: None,
+            cpu_affinity: None,
         };
         let err = sup.start_entry(&bad, &[bad.clone()]).await.expect_err("must reject remote");
         assert!(matches!(err, ZenkoError::PolicyDenied(_)));
+    }
+
+    #[test]
+    fn meminfo_parser_and_cpu_affinity_and_slot_assignment_are_deterministic() {
+        let sample = "MemTotal:       32768000 kB\nMemFree:         2048000 kB\nMemAvailable:   16384000 kB\n";
+        assert_eq!(parse_proc_meminfo_available_mib(sample), Some(16_000));
+        assert_eq!(parse_proc_meminfo_available_mib("MemTotal: 100 kB\n"), None);
+
+        let mut e = make_entry("slot-test", 18080, "m");
+        e.cpu_affinity = Some("0-7,16-23".into());
+        assert_eq!(e.validated_cpu_affinity(), Some("0-7,16-23"));
+        e.cpu_affinity = Some("0-7; rm -rf /".into());
+        assert_eq!(e.validated_cpu_affinity(), None);
+
+        let s_a = zenko_core::compute_deterministic_llama_slot("sess_alpha", 4);
+        let s_b = zenko_core::compute_deterministic_llama_slot("sess_alpha", 4);
+        assert_eq!(s_a, s_b);
+        assert!((0..4).contains(&s_a));
+        assert_eq!(zenko_core::compute_deterministic_llama_slot("sess_alpha", 1), 0);
+        assert_eq!(zenko_core::compute_llama_n_keep(1500, 8192), Some(1500));
+        assert_eq!(zenko_core::compute_llama_n_keep(6000, 8192), Some(3686));
     }
 
     #[tokio::test]

@@ -6626,3 +6626,73 @@ pub const MOTIF_MAX_STATES: usize = 50_000;
 pub const MEMORY_BRANCHES_FILE: &str = "memory_branches.json";
 pub const MEMORY_MAX_BRANCHES: usize = 32;
 pub const CAUSAL_TRACE_MAX_DEPTH: usize = 24;
+
+// -----------------------------------------------------------------------------
+// Wave 7 (MemKernel + StrideKV): Native llama.cpp KV Protocol, Authority Ring,
+// Hard-Literal Provenance, Strided Working-Set Reuse, Log-Det & Cholesky Leverage
+// -----------------------------------------------------------------------------
+
+/// P1: Native `llama.cpp` / `ik_llama.cpp` KV-cache, slot affinity & RAM preflight constants.
+pub const LLAMA_CPP_FIELD_CACHE_PROMPT: &str = "cache_prompt";
+pub const LLAMA_CPP_FIELD_ID_SLOT: &str = "id_slot";
+pub const LLAMA_CPP_FIELD_N_KEEP: &str = "n_keep";
+pub const LLAMA_CPP_SLOTS_PATH: &str = "/slots";
+pub const LLAMA_CPP_SLOTS_DEFAULT_COUNT: usize = 1;
+pub const LLAMA_CPP_SLOTS_MAX_COUNT: usize = 64;
+pub const LLAMA_CPP_N_KEEP_MIN_TOKENS: u32 = 128;
+pub const LLAMA_CPP_N_KEEP_MAX_RATIO: f64 = 0.45;
+pub const LOCAL_RUNTIME_MEMINFO_PATH: &str = "/proc/meminfo";
+pub const LOCAL_RUNTIME_MIN_FREE_RAM_MIB_FLOOR: u64 = 512;
+pub const LOCAL_RUNTIME_CPU_AFFINITY_BIN: &str = "taskset";
+
+/// P2: Kernel-enforced `User > VerifiedTool > UntrustedTool > Assistant` authority ring
+/// & read-time anti-crowding cap (MemKernel U > T > A).
+pub const MEMORY_AUTHORITY_RANK_USER: u8 = 4;
+pub const MEMORY_AUTHORITY_RANK_VERIFIED_TOOL: u8 = 3;
+pub const MEMORY_AUTHORITY_RANK_UNTRUSTED_TOOL: u8 = 2;
+pub const MEMORY_AUTHORITY_RANK_ASSISTANT: u8 = 1;
+pub const MEMORY_ASSISTANT_CROWDING_DIVISOR: usize = 3;
+
+/// P3: Zero-regex Hard-Literal Provenance Guard + Chronological & Lossless Dream Merge Guards.
+pub const HARD_LITERAL_MIN_DIGITS: usize = 3;
+pub const HARD_LITERAL_CALENDAR_YEAR_MIN: i32 = 1900;
+pub const HARD_LITERAL_CALENDAR_YEAR_MAX: i32 = 2100;
+pub const HARD_LITERAL_CALENDAR_ANCHOR_TOLERANCE_YEARS: i32 = 5;
+pub const DREAM_LOSSLESS_MERGE_MIN_LENGTH_RATIO: f64 = 0.65;
+
+/// P4: Periodic Strided Context Working-Set Reuse (`t mod s == 0`) & local `n_ctx` tail scaling.
+pub const CONTEXT_STRIDE_DEFAULT: usize = 2;
+pub const CONTEXT_TAIL_LOCAL_MAX_RATIO: f64 = 0.22;
+pub const CONTEXT_TAIL_MIN_TOKENS: usize = 600;
+pub const CONTEXT_DENSE_FALLBACK_RATIO: f64 = 0.30;
+
+/// P5: Epistemic Zero-Inject Gate, Rank-1 Woodbury Log-Det Diversity & MVCC Cold History.
+pub const CONTEXT_ZERO_INJECT_MIN_SCORE: f64 = 0.24;
+pub const LOGDET_TAU: f64 = 0.14;
+pub const LOGDET_GAMMA: f64 = 6.0;
+pub const MVCC_SUPERSEDED_COARSE_PENALTY: f64 = 0.15;
+pub const MVCC_SUPERSEDED_TAG_PREFIX: &str = "[SUPERSEDED on ";
+/// Declarative historical/change query cues triggering MVCC superseded cold-history lookup.
+pub const MEMORY_HISTORY_QUERY_CUES: &[&str] = &[
+    "before",
+    "previously",
+    "previous",
+    "used to",
+    "changed from",
+    "old value",
+    "old limit",
+    "originally",
+    "earlier",
+    "superseded",
+    "history",
+    "prior",
+];
+
+/// P6: Rate-Distortion Cholesky Leave-One-Out Semantic Leverage (`TurboQuantSlab` hot/cold).
+pub const CHOLESKY_LEVERAGE_ALPHA: f64 = 2.0;
+pub const CHOLESKY_LEVERAGE_STRUCT_BETA: f64 = 0.50;
+pub const CHOLESKY_LEVERAGE_MAX_DIM: usize = 64;
+pub const CHOLESKY_LEVERAGE_RECENCY_HALF_LIFE_DAYS: f64 = 30.0;
+
+/// P7: Synchronized multi-subagent shared-prefix epoch barriers.
+pub const SUBAGENT_EPOCH_STRIDE_DEFAULT: u64 = 2;

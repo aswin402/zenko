@@ -110,6 +110,9 @@ pub struct SubagentSupervisor {
     state: Arc<Mutex<SupervisorState>>,
     /// Monotonic generation counter preventing stale exit cleanup from clobbering a killed or resumed run.
     next_gen: AtomicU64,
+    /// StrideKV-style synchronized shared-prefix epoch preventing staggered multi-subagent
+    /// cache-invalidation storms (`1 - (1 - p)^B` batch amplification) on shared local servers.
+    shared_prefix_epoch: AtomicU64,
     /// Keeps completed worktree handles so parent/user can inspect diff, merge, or discard after completion.
     worktrees: Mutex<HashMap<String, WorktreeHandle>>,
     /// Preserves each subagent's narrowed capability lattice across `resume_subagent` / `interrupt`
@@ -120,6 +123,39 @@ pub struct SubagentSupervisor {
 impl SubagentSupervisor {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Returns the current synchronized shared-prefix epoch observed by all active sibling subagents.
+    pub fn current_shared_prefix_epoch(&self) -> u64 {
+        self.shared_prefix_epoch.load(Ordering::Acquire)
+    }
+
+    /// Advances the shared prefix epoch strictly on synchronized stride boundaries
+    /// (`step % stride == 0`), keeping all parallel subagents locked to the same shared catalog
+    /// epoch between barriers to avoid batch-level prefill amplification on `llama-server --parallel`.
+    pub fn advance_shared_prefix_epoch_strided(&self, step: u64, stride: u64) -> (u64, bool) {
+        let s = stride.max(1);
+        match step.is_multiple_of(s) {
+            true => (
+                self.shared_prefix_epoch.fetch_add(1, Ordering::AcqRel) + 1,
+                true,
+            ),
+            false => (self.shared_prefix_epoch.load(Ordering::Acquire), false),
+        }
+    }
+
+    /// StrideKV analytical batch-level correction amplification probability `1 - (1 - p)^B`
+    /// when `B` distinct parallel subagents trigger independent unaligned cache refreshes with
+    /// per-request probability `p`.
+    pub fn compute_distinct_batch_amplification_prob(
+        per_request_p: f64,
+        batch_size: usize,
+    ) -> f64 {
+        if batch_size == 0 {
+            return 0.0;
+        }
+        let p = per_request_p.clamp(0.0, 1.0);
+        1.0 - (1.0 - p).powi(i32::try_from(batch_size).unwrap_or(i32::MAX))
     }
 
     pub fn active_count(&self) -> usize {
@@ -2219,5 +2255,32 @@ mod tests {
         assert!(ensure_subtree_owner(&store, &grand_a.id, &grand_a.id, "merge").is_err());
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn subagent_synchronized_epoch_barrier_and_batch_amplification_math() {
+        let sup = SubagentSupervisor::new();
+        assert_eq!(sup.current_shared_prefix_epoch(), 0);
+        let (e0, adv0) = sup.advance_shared_prefix_epoch_strided(
+            0,
+            zenko_core::SUBAGENT_EPOCH_STRIDE_DEFAULT,
+        );
+        assert!(adv0 && e0 == 1);
+        let (e1, adv1) = sup.advance_shared_prefix_epoch_strided(
+            1,
+            zenko_core::SUBAGENT_EPOCH_STRIDE_DEFAULT,
+        );
+        assert!(!adv1 && e1 == 1);
+        let (e2, adv2) = sup.advance_shared_prefix_epoch_strided(
+            2,
+            zenko_core::SUBAGENT_EPOCH_STRIDE_DEFAULT,
+        );
+        assert!(adv2 && e2 == 2);
+
+        // StrideKV amplification: p=0.14 at B=1 -> 14%; at B=32 -> 99.2% batch stall probability!
+        let p1 = SubagentSupervisor::compute_distinct_batch_amplification_prob(0.14, 1);
+        let p32 = SubagentSupervisor::compute_distinct_batch_amplification_prob(0.14, 32);
+        assert!((p1 - 0.14).abs() < 1e-9);
+        assert!(p32 > 0.99, "p32={p32}");
     }
 }

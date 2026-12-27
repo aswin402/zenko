@@ -350,6 +350,9 @@ mod tests {
             startup_timeout_secs: 60,
             idle_unload_secs: 0,
             stop_on_switch: true,
+            kv_slot_count: None,
+            min_available_ram_mib: None,
+            cpu_affinity: None,
         });
 
         // Foreign local launcher ID & GGUF filename are rejected immediately even before catalog loads.

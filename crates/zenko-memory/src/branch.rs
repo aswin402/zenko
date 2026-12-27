@@ -755,6 +755,7 @@ mod tests {
             forget_after: None,
             forgotten_at: None,
             forget_reason: None,
+            source_trust: "agent_inferred".into(),
         }
     }
 

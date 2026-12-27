@@ -1084,6 +1084,8 @@ async fn execute_dream_stages(
         cache_salt: None,
         skip_kv_cache_save: false,
         prompt_cache_ttl: None,
+        llama_slot_id: None,
+        llama_n_keep: None,
     };
 
     let llm_out = tokio::time::timeout(std::time::Duration::from_secs(60), async {
@@ -1160,10 +1162,23 @@ async fn execute_dream_stages(
         std::collections::BTreeSet::new();
     for obsolete_id in parsed.archive_ids.into_iter().take(16) {
         let trimmed = obsolete_id.trim();
-        if !trimmed.is_empty()
-            && !tombstone_ids.contains(trimmed)
-            && runtime.store.archive_memory(trimmed).unwrap_or(false)
+        if trimmed.is_empty() || tombstone_ids.contains(trimmed) {
+            continue;
+        }
+        // Kernel Authority Lock: Dream background passes cannot archive immutable or
+        // human-spec / user-rule memories via blind `archive_ids`.
+        if let Ok(Some(existing)) = runtime.store.get_memory(trimmed)
+            && !zenko_memory::can_supersede_memory(
+                zenko_memory::SourceTrust::AgentInferred.as_str(),
+                MemoryKind::Project.as_str(),
+                &existing.source_trust,
+                existing.kind.as_str(),
+                existing.immutable,
+            )
         {
+            continue;
+        }
+        if runtime.store.archive_memory(trimmed).unwrap_or(false) {
             rec.memories_archived += 1;
             let old_uri = format!("{}memories/{trimmed}", zenko_core::CONTEXT_URI_SCHEME);
             let _ = runtime.store.mark_tier_uri_and_ancestors_dirty(&old_uri);
@@ -1187,6 +1202,22 @@ async fn execute_dream_stages(
         // Base64 smuggling, or compositional hijack directives before persistence.
         if !zenko_core::screen_text_with_mind(&mem.title).allowed
             || !zenko_core::screen_text_with_mind(&mem.content).allowed
+        {
+            continue;
+        }
+        // Hard-Literal Provenance Guard (MemKernel P3): reject Dream-extracted memories containing
+        // ungrounded ports, versions, error codes, or file paths absent from session transcripts
+        // and orientation memories (with ±5-year calendar anchor tolerance).
+        let candidate_full = format!("{} {}", mem.title, mem.content);
+        if !zenko_memory::verify_hard_literal_provenance(
+            &candidate_full,
+            &[
+                transcript.as_str(),
+                orientation_block.as_str(),
+                today_iso.as_str(),
+            ],
+        )
+        .allowed
         {
             continue;
         }
@@ -1220,17 +1251,47 @@ async fn execute_dream_stages(
                 false => Some(scope.as_str()),
             };
             let include_global = scope == MEMORY_SCOPE_GLOBAL;
-            if let Ok(old_hits) =
+            if let Ok(mut old_hits) =
                 runtime
                     .store
                     .search_memory_hybrid(sup_q, scope_arg, include_global, None, 2)
             {
-                for old in old_hits {
-                    if old.entry.scope == scope
-                        && runtime.store.archive_memory(&old.entry.id).unwrap_or(false)
-                    {
-                        rec.memories_archived += 1;
-                        superseded_old_ids.push(old.entry.id);
+                // Chronological Freshness Guard: never archive newer entries if the proposed fact
+                // reverts to literals exclusive to an older sibling.
+                old_hits.sort_by(|a, b| a.entry.created_at.cmp(&b.entry.created_at));
+                let freshness_ok = match old_hits.len() {
+                    0 | 1 => true,
+                    _ => {
+                        let newest = &old_hits[old_hits.len() - 1].entry;
+                        let older_texts: Vec<String> = old_hits[..old_hits.len() - 1]
+                            .iter()
+                            .map(|h| format!("{} {}", h.entry.title, h.entry.content))
+                            .collect();
+                        let older_refs: Vec<&str> =
+                            older_texts.iter().map(String::as_str).collect();
+                        let newest_text = format!("{} {}", newest.title, newest.content);
+                        zenko_memory::check_chronological_supersede_freshness(
+                            &older_refs,
+                            &newest_text,
+                            &candidate_full,
+                        )
+                    }
+                };
+                if freshness_ok {
+                    for old in old_hits {
+                        if old.entry.scope == scope
+                            && zenko_memory::can_supersede_memory(
+                                zenko_memory::SourceTrust::AgentInferred.as_str(),
+                                kind.as_str(),
+                                &old.entry.source_trust,
+                                old.entry.kind.as_str(),
+                                old.entry.immutable,
+                            )
+                            && runtime.store.archive_memory(&old.entry.id).unwrap_or(false)
+                        {
+                            rec.memories_archived += 1;
+                            superseded_old_ids.push(old.entry.id);
+                        }
                     }
                 }
             }

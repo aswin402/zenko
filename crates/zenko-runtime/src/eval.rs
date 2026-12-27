@@ -463,6 +463,76 @@ pub fn run_self_improvement_eval(
     })
 }
 
+/// StrideKV Distinct-Batch Amplification vs. Synchronized Periodic Stride Benchmark report.
+/// Evaluates `batch_size` *distinct* (non-replicated!) deterministic sessions over `steps` tool
+/// iterations so batch-level OR-gate amplification is measured honestly rather than masked.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DistinctBatchStrideBenchReport {
+    pub batch_size: usize,
+    pub steps: usize,
+    pub stride: usize,
+    pub per_request_drift_prob: f64,
+    pub theoretical_adaptive_stall_rate: f64,
+    pub empirical_adaptive_stall_rate: f64,
+    pub strided_refresh_rate: f64,
+    pub retrieval_reduction_ratio: f64,
+}
+
+/// Deterministic zero-RNG distinct-batch simulation comparing unaligned per-request adaptive
+/// triggers against StrideKV batch-synchronized periodic stride `t mod s == 0`.
+pub fn benchmark_distinct_batch_strided_reuse(
+    batch_size: usize,
+    steps: usize,
+    stride: usize,
+    per_request_drift_prob: f64,
+) -> DistinctBatchStrideBenchReport {
+    let b = batch_size.max(1);
+    let total_steps = steps.max(1);
+    let s = stride.max(1);
+    let p = per_request_drift_prob.clamp(0.0, 1.0);
+    let threshold = (p * (u32::MAX as f64)) as u32;
+
+    let mut adaptive_stalls = 0usize;
+    let mut strided_refreshes = 0usize;
+    for step in 0..total_steps {
+        let mut any_req_drifted = false;
+        for req_idx in 0..b {
+            // SplitMix64 hash over distinct `(req_idx, step)` — never replicated across batch!
+            let mut z = ((req_idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+                ^ ((step as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9))
+                ^ 0x94D0_49BB_1331_11EB;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            let sample = ((z ^ (z >> 31)) & 0xFFFF_FFFF) as u32;
+            if sample < threshold {
+                any_req_drifted = true;
+                break;
+            }
+        }
+        if any_req_drifted {
+            adaptive_stalls += 1;
+        }
+        if crate::prefix_cache::should_refresh_working_set(step, step > 0, s, false) {
+            strided_refreshes += 1;
+        }
+    }
+
+    let empirical_adaptive = (adaptive_stalls as f64) / (total_steps as f64);
+    let strided_rate = (strided_refreshes as f64) / (total_steps as f64);
+    let theoretical =
+        crate::agents::SubagentSupervisor::compute_distinct_batch_amplification_prob(p, b);
+    DistinctBatchStrideBenchReport {
+        batch_size: b,
+        steps: total_steps,
+        stride: s,
+        per_request_drift_prob: p,
+        theoretical_adaptive_stall_rate: theoretical,
+        empirical_adaptive_stall_rate: empirical_adaptive,
+        strided_refresh_rate: strided_rate,
+        retrieval_reduction_ratio: (1.0 - strided_rate).clamp(0.0, 1.0),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -605,5 +675,19 @@ mod tests {
         assert!(!report.recommendations.is_empty());
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn distinct_batch_stride_benchmark_exposes_adaptive_amplification_and_strided_savings() {
+        let rep = benchmark_distinct_batch_strided_reuse(16, 200, 2, 0.15);
+        assert!(
+            rep.empirical_adaptive_stall_rate > 0.80,
+            "B=16 distinct batch with p=0.15 must show high adaptive stall amplification: {rep:?}"
+        );
+        assert!(
+            (rep.strided_refresh_rate - 0.50).abs() <= 0.01,
+            "s=2 periodic stride must refresh exactly 50% of steps: {rep:?}"
+        );
+        assert!(rep.strided_refresh_rate < rep.empirical_adaptive_stall_rate);
     }
 }

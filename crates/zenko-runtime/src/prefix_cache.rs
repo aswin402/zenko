@@ -101,6 +101,11 @@ struct SessionPrefixState {
     dtaci: crate::control_math::DtAciController,
     /// Online BOCPD token-burn regime-shift detector (Adams & MacKay 2007).
     bocpd: crate::control_math::BocpdChangePointDetector,
+    /// StrideKV-style periodic working-set slot ordering (`prev_keys`) + stride step counter
+    /// + cached rendered block so off-stride tool steps preserve 100% KV prefix stability.
+    working_set_keys: Vec<String>,
+    working_set_stride_step: usize,
+    working_set_cached_block: Option<String>,
 }
 
 impl Default for SessionPrefixState {
@@ -129,6 +134,9 @@ impl Default for SessionPrefixState {
             monotonic_step: 0,
             dtaci: crate::control_math::DtAciController::default(),
             bocpd: crate::control_math::BocpdChangePointDetector::default(),
+            working_set_keys: Vec::new(),
+            working_set_stride_step: 0,
+            working_set_cached_block: None,
         }
     }
 }
@@ -644,6 +652,64 @@ impl SessionPrefixTracker {
                 })
             })
             .unwrap_or((0.90, 0.0, false))
+    }
+
+    /// StrideKV-style periodic working-set reuse gate (`t mod s == 0`, broken immediately on
+    /// `BOCPD` regime shift or explicit `force_refresh`): returns `(should_refresh, cached_block)`.
+    pub fn decide_working_set_stride(
+        &self,
+        session_id: &str,
+        stride: usize,
+        force_refresh: bool,
+    ) -> (bool, Option<String>) {
+        let Ok(mut guard) = self.inner.lock() else {
+            return (true, None);
+        };
+        guard.touch(session_id);
+        let state = guard.sessions.entry(session_id.to_string()).or_default();
+        let initialized = !state.working_set_keys.is_empty() || state.working_set_cached_block.is_some();
+        let bocpd_shifted = state.bocpd.last_observation().regime_shifted;
+        let step = state.working_set_stride_step;
+        state.working_set_stride_step = state.working_set_stride_step.saturating_add(1);
+        let refresh =
+            force_refresh || should_refresh_working_set(step, initialized, stride, bocpd_shifted);
+        match refresh {
+            true => (true, None),
+            false => (false, state.working_set_cached_block.clone()),
+        }
+    }
+
+    /// Reorders `new_items` using StrideKV hit-compaction (`reorder_keys_and_mixed_offsets`):
+    /// retained keys stay in their exact ascending previous prefix slot order and newly retrieved
+    /// misses append strictly at the end, maximizing longest-common-prefix KV reuse.
+    pub fn compact_working_set_items<T, F>(
+        &self,
+        session_id: &str,
+        items: Vec<T>,
+        key_fn: F,
+    ) -> Vec<T>
+    where
+        F: Fn(&T) -> &str,
+    {
+        let Ok(mut guard) = self.inner.lock() else {
+            return items;
+        };
+        guard.touch(session_id);
+        let state = guard.sessions.entry(session_id.to_string()).or_default();
+        let compacted = compact_working_set_preserving_prefix(&state.working_set_keys, items, &key_fn);
+        state.working_set_keys = compacted.iter().map(|it| key_fn(it).to_string()).collect();
+        guard.evict_if_needed();
+        compacted
+    }
+
+    /// Stores the latest rendered working-set block for off-stride reuse.
+    pub fn record_working_set_block(&self, session_id: &str, block: Option<String>) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.touch(session_id);
+            let state = guard.sessions.entry(session_id.to_string()).or_default();
+            state.working_set_cached_block = block;
+            guard.evict_if_needed();
+        }
     }
 
     /// Checks whether a large read-only file/OKF output is already verbatim inside the active
@@ -1787,6 +1853,53 @@ fn match_rfc4122_uuid(b: &[u8], i: usize) -> Option<usize> {
     Some(36)
 }
 
+/// StrideKV periodic working-set refresh predicate:
+/// `W_t = Retrieve(q_t)` iff `!initialized || bocpd_regime_shifted || (step % stride == 0)`.
+pub fn should_refresh_working_set(
+    step: usize,
+    initialized: bool,
+    stride: usize,
+    bocpd_regime_shifted: bool,
+) -> bool {
+    let s = stride.max(1);
+    !initialized || bocpd_regime_shifted || step.is_multiple_of(s)
+}
+
+/// StrideKV hit-compaction prefix preservation (`reorder_keys_and_mixed_offsets` analog):
+/// keeps items present in `prev_keys` in ascending prior slot order, then appends newly retrieved
+/// misses in their original order so KV prefix caches retain maximum common prefix length.
+pub fn compact_working_set_preserving_prefix<T, F>(
+    prev_keys: &[String],
+    items: Vec<T>,
+    key_fn: F,
+) -> Vec<T>
+where
+    F: Fn(&T) -> &str,
+{
+    if prev_keys.is_empty() || items.len() <= 1 {
+        return items;
+    }
+    let prev_pos: HashMap<&str, usize> = prev_keys
+        .iter()
+        .enumerate()
+        .map(|(idx, k)| (k.as_str(), idx))
+        .collect();
+
+    let mut hits: Vec<(usize, T)> = Vec::new();
+    let mut misses: Vec<T> = Vec::new();
+    for item in items {
+        match prev_pos.get(key_fn(&item)).copied() {
+            Some(old_slot) => hits.push((old_slot, item)),
+            None => misses.push(item),
+        }
+    }
+    hits.sort_by_key(|(old_slot, _)| *old_slot);
+    let mut out = Vec::with_capacity(hits.len() + misses.len());
+    out.extend(hits.into_iter().map(|(_, it)| it));
+    out.extend(misses);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2090,5 +2203,30 @@ mod tests {
         assert!(alias.len().saturating_mul(2) <= heavily_edited.len());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn stridekv_periodic_working_set_reuse_and_hit_compaction_preserve_prefix() {
+        assert!(should_refresh_working_set(0, false, 2, false));
+        assert!(!should_refresh_working_set(1, true, 2, false));
+        assert!(should_refresh_working_set(2, true, 2, false));
+        // BOCPD regime shift immediately overrides off-stride reuse
+        assert!(should_refresh_working_set(1, true, 2, true));
+
+        // Hit compaction keeps retained keys in ascending prior slot order, appending misses last
+        let prev = vec!["uri://a".into(), "uri://b".into(), "uri://c".into()];
+        let incoming = vec!["uri://new1", "uri://c", "uri://a", "uri://new2"];
+        let compacted = compact_working_set_preserving_prefix(&prev, incoming, |s| s);
+        assert_eq!(compacted, vec!["uri://a", "uri://c", "uri://new1", "uri://new2"]);
+
+        let tracker = SessionPrefixTracker::new();
+        let (r0, c0) = tracker.decide_working_set_stride("s_stride", 2, false);
+        assert!(r0 && c0.is_none());
+        tracker.record_working_set_block("s_stride", Some("<recalled_context>cached</recalled_context>".into()));
+        let (r1, c1) = tracker.decide_working_set_stride("s_stride", 2, false);
+        assert!(!r1);
+        assert_eq!(c1.as_deref(), Some("<recalled_context>cached</recalled_context>"));
+        let (r2, _) = tracker.decide_working_set_stride("s_stride", 2, false);
+        assert!(r2);
     }
 }

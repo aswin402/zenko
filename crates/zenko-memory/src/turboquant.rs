@@ -14,7 +14,9 @@
 //! 5. Asymmetric compressed scoring directly on packed bytes without decompressing `f32` slices.
 
 use crate::algorithms::{is_stopword, tokenize_terms};
+use std::collections::HashSet;
 use zenko_core::{
+    CHOLESKY_LEVERAGE_ALPHA, CHOLESKY_LEVERAGE_MAX_DIM, CHOLESKY_LEVERAGE_STRUCT_BETA,
     TURBOQUANT_BIGRAM_WEIGHT, TURBOQUANT_CHAR_NGRAM_MAX, TURBOQUANT_CHAR_NGRAM_MIN,
     TURBOQUANT_CHAR_NGRAM_WEIGHT, TURBOQUANT_DEFAULT_DIM, TURBOQUANT_FLAG_QJL,
     TURBOQUANT_LLOYD_MAX_2BIT_CENTROIDS, TURBOQUANT_LLOYD_MAX_2BIT_THRESHOLDS,
@@ -389,6 +391,7 @@ pub struct TurboQuantSlab {
     cold_ids: Vec<String>,
     cold_scopes: Vec<String>,
     cold_codes_slab: Vec<u8>,
+    tombstones: HashSet<String>,
 }
 
 impl TurboQuantSlab {
@@ -412,7 +415,73 @@ impl TurboQuantSlab {
             cold_ids: Vec::new(),
             cold_scopes: Vec::new(),
             cold_codes_slab: Vec::new(),
+            tombstones: HashSet::new(),
         }
+    }
+
+    /// Incrementally updates or inserts a single vector in-place without wiping the full slab.
+    pub fn upsert_incremental(
+        &mut self,
+        next_revision: u64,
+        id: String,
+        scope: String,
+        vec: &TurboQuantVector,
+    ) -> bool {
+        if (vec.dim as usize) != self.dim || vec.norm <= f32::EPSILON {
+            return false;
+        }
+        self.tombstones.remove(&id);
+        if let Some(pos) = self.ids.iter().position(|existing| existing == &id)
+            && vec.bits == TurboQuantBits::Bits4
+            && vec.packed_codes.len() == self.code_stride
+        {
+            self.scopes[pos] = scope;
+            let c_start = pos * self.code_stride;
+            self.codes_slab[c_start..c_start + self.code_stride]
+                .copy_from_slice(&vec.packed_codes);
+            let q_start = pos * self.qjl_stride;
+            if vec.has_qjl() && vec.qjl_signs.len() == self.qjl_stride {
+                self.qjl_norms[pos] = vec.qjl_norm;
+                self.qjl_signs_slab[q_start..q_start + self.qjl_stride]
+                    .copy_from_slice(&vec.qjl_signs);
+                self.has_qjl[pos] = true;
+            } else {
+                self.qjl_norms[pos] = 0.0;
+                self.qjl_signs_slab[q_start..q_start + self.qjl_stride].fill(0);
+                self.has_qjl[pos] = false;
+            }
+            self.revision = next_revision;
+            return true;
+        }
+        // If id lived in cold tier, mark cold slot dead via tombstone? No: remove cold duplicate cleanly
+        if let Some(cpos) = self.cold_ids.iter().position(|existing| existing == &id) {
+            let last = self.cold_ids.len() - 1;
+            self.cold_ids.swap(cpos, last);
+            self.cold_scopes.swap(cpos, last);
+            if cpos != last {
+                let dst = cpos * self.cold_code_stride;
+                let src = last * self.cold_code_stride;
+                let tmp = self.cold_codes_slab[src..src + self.cold_code_stride].to_vec();
+                self.cold_codes_slab[dst..dst + self.cold_code_stride].copy_from_slice(&tmp);
+            }
+            self.cold_ids.pop();
+            self.cold_scopes.pop();
+            self.cold_codes_slab
+                .truncate(self.cold_ids.len().saturating_mul(self.cold_code_stride));
+        }
+        self.push(id, scope, vec);
+        self.revision = next_revision;
+        true
+    }
+
+    /// Marks `id` deleted in O(1) without triggering a full SQLite vector slab rebuild.
+    pub fn tombstone(&mut self, next_revision: u64, id: &str) {
+        self.tombstones.insert(id.to_string());
+        self.revision = next_revision;
+    }
+
+    pub fn tombstone_count(&self) -> usize {
+        self.tombstones.len()
     }
 
     pub fn push(&mut self, id: String, scope: String, vec: &TurboQuantVector) {
@@ -476,6 +545,102 @@ impl TurboQuantSlab {
         before_bytes.saturating_sub(self.slab_memory_bytes())
     }
 
+    /// MemKernel Rate-Distortion Cholesky Leave-One-Out Semantic Leverage compaction:
+    /// computes exact `Delta_sem(i) = -0.5 * log2(max(1e-4, 1 - h_i))` via a single batched
+    /// Cholesky factorization over dequantized 64-dim sketches of hot `b4` vectors, keeping the
+    /// `keep_hot` highest-leverage unique memories in `b4 + QJL` hot tier and demoting redundant
+    /// near-duplicates to `b2` cold tier. Returns bytes reclaimed.
+    pub fn compact_cold_tier_by_leverage(
+        &mut self,
+        keep_hot: usize,
+        structural_scores: &[f64],
+    ) -> usize {
+        let n = self.ids.len();
+        if n <= keep_hot {
+            return 0;
+        }
+        let d = self.dim.min(CHOLESKY_LEVERAGE_MAX_DIM);
+        let bytes_per_sketch = d / 2;
+        let sketches: Vec<Vec<f64>> = (0..n)
+            .map(|idx| {
+                let c_start = idx * self.code_stride;
+                let slice = &self.codes_slab[c_start..c_start + bytes_per_sketch];
+                let mut v = Vec::with_capacity(d);
+                let mut norm_sq = 0.0f64;
+                for &byte in slice {
+                    let c0 = f64::from(TURBOQUANT_LLOYD_MAX_4BIT_CENTROIDS[(byte & 0x0f) as usize]);
+                    let c1 =
+                        f64::from(TURBOQUANT_LLOYD_MAX_4BIT_CENTROIDS[((byte >> 4) & 0x0f) as usize]);
+                    v.push(c0);
+                    v.push(c1);
+                    norm_sq += c0 * c0 + c1 * c1;
+                }
+                let inv = match norm_sq > 1e-12 {
+                    true => 1.0 / norm_sq.sqrt(),
+                    false => 0.0,
+                };
+                for x in &mut v {
+                    *x *= inv;
+                }
+                v
+            })
+            .collect();
+
+        let weights = vec![1.0f64; n];
+        let sem_bits = compute_cholesky_leverage_scores(&sketches, &weights, CHOLESKY_LEVERAGE_ALPHA);
+
+        let mut ranked: Vec<(usize, f64)> = (0..n)
+            .map(|idx| {
+                let struct_val = structural_scores.get(idx).copied().unwrap_or(0.0);
+                let val = sem_bits[idx] + CHOLESKY_LEVERAGE_STRUCT_BETA * struct_val;
+                (idx, val)
+            })
+            .collect();
+        // Sort descending by leverage value so unique/irreplaceable entries occupy `[0..keep_hot)`
+        ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+        let before_bytes = self.slab_memory_bytes();
+        let mut new_ids = Vec::with_capacity(keep_hot);
+        let mut new_scopes = Vec::with_capacity(keep_hot);
+        let mut new_codes = Vec::with_capacity(keep_hot.saturating_mul(self.code_stride));
+        let mut new_qjl_norms = Vec::with_capacity(keep_hot);
+        let mut new_qjl_signs = Vec::with_capacity(keep_hot.saturating_mul(self.qjl_stride));
+        let mut new_has_qjl = Vec::with_capacity(keep_hot);
+
+        let demote_count = n - keep_hot;
+        self.cold_ids.reserve(demote_count);
+        self.cold_scopes.reserve(demote_count);
+        self.cold_codes_slab
+            .reserve(demote_count.saturating_mul(self.cold_code_stride));
+
+        for (rank_pos, (orig_idx, _)) in ranked.into_iter().enumerate() {
+            let c_start = orig_idx * self.code_stride;
+            let code_slice = &self.codes_slab[c_start..c_start + self.code_stride];
+            if rank_pos < keep_hot {
+                new_ids.push(std::mem::take(&mut self.ids[orig_idx]));
+                new_scopes.push(std::mem::take(&mut self.scopes[orig_idx]));
+                new_codes.extend_from_slice(code_slice);
+                new_qjl_norms.push(self.qjl_norms[orig_idx]);
+                let q_start = orig_idx * self.qjl_stride;
+                new_qjl_signs.extend_from_slice(&self.qjl_signs_slab[q_start..q_start + self.qjl_stride]);
+                new_has_qjl.push(self.has_qjl[orig_idx]);
+            } else {
+                self.cold_ids.push(std::mem::take(&mut self.ids[orig_idx]));
+                self.cold_scopes.push(std::mem::take(&mut self.scopes[orig_idx]));
+                let repacked = repack_4bit_to_2bit(code_slice);
+                self.cold_codes_slab.extend_from_slice(&repacked);
+            }
+        }
+
+        self.ids = new_ids;
+        self.scopes = new_scopes;
+        self.codes_slab = new_codes;
+        self.qjl_norms = new_qjl_norms;
+        self.qjl_signs_slab = new_qjl_signs;
+        self.has_qjl = new_has_qjl;
+        before_bytes.saturating_sub(self.slab_memory_bytes())
+    }
+
     pub fn hot_len(&self) -> usize {
         self.ids.len()
     }
@@ -531,7 +696,9 @@ impl TurboQuantSlab {
             let mut stage1: Vec<(usize, f32)> = Vec::with_capacity(shortlist_cap.min(self.ids.len()));
 
             for idx in 0..self.ids.len() {
-                if !scope_matches(self.scopes[idx].as_str()) {
+                if self.tombstones.contains(&self.ids[idx])
+                    || !scope_matches(self.scopes[idx].as_str())
+                {
                     continue;
                 }
                 let c_start = idx * self.code_stride;
@@ -573,7 +740,9 @@ impl TurboQuantSlab {
         if !self.cold_ids.is_empty() {
             let lut2 = query.build_2bit_byte_lut();
             for idx in 0..self.cold_ids.len() {
-                if !scope_matches(self.cold_scopes[idx].as_str()) {
+                if self.tombstones.contains(&self.cold_ids[idx])
+                    || !scope_matches(self.cold_scopes[idx].as_str())
+                {
                     continue;
                 }
                 let c_start = idx * self.cold_code_stride;
@@ -593,6 +762,90 @@ impl TurboQuantSlab {
         rescored.truncate(top_k);
         rescored
     }
+}
+
+/// Batched Cholesky leave-one-out semantic leverage (MemKernel Ring-0 Rate-Distortion dual):
+/// computes `A = I + alpha * sum_k w_k v_k v_k^T = L L^T` ONCE per batch, forward-solves
+/// `L y_i = v_i` for every item, and returns exact leave-one-out bit loss
+/// `Delta_sem(i) = -0.5 * log2(max(1e-4, 1 - clip(alpha * w_i * ||y_i||^2, 0, 0.9999)))`.
+pub fn compute_cholesky_leverage_scores(
+    vectors: &[Vec<f64>],
+    weights: &[f64],
+    alpha: f64,
+) -> Vec<f64> {
+    let n = vectors.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let d = vectors.first().map(Vec::len).unwrap_or(0);
+    if d == 0 {
+        return vec![0.0; n];
+    }
+
+    // Build symmetric positive definite Gram matrix `A = I + alpha * sum_k w_k v_k v_k^T`
+    let mut a = vec![0.0f64; d * d];
+    for i in 0..d {
+        a[i * d + i] = 1.0;
+    }
+    for (k, v) in vectors.iter().enumerate() {
+        let w = weights.get(k).copied().unwrap_or(1.0).max(0.0) * alpha;
+        if w <= 1e-12 || v.len() < d {
+            continue;
+        }
+        for i in 0..d {
+            let wvi = w * v[i];
+            if wvi.abs() <= 1e-15 {
+                continue;
+            }
+            let row = i * d;
+            for j in 0..=i {
+                a[row + j] += wvi * v[j];
+            }
+        }
+    }
+
+    // In-place lower-triangular Cholesky factorization `A = L L^T`
+    let mut l = vec![0.0f64; d * d];
+    for i in 0..d {
+        for j in 0..=i {
+            let mut sum = a[i * d + j];
+            for k in 0..j {
+                sum -= l[i * d + k] * l[j * d + k];
+            }
+            if i == j {
+                l[i * d + j] = sum.max(1e-12).sqrt();
+            } else {
+                let diag = l[j * d + j].max(1e-12);
+                l[i * d + j] = sum / diag;
+            }
+        }
+    }
+
+    // Forward-solve `L y_i = v_i` for every item -> exact leverage `h_i = alpha * w_i * ||y_i||^2`
+    let mut out = Vec::with_capacity(n);
+    let mut y = vec![0.0f64; d];
+    for (idx, v) in vectors.iter().enumerate() {
+        if v.len() < d {
+            out.push(0.0);
+            continue;
+        }
+        let mut y_sq = 0.0f64;
+        for i in 0..d {
+            let mut acc = v[i];
+            let row = i * d;
+            for k in 0..i {
+                acc -= l[row + k] * y[k];
+            }
+            let val = acc / l[row + i].max(1e-12);
+            y[i] = val;
+            y_sq += val * val;
+        }
+        let w = weights.get(idx).copied().unwrap_or(1.0).max(0.0);
+        let h_i = (alpha * w * y_sq).clamp(0.0, 0.9999);
+        let delta_bits = -0.5 * (1.0 - h_i).max(1e-4).log2();
+        out.push(delta_bits);
+    }
+    out
 }
 
 #[inline]
@@ -1020,5 +1273,43 @@ mod tests {
         let hits = slab.search_top_k(&q, None, true, 0.10, 3);
         assert!(!hits.is_empty(), "cold-tier search should return hits");
         assert_eq!(hits[0].0, "cold_3", "hits={hits:?}");
+    }
+
+    #[test]
+    fn cholesky_leverage_retains_unique_vector_in_hot_tier_and_incremental_upsert_tombstone_work() {
+        let codec = TurboQuantCodec::default_memory_codec();
+        let mut slab = TurboQuantSlab::new(1, "offline".into(), codec.dim(), 16);
+
+        // 4 near-identical redundant clones + 1 rare unique fact
+        for i in 0..4 {
+            let v = codec.encode_text(
+                "PostgreSQL connection pool max_connections limit set to 64 in production database",
+            );
+            slab.push(format!("clone_{i}"), "global".into(), &v);
+        }
+        let unique = codec.encode_text(
+            "WebKitGTK Wayland compositor frame timing uses native ksni D-Bus StatusNotifierItem",
+        );
+        slab.push("unique_rare".into(), "global".into(), &unique);
+
+        let reclaimed = slab.compact_cold_tier_by_leverage(2, &[]);
+        assert!(reclaimed > 0);
+        assert_eq!(slab.hot_len(), 2);
+        assert!(
+            slab.ids.iter().any(|id| id == "unique_rare"),
+            "Cholesky leverage must keep rare unique vector in b4+QJL hot tier, hot={:?}",
+            slab.ids
+        );
+
+        // Incremental upsert + tombstone work in-place without full rebuild
+        let fresh = codec.encode_text("Strided KV cache reuse avoids batch correction amplification");
+        assert!(slab.upsert_incremental(2, "inc_1".into(), "global".into(), &fresh));
+        let q = codec.prepare_text_query("strided KV cache batch amplification");
+        let h1 = slab.search_top_k(&q, None, true, 0.10, 3);
+        assert_eq!(h1.first().map(|x| x.0.as_str()), Some("inc_1"));
+
+        slab.tombstone(3, "inc_1");
+        let h2 = slab.search_top_k(&q, None, true, 0.10, 3);
+        assert!(h2.iter().all(|(id, _)| id != "inc_1"));
     }
 }

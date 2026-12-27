@@ -4,6 +4,26 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.326] - 2026-12-27
+
+Shipped **Wave 7 (`MemKernel` + `StrideKV` Synthesis, P1–P7)** — pure-Rust, zero-regex, zero-hardcoding upgrades spanning native `llama.cpp` KV protocol, memory authority isolation, hard-literal provenance guards, periodic strided working-set reuse, Rank-1 Woodbury Log-Det diversity, MVCC cold history, batched Cholesky semantic leverage, and synchronized multi-subagent epoch barriers.
+
+### P1: Native `llama.cpp` KV-Cache & Slot Protocol + RAM Preflight (`crates/zenko-core/src/{constants,types,config}.rs`, `crates/zenko-providers/src/{dialect,discovery}.rs`, `crates/zenko-runtime/src/{local_runtime,runtime/turn}.rs`, `crates/zenko-webui/src/api/local_runtimes.rs`)
+- **Native `llama-server` Wire Protocol:** Emits `cache_prompt` (`false` on tainted/quarantined sessions), deterministic FNV-1a session-to-slot `id_slot` affinity (`compute_deterministic_llama_slot`), and bounded Tier-1+Tier-2 prefix pin `n_keep` (`compute_llama_n_keep`) on `llama_cpp` instead of ignored vLLM `kv_transfer_params`.
+- **`/slots` Discovery, `/proc/meminfo` OOM Preflight & Optional CPU Affinity:** Added `probe_llama_cpp_slot_count` (`/slots` + `/props` `total_slots`), zero-regex Linux `/proc/meminfo` `MemAvailable` headroom check before launching managed local servers, and validated `taskset -c` CPU affinity wrapping in `LocalRuntimeSupervisor`.
+
+### P2 & P3: Kernel `U > T > A` Authority Ring, `K/3` Anti-Crowding Cap & Hard-Literal Provenance Guards (`crates/zenko-memory/src/{belief,algorithms,lib,sqlite/{mod,memories,context_graph}}.rs`, `crates/zenko-runtime/src/{dream,context_engine}.rs`)
+- **Authority Lock & Hydrated `source_trust`:** Hydrated `memory_entries.source_trust` directly onto `MemoryEntry`; added `MemoryAuthorityTier` (`User(4) > VerifiedTool(3) > UntrustedTool(2) > Assistant(1)`) and `can_supersede_memory` enforced across `upsert_memory_dedup_with_secrets`, `consolidate_memories_in_place` survivor ranking, and Dream `archive_ids`/`supersedes_query`. Added read-time `apply_assistant_anti_crowding_cap` (`max(1, K/3)` assistant slots).
+- **Zero-Regex Hard-Literal Provenance & Dream Guards:** Added `extract_hard_literals`, `verify_hard_literal_provenance` (with `±5`-year calendar anchor tolerance), `check_lossless_merge_literals` (wired into `evaluate_consolidation_guard`), and `check_chronological_supersede_freshness` blocking fabricated ports/versions/paths and temporal reversals during Dream consolidation.
+
+### P4 & P5: Periodic Strided Working-Set Reuse, Closed-Loop `DtACI`/`BOCPD`, Zero-Inject Gate, Woodbury Log-Det & MVCC History (`crates/zenko-runtime/src/{control_math,prefix_cache,context_engine,runtime/turn}.rs`, `crates/zenko-memory/src/sqlite/memories.rs`)
+- **StrideKV Working-Set Reuse & Hit-Compaction Prefix Preservation:** Added `should_refresh_working_set` (`t mod s == 0` with instant `BOCPD` break), `compact_working_set_preserving_prefix` (keeping retained URIs in ascending prior slot order before newly retrieved misses), closed-loop `DtACI` Stage-A trigger adaptation, and proportional local `n_ctx` tail scaling (`compute_effective_tail_budget`).
+- **Epistemic Zero-Inject Gate, Woodbury Log-Det & MVCC Cold History:** Added Stage-1 zero-inject relevance cutoff (`CONTEXT_ZERO_INJECT_MIN_SCORE`), `O(K·N·d)` Rank-1 incremental `woodbury_logdet_select_indices` fused with AdaGReS + Twilight, and `search_memory_with_mvcc_history` surfacing `[SUPERSEDED on YYYY-MM-DD]` historical records on change queries (`MEMORY_HISTORY_QUERY_CUES`).
+
+### P6 & P7: Cholesky Semantic Leverage, Incremental `TurboQuantSlab` & Synchronized Subagent Epochs (`crates/zenko-memory/src/{turboquant,sqlite/{mod,memories}}.rs`, `crates/zenko-runtime/src/{agents,eval}.rs`)
+- **Batched Cholesky Leverage & Incremental Slab Updates:** Added `compute_cholesky_leverage_scores` and `TurboQuantSlab::compact_cold_tier_by_leverage` keeping unique high-leverage vectors in `b4+QJL` hot tier while demoting near-duplicates to `b2` cold tier, plus O(1) incremental slab upsert/tombstone avoiding full 16K-row SQLite rebuilds on every write.
+- **Synchronized Subagent Epoch Barriers & Distinct-Batch Benchmark:** Added `SubagentSupervisor::advance_shared_prefix_epoch_strided` + `compute_distinct_batch_amplification_prob` (`1 - (1 - p)^B`) and `benchmark_distinct_batch_strided_reuse` in `eval.rs`.
+
 ## [0.1.325] - 2026-12-27
 
 Real-world end-to-end live-agent stress testing, benchmarking, and iterative 3-round optimization across Skills, Workflows, Knowledge Graph, ContextFS, and Continual Self-Improvement.

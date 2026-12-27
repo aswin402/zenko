@@ -1284,16 +1284,26 @@ impl AgentRuntime {
             let remaining_iters = max_iters.saturating_sub(iter_idx + 1);
             let raw_total_tokens =
                 prefix_tokens + estimate_messages_tokens_calibrated(&raw_messages, live_bpt);
+            let (dtaci_safety_ratio, _bocpd_prob, bocpd_regime_shifted) =
+                self.prefix_cache.control_math_telemetry(&session_id);
+            let effective_mc_trigger_ratio = (cfg.context.microcompact_trigger_ratio
+                * (dtaci_safety_ratio / 0.90))
+                .clamp(
+                    0.42,
+                    (cfg.context.compaction_trigger_ratio - 0.04).max(0.45),
+                );
             let near_stage_b =
                 raw_total_tokens.saturating_mul(100) >= stage_b_budget.saturating_mul(88);
             // Avoid busting a warm KV-cache prefix in the final wrap-up window when ample headroom
-            // remains below Stage-B: hold any existing cut pinned, or skip first-time microcompact.
-            let defer_wrapup_mc =
-                remaining_iters <= zenko_core::ORCH_ITER_WRAPUP_REMAINING && !near_stage_b;
+            // remains below Stage-B (unless BOCPD flagged an abrupt token-burn regime shift).
+            let defer_wrapup_mc = remaining_iters <= zenko_core::ORCH_ITER_WRAPUP_REMAINING
+                && !near_stage_b
+                && !bocpd_regime_shifted;
 
             // Stage A: Cache-safe, pricing-adaptive Ski-Rental selective microcompaction (clamped
-            // to ZMode proactive ceiling; shields verified SSA cyclic working-set files & active
-            // `PinWithLease` targets, collapses resolved failure traces, and tiers old media losslessly).
+            // to ZMode proactive ceiling; closed-loop DtACI trigger ratio; shields verified SSA
+            // cyclic working-set files & active `PinWithLease` targets, collapses resolved failure
+            // traces, and tiers old media losslessly).
             let mut ssa_protected_paths = self.prefix_cache.protected_working_set(&session_id);
             ssa_protected_paths.extend(self.active_pinned_targets(&session_id));
             let resolved_fail_ids = self.prefix_cache.resolved_failure_call_ids(&session_id);
@@ -1315,7 +1325,7 @@ impl AgentRuntime {
                     proactive_window,
                     active_max_tokens,
                     prefix_tokens,
-                    cfg.context.microcompact_trigger_ratio,
+                    effective_mc_trigger_ratio,
                     cfg.context.compaction_trigger_ratio,
                     live_bpt,
                     last_microcompact_cut,
@@ -1926,8 +1936,23 @@ impl AgentRuntime {
                             })
                             .take(zenko_core::CONTEXT_RECON_MAX_HITS)
                             .collect();
-                        // Outer-edge LongContextReorder on volatile Tier-3 tail recall.
-                        let ordered_hits = zenko_memory::apply_long_context_reorder(deduped_hits);
+                        // MemKernel Stage-1 Epistemic Zero-Inject Gate + StrideKV Hit-Compaction
+                        // prefix preservation (retained URIs keep exact prior slot order across
+                        // turns; newly retrieved URIs append at the tail).
+                        let top_hit_score = deduped_hits
+                            .first()
+                            .map(|(h, _)| h.final_score)
+                            .unwrap_or(0.0);
+                        let ordered_hits = match top_hit_score
+                            >= zenko_core::CONTEXT_ZERO_INJECT_MIN_SCORE
+                        {
+                            true => self.prefix_cache.compact_working_set_items(
+                                &session_id,
+                                deduped_hits,
+                                |(h, _)| h.uri.as_str(),
+                            ),
+                            false => Vec::new(),
+                        };
                         if !ordered_hits.is_empty() {
                             let recall_turn = self.next_session_recall_turn(&session_id);
                             let traj_line: Vec<String> = ctx_res
@@ -2234,7 +2259,10 @@ impl AgentRuntime {
                     );
                 }
             if !tail_builder.is_empty() {
-                let assembled = tail_builder.build(zenko_core::CONTEXT_TAIL_MAX_TOKENS, live_bpt);
+                let effective_tail_budget = crate::control_math::compute_effective_tail_budget(
+                    usize::try_from(context_window).unwrap_or(usize::MAX),
+                );
+                let assembled = tail_builder.build(effective_tail_budget, live_bpt);
                 if !assembled.rendered.is_empty() {
                     if let Some(anchor_id) = ckpt_slice
                         .kept_events
@@ -2343,6 +2371,28 @@ impl AgentRuntime {
                         + tool_specs_raw_bytes(&active_tool_specs)
                         + messages.iter().map(message_raw_bytes).sum::<usize>();
 
+                    let llama_prefix_toks = estimate_text_tokens_calibrated(
+                        &effective_system_prompt,
+                        live_bpt,
+                    )
+                    .saturating_add(
+                        ((tool_specs_raw_bytes(&active_tool_specs) as f64) / live_bpt.max(1.0))
+                            .ceil() as usize,
+                    );
+                    let (llama_slot_id, llama_n_keep) = match cfg.provider.kind == zenko_core::PROVIDER_ID_LLAMA_CPP {
+                        true => (
+                            Some(zenko_core::compute_deterministic_llama_slot(
+                                &session_id,
+                                self.local_runtimes.active_llama_slot_count(),
+                            )),
+                            zenko_core::compute_llama_n_keep(
+                                llama_prefix_toks,
+                                usize::try_from(context_window).unwrap_or(usize::MAX),
+                            ),
+                        ),
+                        false => (None, None),
+                    };
+
                     let chat_req = ChatRequest {
                         session_id: session_id.clone(),
                         model: model.clone(),
@@ -2365,6 +2415,8 @@ impl AgentRuntime {
                         skip_kv_cache_save: self.is_session_untrusted_tainted(&session_id)
                             || self.session_quarantined_count(&session_id) > 0,
                         prompt_cache_ttl: cfg.provider.prompt_cache_ttl.clone(),
+                        llama_slot_id,
+                        llama_n_keep,
                     };
 
                     let wire_req_meta = match wire_debug_enabled() {
@@ -4498,6 +4550,23 @@ impl AgentRuntime {
             let mut synth_attempt = 0usize;
             let mut synth_attempt_bpt = synth_bpt;
             let synth_stream = loop {
+                let synth_llama_prefix_toks = estimate_text_tokens_calibrated(
+                    &effective_system_prompt,
+                    synth_attempt_bpt,
+                );
+                let (synth_llama_slot, synth_llama_keep) = match cfg.provider.kind == zenko_core::PROVIDER_ID_LLAMA_CPP {
+                    true => (
+                        Some(zenko_core::compute_deterministic_llama_slot(
+                            &session_id,
+                            self.local_runtimes.active_llama_slot_count(),
+                        )),
+                        zenko_core::compute_llama_n_keep(
+                            synth_llama_prefix_toks,
+                            usize::try_from(context_window).unwrap_or(usize::MAX),
+                        ),
+                    ),
+                    false => (None, None),
+                };
                 let synth_req = ChatRequest {
                     session_id: session_id.clone(),
                     model: model.clone(),
@@ -4520,6 +4589,8 @@ impl AgentRuntime {
                     skip_kv_cache_save: self.is_session_untrusted_tainted(&session_id)
                         || self.session_quarantined_count(&session_id) > 0,
                     prompt_cache_ttl: cfg.provider.prompt_cache_ttl.clone(),
+                    llama_slot_id: synth_llama_slot,
+                    llama_n_keep: synth_llama_keep,
                 };
                 match self
                     .stream_chat_with_fallbacks_excluding(

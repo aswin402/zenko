@@ -140,10 +140,8 @@ fn build_request_body_with_caps(
     let is_zai = provider_id == Some("zai");
     let is_qwen = provider_id == Some(zenko_core::PROVIDER_ID_QWEN);
     let is_openai_direct = provider_id == Some("openai");
-    let is_self_hosted_kv = matches!(
-        provider_id,
-        Some("custom") | Some("ollama") | Some(zenko_core::PROVIDER_ID_LLAMA_CPP)
-    );
+    let is_llama_cpp = provider_id == Some(zenko_core::PROVIDER_ID_LLAMA_CPP);
+    let is_vllm_lmcache_kv = matches!(provider_id, Some("custom") | Some("ollama"));
     let model_lower = req.model.to_ascii_lowercase();
     let is_deepseek_thinking = is_deepseek
         && (model_lower.contains("reasoner")
@@ -557,7 +555,7 @@ fn build_request_body_with_caps(
                         Value::String(ttl.trim().to_string()),
                     );
                 }
-                if is_self_hosted_kv && req.enable_prompt_caching {
+                if is_vllm_lmcache_kv && req.enable_prompt_caching {
                     if let Some(ref salt) = req.cache_salt
                         && !salt.trim().is_empty()
                     {
@@ -568,6 +566,35 @@ fn build_request_body_with_caps(
                             "kv_transfer_params".into(),
                             json!({ "lmcache.skip_save": true }),
                         );
+                    }
+                }
+                if is_llama_cpp {
+                    // Native llama-server / ik_llama.cpp KV-cache protocol:
+                    // `cache_prompt` disables KV persistence on tainted/quarantined sessions,
+                    // `id_slot` pins each session to a deterministic KV slot, and `n_keep` pins
+                    // Tier-1+Tier-2 prefix tokens across server-side context shifts.
+                    let allow_cache = req.enable_prompt_caching && !req.skip_kv_cache_save;
+                    obj.insert(
+                        zenko_core::LLAMA_CPP_FIELD_CACHE_PROMPT.into(),
+                        Value::Bool(allow_cache),
+                    );
+                    if allow_cache {
+                        if let Some(slot_id) = req.llama_slot_id
+                            && slot_id >= 0
+                        {
+                            obj.insert(
+                                zenko_core::LLAMA_CPP_FIELD_ID_SLOT.into(),
+                                json!(slot_id),
+                            );
+                        }
+                        if let Some(n_keep) = req.llama_n_keep
+                            && n_keep > 0
+                        {
+                            obj.insert(
+                                zenko_core::LLAMA_CPP_FIELD_N_KEEP.into(),
+                                json!(n_keep),
+                            );
+                        }
                     }
                 }
                 if supports_reasoning_effort && let Some(effort) = req.reasoning_effort {
@@ -693,6 +720,8 @@ mod tests {
             cache_salt: None,
             skip_kv_cache_save: false,
             prompt_cache_ttl: None,
+            llama_slot_id: None,
+            llama_n_keep: None,
         }
     }
 
@@ -1138,5 +1167,27 @@ mod tests {
         let o_body = build_request_body_for_descriptor(oai.dialect, oai, &req);
         assert_eq!(o_body["prompt_cache_retention"], Value::String("24h".into()));
         assert!(o_body.get("cache_salt").is_none());
+    }
+
+    #[test]
+    fn llama_cpp_dialect_emits_native_kv_slot_n_keep_and_taint_guard() {
+        let mut req = sample_request(0.2);
+        req.llama_slot_id = Some(2);
+        req.llama_n_keep = Some(1024);
+        req.cache_salt = Some("salt_should_not_emit_on_llama".into());
+        let llama = find_provider(zenko_core::PROVIDER_ID_LLAMA_CPP);
+        let body = build_request_body_for_descriptor(llama.dialect, llama, &req);
+        assert_eq!(body["cache_prompt"], Value::Bool(true));
+        assert_eq!(body["id_slot"], json!(2));
+        assert_eq!(body["n_keep"], json!(1024));
+        assert!(body.get("kv_transfer_params").is_none());
+        assert!(body.get("cache_salt").is_none());
+
+        // Tainted session disables cache_prompt and omits slot/n_keep pinning
+        req.skip_kv_cache_save = true;
+        let tainted = build_request_body_for_descriptor(llama.dialect, llama, &req);
+        assert_eq!(tainted["cache_prompt"], Value::Bool(false));
+        assert!(tainted.get("id_slot").is_none());
+        assert!(tainted.get("n_keep").is_none());
     }
 }

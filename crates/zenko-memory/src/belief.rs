@@ -5,8 +5,68 @@
 use serde::{Deserialize, Serialize};
 use zenko_core::{
     BELIEF_AUTHORITY_WEIGHT, BELIEF_REVISION_DOMINANCE_MARGIN, BELIEF_TRUST_GAP_QUARANTINE,
+    MEMORY_AUTHORITY_RANK_ASSISTANT, MEMORY_AUTHORITY_RANK_UNTRUSTED_TOOL,
+    MEMORY_AUTHORITY_RANK_USER, MEMORY_AUTHORITY_RANK_VERIFIED_TOOL, MemoryKind,
     STATEMEM_BELIEF_UNCERTAINTY_SHIFT,
 };
+
+/// MemKernel-style write/supersession authority ring (`User > VerifiedTool > UntrustedTool > Assistant`).
+/// Guarantees untrusted tool/web/subagent outputs or assistant chatter can never overwrite or
+/// archive user-asserted rules/preferences or higher-authority verified entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum MemoryAuthorityTier {
+    Assistant = MEMORY_AUTHORITY_RANK_ASSISTANT,
+    UntrustedTool = MEMORY_AUTHORITY_RANK_UNTRUSTED_TOOL,
+    VerifiedTool = MEMORY_AUTHORITY_RANK_VERIFIED_TOOL,
+    User = MEMORY_AUTHORITY_RANK_USER,
+}
+
+impl MemoryAuthorityTier {
+    pub const fn rank(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn can_override(self, existing: Self) -> bool {
+        self.rank() >= existing.rank()
+    }
+
+    /// Deterministically resolves the write-authority ring from `(source_trust, memory_kind)`
+    /// without `if/else` ladders.
+    pub fn classify(source_trust: SourceTrust, kind: MemoryKind) -> Self {
+        match (source_trust, kind) {
+            (SourceTrust::HumanSpec, _) => Self::User,
+            (SourceTrust::Unverified, _) => Self::UntrustedTool,
+            (_, MemoryKind::User | MemoryKind::Feedback) => Self::User,
+            (SourceTrust::VerifiedTest | SourceTrust::VerifiedTool, _) => Self::VerifiedTool,
+            (SourceTrust::InternalWorkspace, _) => Self::UntrustedTool,
+            (SourceTrust::AgentInferred, _) => Self::Assistant,
+        }
+    }
+
+    pub fn classify_raw(source_trust: &str, kind: &str) -> Self {
+        Self::classify(SourceTrust::parse(source_trust), MemoryKind::from_str_loose(kind))
+    }
+}
+
+/// Kernel authority gate: returns `true` iff a memory with `(new_trust, new_kind)` is allowed to
+/// supersede or archive an existing memory with `(old_trust, old_kind)` (immutable entries are
+/// always protected).
+pub fn can_supersede_memory(
+    new_trust: &str,
+    new_kind: &str,
+    old_trust: &str,
+    old_kind: &str,
+    old_immutable: bool,
+) -> bool {
+    if old_immutable {
+        return false;
+    }
+    let incoming = MemoryAuthorityTier::classify_raw(new_trust, new_kind);
+    let existing = MemoryAuthorityTier::classify_raw(old_trust, old_kind);
+    incoming.can_override(existing)
+}
 
 /// Epistemic source trust hierarchy governing AGM belief revision and anti-poisoning guards.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -333,5 +393,45 @@ mod tests {
             true,
         );
         assert!(matches!(corr, BeliefRevisionDecision::Corroborate { .. }));
+    }
+
+    #[test]
+    fn memory_authority_ring_blocks_lower_trust_superseding_user_rules() {
+        assert!(MemoryAuthorityTier::User.can_override(MemoryAuthorityTier::User));
+        assert!(MemoryAuthorityTier::User.can_override(MemoryAuthorityTier::VerifiedTool));
+        assert!(MemoryAuthorityTier::VerifiedTool.can_override(MemoryAuthorityTier::UntrustedTool));
+        assert!(!MemoryAuthorityTier::UntrustedTool.can_override(MemoryAuthorityTier::User));
+        assert!(!MemoryAuthorityTier::Assistant.can_override(MemoryAuthorityTier::User));
+
+        // AgentInferred project note cannot supersede a User rule or HumanSpec
+        assert!(!can_supersede_memory(
+            "agent_inferred",
+            "project",
+            "human_spec",
+            "project",
+            false
+        ));
+        assert!(!can_supersede_memory(
+            "unverified",
+            "project",
+            "agent_inferred",
+            "user",
+            false
+        ));
+        // User rule can supersede Assistant note, unless immutable
+        assert!(can_supersede_memory(
+            "human_spec",
+            "user",
+            "agent_inferred",
+            "project",
+            false
+        ));
+        assert!(!can_supersede_memory(
+            "human_spec",
+            "user",
+            "agent_inferred",
+            "project",
+            true
+        ));
     }
 }

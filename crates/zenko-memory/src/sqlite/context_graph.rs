@@ -1024,16 +1024,42 @@ impl SqliteStore {
                 if indices.len() < 2 || clusters_out.len() >= MEMORY_CONSOLIDATE_MAX_CLUSTERS {
                     continue;
                 }
-                // Pick canonical survivor: highest salience -> most accessed -> longest content
+                // Pick canonical survivor: highest U>T>A authority tier -> immutable -> salience -> accesses -> length
                 indices.sort_by(|&a, &b| {
-                    group[b]
-                        .salience
-                        .total_cmp(&group[a].salience)
+                    let rank_a = crate::belief::MemoryAuthorityTier::classify_raw(
+                        &group[a].source_trust,
+                        group[a].kind.as_str(),
+                    )
+                    .rank();
+                    let rank_b = crate::belief::MemoryAuthorityTier::classify_raw(
+                        &group[b].source_trust,
+                        group[b].kind.as_str(),
+                    )
+                    .rank();
+                    rank_b
+                        .cmp(&rank_a)
+                        .then_with(|| group[b].immutable.cmp(&group[a].immutable))
+                        .then_with(|| group[b].salience.total_cmp(&group[a].salience))
                         .then_with(|| group[b].access_count.cmp(&group[a].access_count))
                         .then_with(|| group[b].content.len().cmp(&group[a].content.len()))
                 });
                 let keep = &group[indices[0]];
-                let siblings: Vec<&MemoryEntry> = indices[1..].iter().map(|&idx| &group[idx]).collect();
+                let siblings: Vec<&MemoryEntry> = indices[1..]
+                    .iter()
+                    .map(|&idx| &group[idx])
+                    .filter(|sib| {
+                        crate::belief::can_supersede_memory(
+                            &keep.source_trust,
+                            keep.kind.as_str(),
+                            &sib.source_trust,
+                            sib.kind.as_str(),
+                            sib.immutable,
+                        )
+                    })
+                    .collect();
+                if siblings.is_empty() {
+                    continue;
+                }
                 let sibling_bodies: Vec<&str> = siblings.iter().map(|s| s.content.as_str()).collect();
                 let (merged_body_raw, lines_added) =
                     merge_unique_content_lines(&keep.content, &sibling_bodies);

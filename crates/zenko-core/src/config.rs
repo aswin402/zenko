@@ -276,6 +276,18 @@ pub struct LocalModelRuntimeConfig {
     /// Terminate previously running Zenko-managed local server before starting this model.
     #[serde(default = "default_true")]
     pub stop_on_switch: bool,
+    /// Optional explicit `llama-server` parallel KV slot count (`-np`); auto-discovered via `/slots`
+    /// when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kv_slot_count: Option<u16>,
+    /// Optional host `MemAvailable` headroom floor (MiB) verified via `/proc/meminfo` before
+    /// spawning so oversized `--ctx-size` / `--parallel` launches never trigger the Linux OOM killer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_available_ram_mib: Option<u64>,
+    /// Optional CPU core affinity list (e.g. `"0-7"` or `"0,2,4,6"`) applied via `taskset -c` on
+    /// Linux to protect host-offloaded KV memory bandwidth across NUMA / chiplet boundaries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_affinity: Option<String>,
 }
 
 impl LocalModelRuntimeConfig {
@@ -302,6 +314,18 @@ impl LocalModelRuntimeConfig {
             LOCAL_RUNTIME_MIN_STARTUP_TIMEOUT_SECS,
             LOCAL_RUNTIME_MAX_STARTUP_TIMEOUT_SECS,
         )
+    }
+
+    /// Validates an optional Linux `taskset -c` CPU affinity spec (pure ASCII digits, `,`, `-`).
+    pub fn validated_cpu_affinity(&self) -> Option<&str> {
+        let spec = self.cpu_affinity.as_deref()?.trim();
+        let valid = !spec.is_empty()
+            && spec.len() <= 64
+            && spec.bytes().any(|b| b.is_ascii_digit())
+            && spec
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b == b',' || b == b'-');
+        valid.then_some(spec)
     }
 }
 

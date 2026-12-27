@@ -9,12 +9,14 @@
 use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use zenko_core::{
     CONSOLIDATION_DEPTH_TAG_PREFIX, CONSOLIDATION_MAX_REWRITE_DEPTH,
     CONSOLIDATION_NORMATIVE_MARKERS, CONSOLIDATION_NORMATIVE_RETENTION_MIN,
-    CONSOLIDATION_PROVENANCE_TAG_PREFIX, EventKind, EventRole, MEMORY_ACCESS_BOOST_WEIGHT,
+    CONSOLIDATION_PROVENANCE_TAG_PREFIX, DREAM_LOSSLESS_MERGE_MIN_LENGTH_RATIO, EventKind,
+    EventRole, HARD_LITERAL_CALENDAR_ANCHOR_TOLERANCE_YEARS, HARD_LITERAL_CALENDAR_YEAR_MAX,
+    HARD_LITERAL_CALENDAR_YEAR_MIN, HARD_LITERAL_MIN_DIGITS, MEMORY_ACCESS_BOOST_WEIGHT,
     MEMORY_GENERIC_CODE_TERMS, MEMORY_INJECTION_BLOCKED_TAGS, MEMORY_PROJECT_SCOPE_BOOST,
     MEMORY_RRF_K, MEMORY_SCOPE_PROJECT_PREFIX, MEMORY_STALE_PATH_PENALTY, MEMORY_STOPWORDS,
     MemoryKind, NOTE_KIND_BRAINSTORM_SPEC, NOTE_KIND_CLARIFICATION_DECISION,
@@ -593,12 +595,278 @@ pub fn evaluate_consolidation_guard(
         };
     }
 
+    // Gate 3 (MemKernel Lossless Merge Guard): multi-source consolidation must preserve every
+    // hard structural literal (ports, versions, paths, error codes, camelCase/ALLCAPS symbols)
+    // and avoid destructive over-compression.
+    if sources.len() >= 2 && !check_lossless_merge_literals(sources, candidate_body) {
+        return ConsolidationGuardVerdict {
+            allowed: false,
+            next_depth: max_depth + 1,
+            normative_retention: retention,
+            rejection_reason: Some(
+                "Anti-Over-Consolidation rejected rewrite: hard structural literals or minimum lossless length lost during merge".into(),
+            ),
+        };
+    }
+
     ConsolidationGuardVerdict {
         allowed: true,
         next_depth: max_depth + 1,
         normative_retention: retention,
         rejection_reason: None,
     }
+}
+
+/// Outcome of MemKernel-style zero-regex hard-literal provenance verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProvenanceVerdict {
+    pub allowed: bool,
+    pub ungrounded_literals: Vec<String>,
+}
+
+fn is_hard_literal_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b':' | b'\\' | b'-')
+}
+
+fn trim_literal_edges(tok: &str) -> &str {
+    tok.trim_matches(|c: char| matches!(c, '.' | ':' | '-' | '/' | '\\' | '_'))
+}
+
+fn classify_hard_literal(tok: &str) -> bool {
+    let bytes = tok.as_bytes();
+    if bytes.len() < 2 {
+        return false;
+    }
+    let has_digit = bytes.iter().any(u8::is_ascii_digit);
+    let has_upper = bytes.iter().any(u8::is_ascii_uppercase);
+    let has_lower = bytes.iter().any(u8::is_ascii_lowercase);
+    let all_digits = bytes.iter().all(u8::is_ascii_digit);
+
+    // 1. Pure integer >= HARD_LITERAL_MIN_DIGITS (e.g. ports `8080`, limits `4096`, HTTP `503`)
+    if all_digits {
+        return bytes.len() >= HARD_LITERAL_MIN_DIGITS;
+    }
+    // 2. Delimited numbers/dates/versions/IPs (`2026-12-27`, `0.1.325`, `127.0.0.1:8080`)
+    let has_delim = bytes
+        .iter()
+        .any(|b| matches!(b, b'.' | b'/' | b':' | b'\\' | b'-' | b'_'));
+    if has_digit && has_delim && bytes.iter().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'/' | b':' | b'-')) {
+        return bytes.iter().filter(|b| b.is_ascii_digit()).count() >= 2;
+    }
+    // 3. Delimited paths / namespaced identifiers (`src/main.rs`, `crate::mod`, `db.max_pool`)
+    //    Skip purely lowercase hyphen/underscore prose words lacking digits or `./:\`.
+    let has_strong_sep = bytes.iter().any(|b| matches!(b, b'.' | b'/' | b':' | b'\\'));
+    if has_strong_sep && (has_lower || has_upper || has_digit) {
+        let segs: usize = tok
+            .split(|c: char| matches!(c, '.' | '/' | ':' | '\\'))
+            .filter(|s| !s.is_empty())
+            .count();
+        if segs >= 2 {
+            return true;
+        }
+    }
+    // 4. ALLCAPS acronyms/constants (`SQLITE`, `WAL`, `HTTP_429`, `LFM3`)
+    if has_upper && !has_lower && bytes.iter().filter(|b| b.is_ascii_uppercase()).count() >= 2 {
+        return true;
+    }
+    // 5. Mixed-case camelCase / PascalCase (`applyDiscount`, `TurboQuant`, `SqliteStore`)
+    if has_lower && has_upper && bytes[1..].iter().any(u8::is_ascii_uppercase) {
+        return true;
+    }
+    // 6. Alphanumeric code identifiers with underscore + digit (`v2_pool`, `port_8080`)
+    has_digit && bytes.contains(&b'_')
+}
+
+/// Deterministic zero-regex extractor for hard structural literals (MemKernel 5-class rule):
+/// paths/namespaces, `ALLCAPS`, `camelCase`/`PascalCase`, delimited versions/dates/IPs, and
+/// `>=3`-digit integers. Purely lowercase prose words are skipped.
+pub fn extract_hard_literals(text: &str) -> BTreeSet<String> {
+    let bytes = text.as_bytes();
+    let mut out = BTreeSet::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if !is_hard_literal_char(bytes[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && is_hard_literal_char(bytes[i]) {
+            i += 1;
+        }
+        let raw = trim_literal_edges(&text[start..i]);
+        if !raw.is_empty() && classify_hard_literal(raw) {
+            out.insert(raw.to_string());
+        }
+    }
+    out
+}
+
+fn parse_calendar_year_prefix(lit: &str) -> Option<i32> {
+    let bytes = lit.as_bytes();
+    if bytes.len() < 4 || !bytes[..4].iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let valid_shape = match bytes.len() {
+        4 => true,
+        7 => matches!(bytes[4], b'-' | b'/') && bytes[5..7].iter().all(u8::is_ascii_digit),
+        10 => {
+            matches!(bytes[4], b'-' | b'/')
+                && bytes[5..7].iter().all(u8::is_ascii_digit)
+                && matches!(bytes[7], b'-' | b'/')
+                && bytes[8..10].iter().all(u8::is_ascii_digit)
+        }
+        _ => false,
+    };
+    if !valid_shape {
+        return None;
+    }
+    let yr = lit[..4].parse::<i32>().ok()?;
+    (HARD_LITERAL_CALENDAR_YEAR_MIN..=HARD_LITERAL_CALENDAR_YEAR_MAX)
+        .contains(&yr)
+        .then_some(yr)
+}
+
+fn extract_source_calendar_years(sources: &[&str]) -> Vec<i32> {
+    let mut years = Vec::new();
+    for src in sources {
+        let bytes = src.as_bytes();
+        let mut i = 0usize;
+        while i + 4 <= bytes.len() {
+            if bytes[i..i + 4].iter().all(u8::is_ascii_digit) {
+                let left_ok = i == 0 || !bytes[i - 1].is_ascii_digit();
+                let right_ok = i + 4 == bytes.len() || !bytes[i + 4].is_ascii_digit();
+                if left_ok
+                    && right_ok
+                    && let Ok(yr) = src[i..i + 4].parse::<i32>()
+                    && (HARD_LITERAL_CALENDAR_YEAR_MIN..=HARD_LITERAL_CALENDAR_YEAR_MAX)
+                        .contains(&yr)
+                {
+                    years.push(yr);
+                }
+                i += 4;
+                continue;
+            }
+            i += 1;
+        }
+    }
+    years
+}
+
+fn norm_alnum_key(s: &str) -> String {
+    s.bytes()
+        .filter(|b| b.is_ascii_alphanumeric())
+        .map(|b| (b as char).to_ascii_lowercase())
+        .collect()
+}
+
+/// Verifies every hard literal in `candidate` is grounded in `sources` (case-insensitive substring,
+/// normalized alphanumeric key, or `±5`-year calendar anchor for ISO dates/years).
+pub fn verify_hard_literal_provenance(candidate: &str, sources: &[&str]) -> ProvenanceVerdict {
+    let cand_lits = extract_hard_literals(candidate);
+    if cand_lits.is_empty() {
+        return ProvenanceVerdict {
+            allowed: true,
+            ungrounded_literals: Vec::new(),
+        };
+    }
+    let lowered_sources: Vec<String> = sources.iter().map(|s| s.to_ascii_lowercase()).collect();
+    let norm_sources: Vec<String> = sources.iter().map(|s| norm_alnum_key(s)).collect();
+    let anchor_years = extract_source_calendar_years(sources);
+
+    let mut ungrounded = Vec::new();
+    for lit in cand_lits {
+        let low = lit.to_ascii_lowercase();
+        let direct = lowered_sources.iter().any(|s| s.contains(&low));
+        if direct {
+            continue;
+        }
+        let nkey = norm_alnum_key(&lit);
+        let norm_ok = nkey.len() >= 3 && norm_sources.iter().any(|s| s.contains(&nkey));
+        if norm_ok {
+            continue;
+        }
+        let cal_ok = parse_calendar_year_prefix(&lit).is_some_and(|yr| {
+            anchor_years
+                .iter()
+                .any(|&a| (yr - a).abs() <= HARD_LITERAL_CALENDAR_ANCHOR_TOLERANCE_YEARS)
+        });
+        if !cal_ok {
+            ungrounded.push(lit);
+        }
+    }
+
+    ProvenanceVerdict {
+        allowed: ungrounded.is_empty(),
+        ungrounded_literals: ungrounded,
+    }
+}
+
+/// MemKernel Lossless Merge Guard: verifies every hard structural literal from `sources` is
+/// preserved in `merged` and `merged` did not destructively shrink below `65%` of the longest source.
+pub fn check_lossless_merge_literals(sources: &[&str], merged: &str) -> bool {
+    if sources.is_empty() {
+        return true;
+    }
+    let max_src_len = sources
+        .iter()
+        .map(|s| s.chars().count())
+        .max()
+        .unwrap_or(0);
+    let merged_len = merged.chars().count();
+    if max_src_len > 0
+        && (merged_len as f64) + f64::EPSILON
+            < (max_src_len as f64) * DREAM_LOSSLESS_MERGE_MIN_LENGTH_RATIO
+    {
+        return false;
+    }
+    let merged_low = merged.to_ascii_lowercase();
+    let merged_norm = norm_alnum_key(merged);
+    for src in sources {
+        for lit in extract_hard_literals(src) {
+            let low = lit.to_ascii_lowercase();
+            let nkey = norm_alnum_key(&lit);
+            let kept = merged_low.contains(&low)
+                || (nkey.len() >= 3 && merged_norm.contains(&nkey));
+            if !kept {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// MemKernel Chronological Freshness Guard: on multi-target supersession, rejects `candidate`
+/// if it retains hard literals exclusive to `older_sources` while dropping ALL hard literals
+/// exclusive to `newest_source` (preventing silent temporal reversals).
+pub fn check_chronological_supersede_freshness(
+    older_sources: &[&str],
+    newest_source: &str,
+    candidate: &str,
+) -> bool {
+    let mut older_lits: BTreeSet<String> = BTreeSet::new();
+    for src in older_sources {
+        for l in extract_hard_literals(src) {
+            older_lits.insert(l.to_ascii_lowercase());
+        }
+    }
+    let newest_lits: BTreeSet<String> = extract_hard_literals(newest_source)
+        .into_iter()
+        .map(|l| l.to_ascii_lowercase())
+        .collect();
+
+    let newest_only: BTreeSet<&String> = newest_lits.difference(&older_lits).collect();
+    if newest_only.is_empty() {
+        return true;
+    }
+    let older_only: BTreeSet<&String> = older_lits.difference(&newest_lits).collect();
+    if older_only.is_empty() {
+        return true;
+    }
+
+    let cand_low = candidate.to_ascii_lowercase();
+    let keeps_older_exclusive = older_only.iter().any(|l| cand_low.contains(l.as_str()));
+    let keeps_newest_exclusive = newest_only.iter().any(|l| cand_low.contains(l.as_str()));
+    !(keeps_older_exclusive && !keeps_newest_exclusive)
 }
 
 fn neutralize_xml_tag_case_insensitive(input: &str, tag: &str) -> String {
@@ -965,5 +1233,53 @@ mod tests {
         );
         let capped = evaluate_consolidation_guard(&[&stamped], &stamped);
         assert!(!capped.allowed);
+    }
+
+    #[test]
+    fn hard_literal_provenance_and_chronological_and_lossless_guards_work_without_regex() {
+        let src = "Server listens on 127.0.0.1:8080 via SqliteStore in crates/zenko-core/src/lib.rs (WAL enabled on 2026-12-27).";
+        let lits = extract_hard_literals(src);
+        assert!(lits.contains("127.0.0.1:8080"));
+        assert!(lits.contains("SqliteStore"));
+        assert!(lits.contains("crates/zenko-core/src/lib.rs"));
+        assert!(lits.contains("WAL"));
+        assert!(lits.contains("2026-12-27"));
+
+        // Grounded + ±5-year calendar resolution passes
+        let ok = verify_hard_literal_provenance(
+            "SqliteStore uses WAL on 127.0.0.1:8080 since 2025-12-27.",
+            &[src],
+        );
+        assert!(ok.allowed);
+
+        // Fabricated port 9090 or fabricated file path fails
+        let bad = verify_hard_literal_provenance(
+            "Server listens on port 9090 in crates/fake/mod.rs.",
+            &[src],
+        );
+        assert!(!bad.allowed);
+        assert!(bad.ungrounded_literals.iter().any(|l| l == "9090"));
+
+        // Lossless merge rejects dropped literals
+        assert!(!check_lossless_merge_literals(
+            &["Pool limit is 4096 in crates/db/pool.rs", "WAL mode active on port 8080"],
+            "Pool limit is 4096 in crates/db/pool.rs and WAL mode is active.",
+        ));
+        assert!(check_lossless_merge_literals(
+            &["Pool limit is 4096 in crates/db/pool.rs", "WAL mode active on port 8080"],
+            "Pool limit is 4096 in crates/db/pool.rs; WAL mode active on port 8080.",
+        ));
+
+        // Chronological freshness blocks reverting newest 8081 back to older 8080
+        assert!(!check_chronological_supersede_freshness(
+            &["API binds on port 8080"],
+            "API moved to port 8081",
+            "API binds on port 8080",
+        ));
+        assert!(check_chronological_supersede_freshness(
+            &["API binds on port 8080"],
+            "API moved to port 8081",
+            "API moved to port 8081",
+        ));
     }
 }

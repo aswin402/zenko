@@ -122,6 +122,51 @@ impl SqliteStore {
         next
     }
 
+    /// Advances `memory_revision` and updates the cached `TurboQuantSlab` incrementally in-place
+    /// (avoiding full 16K-row SQLite vector scans on every single memory write).
+    pub fn bump_memory_revision_incremental_upsert(
+        &self,
+        id: &str,
+        scope: &str,
+        model_tag: &str,
+        vec: &TurboQuantVector,
+    ) -> u64 {
+        let next = self.memory_revision.fetch_add(1, Ordering::AcqRel) + 1;
+        let _ = self.graph_epoch.fetch_add(1, Ordering::AcqRel);
+        if let Ok(mut qc) = self.query_cache.lock() {
+            qc.clear();
+        }
+        if let Ok(mut guard) = self.vector_slab.lock()
+            && let Some(slab) = guard.as_mut()
+        {
+            let ok = slab.model_tag == model_tag
+                && slab.tombstone_count() < 256
+                && slab.upsert_incremental(next, id.to_string(), scope.to_string(), vec);
+            if !ok {
+                *guard = None;
+            }
+        }
+        next
+    }
+
+    /// Advances `memory_revision` and tombstones `id` in the cached `TurboQuantSlab` in O(1).
+    pub fn bump_memory_revision_incremental_delete(&self, id: &str) -> u64 {
+        let next = self.memory_revision.fetch_add(1, Ordering::AcqRel) + 1;
+        let _ = self.graph_epoch.fetch_add(1, Ordering::AcqRel);
+        if let Ok(mut qc) = self.query_cache.lock() {
+            qc.clear();
+        }
+        if let Ok(mut guard) = self.vector_slab.lock()
+            && let Some(slab) = guard.as_mut()
+        {
+            slab.tombstone(next, id);
+            if slab.tombstone_count() >= 256 {
+                *guard = None;
+            }
+        }
+        next
+    }
+
     /// Bumps the monotonic Knowledge Graph invalidation epoch (called on disk-backed skill/workflow/
     /// brain mutations or explicit relation updates).
     pub fn bump_graph_epoch(&self) -> u64 {
@@ -1761,10 +1806,10 @@ fn row_to_peer(r: &rusqlite::Row<'_>) -> rusqlite::Result<GatewayPeer> {
 }
 
 pub(super) const MEMORY_SELECT_COLS: &str =
-    "id, scope, kind, title, content, salience, access_count, last_accessed_at, updated_at, content_simhash, source_session_id, source_event_id, archived, created_at, category, owner_scope, valid_from, valid_until, claim_key, belief, uncertainty, needs_reverification, immutable, forget_after, forgotten_at, forget_reason";
+    "id, scope, kind, title, content, salience, access_count, last_accessed_at, updated_at, content_simhash, source_session_id, source_event_id, archived, created_at, category, owner_scope, valid_from, valid_until, claim_key, belief, uncertainty, needs_reverification, immutable, forget_after, forgotten_at, forget_reason, source_trust";
 
 pub(super) const MEMORY_SELECT_COLS_M: &str =
-    "m.id, m.scope, m.kind, m.title, m.content, m.salience, m.access_count, m.last_accessed_at, m.updated_at, m.content_simhash, m.source_session_id, m.source_event_id, m.archived, m.created_at, m.category, m.owner_scope, m.valid_from, m.valid_until, m.claim_key, m.belief, m.uncertainty, m.needs_reverification, m.immutable, m.forget_after, m.forgotten_at, m.forget_reason";
+    "m.id, m.scope, m.kind, m.title, m.content, m.salience, m.access_count, m.last_accessed_at, m.updated_at, m.content_simhash, m.source_session_id, m.source_event_id, m.archived, m.created_at, m.category, m.owner_scope, m.valid_from, m.valid_until, m.claim_key, m.belief, m.uncertainty, m.needs_reverification, m.immutable, m.forget_after, m.forgotten_at, m.forget_reason, m.source_trust";
 
 fn row_to_memory(r: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryEntry> {
     Ok(MemoryEntry {
@@ -1816,6 +1861,12 @@ fn row_to_memory(r: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryEntry> {
             .flatten()
             .map(|s| parse_dt(&s)),
         forget_reason: r.get::<_, Option<String>>("forget_reason").ok().flatten(),
+        source_trust: r
+            .get::<_, Option<String>>("source_trust")
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| SourceTrust::AgentInferred.as_str().to_string()),
     })
 }
 

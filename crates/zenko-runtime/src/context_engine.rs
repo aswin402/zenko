@@ -459,14 +459,29 @@ pub fn retrieve_ranked_context(
         }
     }
 
-    // 4. Scoped & Global SQLite Memories (guarded by `MemR3` Cousin-Entity Abstention)
-    if let Ok(mem_hits) = store.search_memory_hybrid(
-        trimmed,
-        Some(&project_scope),
-        true,
-        Some(workspace_dir),
-        per_source_cap,
-    ) {
+    // 4. Scoped & Global SQLite Memories (guarded by `MemR3` Cousin-Entity Abstention +
+    //    MemKernel MVCC Cold History lookup when the query asks about prior/superseded values)
+    let trimmed_low = trimmed.to_ascii_lowercase();
+    let wants_mvcc_history = zenko_core::MEMORY_HISTORY_QUERY_CUES
+        .iter()
+        .any(|cue| trimmed_low.contains(cue));
+    let mem_query_res = match wants_mvcc_history {
+        true => store.search_memory_with_mvcc_history(
+            trimmed,
+            Some(&project_scope),
+            true,
+            Some(workspace_dir),
+            per_source_cap,
+        ),
+        false => store.search_memory_hybrid(
+            trimmed,
+            Some(&project_scope),
+            true,
+            Some(workspace_dir),
+            per_source_cap,
+        ),
+    };
+    if let Ok(mem_hits) = mem_query_res {
         let abstention = assess_cousin_entity_abstention(trimmed, &mem_hits);
         let mem_hits = match abstention.should_abstain {
             true => Vec::new(),
@@ -499,6 +514,14 @@ pub fn retrieve_ranked_context(
             let fresh = memory_age_freshness(age_days);
             let conf = (h.entry.salience / 2.0).clamp(0.4, 1.0);
             let score = compute_context_score(rel, scope_match, auth, fresh, conf);
+            let auth_tier = zenko_memory::MemoryAuthorityTier::classify_raw(
+                &h.entry.source_trust,
+                h.entry.kind.as_str(),
+            );
+            let mut tags = vec![h.entry.kind.to_string(), h.entry.scope];
+            if auth_tier == zenko_memory::MemoryAuthorityTier::Assistant {
+                tags.push("assistant_origin".to_string());
+            }
             items.push(RankedContextItem {
                 source,
                 precedence: source.precedence(),
@@ -515,7 +538,7 @@ pub fn retrieve_ranked_context(
                 authority: auth,
                 freshness: fresh,
                 confidence: conf,
-                tags: vec![h.entry.kind.to_string(), h.entry.scope],
+                tags,
             });
         }
     }
@@ -572,8 +595,26 @@ pub fn retrieve_ranked_context(
             .then_with(|| a.id.cmp(&b.id))
     });
 
-    // Closed-loop AdaGReS redundancy-penalized selection + Twilight heavy-hitter mass cutoff
-    // (suppresses cross-source near-duplicates and low-utility noise tails).
+    // MemKernel Stage-1 Epistemic Zero-Inject Gate: suppress context injection cleanly when even
+    // the highest-scoring candidate sits below the relevance floor (`zero_inject_reads`).
+    if items
+        .first()
+        .is_some_and(|top| top.score < zenko_core::CONTEXT_ZERO_INJECT_MIN_SCORE)
+    {
+        return ContextRetrievalReport {
+            query: trimmed.to_string(),
+            workspace_scope: project_scope,
+            total_candidates,
+            items: Vec::new(),
+        };
+    }
+
+    // MemKernel P2 Read-Time Anti-Crowding Cap: reserve at most `max(1, cap / 3)` slots for
+    // assistant-origin memories whenever unselected higher-authority items remain.
+    items = apply_assistant_anti_crowding_cap(items, cap);
+
+    // Closed-loop Rank-1 Woodbury Log-Det + AdaGReS redundancy-penalized selection + Twilight
+    // heavy-hitter mass cutoff (suppresses cross-source semantic & lexical duplicates and noise tails).
     if items.len() > 1 {
         let scores: Vec<f64> = items.iter().map(|i| i.score).collect();
         let token_sets: Vec<BTreeSet<String>> = items
@@ -584,7 +625,40 @@ pub fn retrieve_ranked_context(
                     .collect()
             })
             .collect();
-        let selected_idx = crate::control_math::adagres_select_default(&scores, &token_sets, cap);
+        // Compact 64-dim dense signed-hash projections for Rank-1 Woodbury Log-Det orthogonality
+        let dense_vecs: Vec<Vec<f32>> = items
+            .iter()
+            .map(|i| {
+                let mut v = vec![0.0f32; 64];
+                for tok in tokenize_terms(&format!("{} {}", i.title, i.summary)) {
+                    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+                    for b in tok.as_bytes() {
+                        h ^= u64::from(*b);
+                        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+                    }
+                    let slot = (h as usize) & 63;
+                    let sign = match (h >> 6) & 1 {
+                        0 => 1.0f32,
+                        _ => -1.0f32,
+                    };
+                    v[slot] += sign;
+                }
+                v
+            })
+            .collect();
+        let logdet_order =
+            crate::control_math::woodbury_logdet_select_indices(&scores, &dense_vecs, cap);
+        let adagres_order = crate::control_math::adagres_select_default(&scores, &token_sets, cap);
+        // Merge Log-Det primary diversity picks with AdaGReS top lexical picks, preserving cap.
+        let mut selected_idx: Vec<usize> = Vec::with_capacity(cap);
+        for idx in logdet_order.into_iter().chain(adagres_order) {
+            if !selected_idx.contains(&idx) {
+                selected_idx.push(idx);
+                if selected_idx.len() >= cap {
+                    break;
+                }
+            }
+        }
         let mut diversified: Vec<RankedContextItem> = Vec::with_capacity(selected_idx.len());
         let mut slots: Vec<Option<RankedContextItem>> = items.into_iter().map(Some).collect();
         for idx in selected_idx {
@@ -606,6 +680,35 @@ pub fn retrieve_ranked_context(
         total_candidates,
         items,
     }
+}
+
+/// MemKernel-style read-time anti-crowding cap: defers excess assistant-origin memories once
+/// `max(1, cap / MEMORY_ASSISTANT_CROWDING_DIVISOR)` slots are filled so verbose assistant chatter
+/// cannot crowd out higher-authority user rules, ADRs, verified FAQs, or tool evidence.
+pub fn apply_assistant_anti_crowding_cap(
+    items: Vec<RankedContextItem>,
+    cap: usize,
+) -> Vec<RankedContextItem> {
+    if items.len() <= 1 || cap == 0 {
+        return items;
+    }
+    let max_assistant = (cap / zenko_core::MEMORY_ASSISTANT_CROWDING_DIVISOR).max(1);
+    let mut prioritized = Vec::with_capacity(items.len());
+    let mut deferred_assistant = Vec::new();
+    let mut assistant_taken = 0usize;
+    for item in items {
+        let is_assistant = item.tags.iter().any(|t| t == "assistant_origin");
+        if is_assistant && assistant_taken >= max_assistant {
+            deferred_assistant.push(item);
+        } else {
+            if is_assistant {
+                assistant_taken += 1;
+            }
+            prioritized.push(item);
+        }
+    }
+    prioritized.extend(deferred_assistant);
+    prioritized
 }
 
 /// Deterministic zero-regex suffix check allowing exact matches and standard English inflections
@@ -1383,5 +1486,38 @@ mod tests {
         assert_eq!(path_hits.first().map(|m| m.skill.slug.as_str()), Some("db-erd-diagram"));
         assert_eq!(path_hits[0].matched_paths, vec!["migrations/001_init.sql"]);
         assert_eq!(path_hits[0].skill.context_mode, zenko_core::SkillContextMode::Fork);
+    }
+
+    #[test]
+    fn assistant_anti_crowding_cap_defers_excess_chatter_behind_higher_authority_items() {
+        let mk = |id: &str, score: f64, is_asst: bool| RankedContextItem {
+            source: ContextSourceKind::ProjectMemory,
+            precedence: ContextSourceKind::ProjectMemory.precedence(),
+            id: id.into(),
+            title: id.into(),
+            summary: id.into(),
+            load_hint: String::new(),
+            score,
+            relevance: score,
+            scope_match: 1.0,
+            authority: 0.7,
+            freshness: 1.0,
+            confidence: 0.8,
+            tags: match is_asst {
+                true => vec!["project".into(), "assistant_origin".into()],
+                false => vec!["user".into()],
+            },
+        };
+        let input = vec![
+            mk("asst_1", 0.95, true),
+            mk("asst_2", 0.94, true),
+            mk("asst_3", 0.93, true),
+            mk("user_rule_1", 0.80, false),
+            mk("user_rule_2", 0.79, false),
+        ];
+        // cap=6 -> max_assistant = max(1, 6/3) = 2 -> asst_3 must be deferred behind user_rule_1 & user_rule_2!
+        let reordered = apply_assistant_anti_crowding_cap(input, 6);
+        let ids: Vec<&str> = reordered.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, vec!["asst_1", "asst_2", "user_rule_1", "user_rule_2", "asst_3"]);
     }
 }

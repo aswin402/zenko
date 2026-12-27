@@ -18,7 +18,8 @@
 use std::collections::BTreeSet;
 use zenko_core::{
     ADAGRES_BASE_REDUNDANCY_LAMBDA, BOCPD_CHANGEPOINT_THRESHOLD, BOCPD_HAZARD_LAMBDA,
-    BOCPD_MAX_RUN_LENGTH, DTACI_GAMMA_EXPERTS, DTACI_TARGET_ALPHA,
+    BOCPD_MAX_RUN_LENGTH, CONTEXT_TAIL_LOCAL_MAX_RATIO, CONTEXT_TAIL_MAX_TOKENS,
+    CONTEXT_TAIL_MIN_TOKENS, DTACI_GAMMA_EXPERTS, DTACI_TARGET_ALPHA, LOGDET_GAMMA, LOGDET_TAU,
     SUBAGENT_SPLIT_COLD_BOOTSTRAP_TOKENS, SUBAGENT_SPLIT_FORK_OVERHEAD_TOKENS,
     SUBAGENT_SPLIT_PRESSURE_APPROVE_RATIO, SUBAGENT_SPLIT_RETURN_OVERHEAD_TOKENS,
     SUBAGENT_SPLIT_WASTE_THRESHOLD_TOKENS, SubagentSplitEvaluation, SubagentSplitVerdict,
@@ -578,6 +579,136 @@ pub fn evaluate_subagent_split_analytical(inp: &SubagentSplitInputs<'_>) -> Suba
     }
 }
 
+// ─── 7. Rank-1 Incremental Woodbury Log-Det Diversity Selection (MemKernel) ──
+
+/// Deterministic Rank-1 incremental Woodbury / Gram-Schmidt Log-Det selector (exact MemKernel
+/// `mk_store.cpp` math): maximizes `sum log(1 + w_p * d_p^2)` while updating residual orthogonal
+/// projections `d_p^2 <- max(0, d_p^2 - (v_p^T u_t)^2)` in `O(K * N * d)`.
+pub fn woodbury_logdet_select_indices(scores: &[f64], vectors: &[Vec<f32>], k: usize) -> Vec<usize> {
+    let n = scores.len().min(vectors.len());
+    let cap = k.min(n);
+    if cap == 0 {
+        return Vec::new();
+    }
+    let dim = vectors.first().map(Vec::len).unwrap_or(0);
+    if dim == 0 {
+        return (0..cap).collect();
+    }
+
+    let s_max = scores
+        .iter()
+        .take(n)
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    let weights: Vec<f64> = scores
+        .iter()
+        .take(n)
+        .map(|&s| {
+            let scaled = ((s - s_max) / LOGDET_TAU.max(1e-6)).clamp(-40.0, 0.0);
+            LOGDET_GAMMA * scaled.exp()
+        })
+        .collect();
+
+    // Pre-normalize dense candidate vectors to unit L2 norm in f64 for numerical stability.
+    let unit_vecs: Vec<Vec<f64>> = vectors
+        .iter()
+        .take(n)
+        .map(|v| {
+            let norm = v
+                .iter()
+                .take(dim)
+                .map(|&x| f64::from(x) * f64::from(x))
+                .sum::<f64>()
+                .sqrt();
+            match norm > 1e-12 {
+                true => v.iter().take(dim).map(|&x| f64::from(x) / norm).collect(),
+                false => vec![0.0; dim],
+            }
+        })
+        .collect();
+
+    let mut d2: Vec<f64> = unit_vecs
+        .iter()
+        .map(|v| {
+            let sq: f64 = v.iter().map(|&x| x * x).sum();
+            match sq > 1e-12 {
+                true => 1.0,
+                false => 0.5,
+            }
+        })
+        .collect();
+    let mut selected = vec![false; n];
+    let mut picked = Vec::with_capacity(cap);
+    let mut u_basis: Vec<Vec<f64>> = Vec::with_capacity(cap);
+
+    for _ in 0..cap {
+        let mut best_idx: Option<usize> = None;
+        let mut best_gain = f64::NEG_INFINITY;
+        for i in 0..n {
+            if selected[i] {
+                continue;
+            }
+            let gain = (1.0 + weights[i] * d2[i]).ln();
+            let better = match best_idx {
+                None => true,
+                Some(prev) => {
+                    gain > best_gain + 1e-12
+                        || ((gain - best_gain).abs() <= 1e-12 && scores[i] > scores[prev])
+                }
+            };
+            if better {
+                best_gain = gain;
+                best_idx = Some(i);
+            }
+        }
+        let Some(p) = best_idx else {
+            break;
+        };
+        selected[p] = true;
+        picked.push(p);
+
+        // Exact Rank-1 Woodbury update: r = v_p - sum_{m < t} (u_m^T v_p) u_m
+        let vp = &unit_vecs[p];
+        let mut r = vp.clone();
+        for um in &u_basis {
+            let dot: f64 = um.iter().zip(vp.iter()).map(|(a, b)| a * b).sum();
+            if dot.abs() > 1e-12 {
+                for (ri, &umi) in r.iter_mut().zip(um.iter()) {
+                    *ri -= dot * umi;
+                }
+            }
+        }
+        let denom = 1.0 + weights[p] * d2[p];
+        if denom > 1e-12 {
+            let scale = (weights[p] / denom).sqrt();
+            let u_t: Vec<f64> = r.into_iter().map(|x| x * scale).collect();
+            for i in 0..n {
+                if !selected[i] {
+                    let proj: f64 = unit_vecs[i]
+                        .iter()
+                        .zip(u_t.iter())
+                        .map(|(a, b)| a * b)
+                        .sum();
+                    d2[i] = (d2[i] - proj * proj).max(0.0);
+                }
+            }
+            u_basis.push(u_t);
+        }
+    }
+
+    picked
+}
+
+/// Scales Tier-3 tail context budget proportionally for small local `n_ctx` (`4k–16k`) windows
+/// while preserving the full `CONTEXT_TAIL_MAX_TOKENS` (`4_000`) cap on large cloud windows.
+pub fn compute_effective_tail_budget(context_window: usize) -> usize {
+    if context_window == 0 {
+        return CONTEXT_TAIL_MAX_TOKENS;
+    }
+    let proportional = ((context_window as f64) * CONTEXT_TAIL_LOCAL_MAX_RATIO).round() as usize;
+    proportional.clamp(CONTEXT_TAIL_MIN_TOKENS, CONTEXT_TAIL_MAX_TOKENS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -678,5 +809,27 @@ mod tests {
             cheaper_model_ratio: 1.0,
         });
         assert_eq!(hot_parent.verdict, SubagentSplitVerdict::Approve);
+    }
+
+    #[test]
+    fn woodbury_logdet_diversifies_redundant_vectors_and_tail_budget_scales_for_local_n_ctx() {
+        // Items 0 and 1 are identical embeddings (score 0.95 & 0.93); item 2 is orthogonal (score 0.88).
+        let scores = vec![0.95, 0.93, 0.88];
+        let vecs = vec![
+            vec![1.0, 0.0, 0.0, 0.0],
+            vec![1.0, 0.0, 0.0, 0.0],
+            vec![0.0, 1.0, 0.0, 0.0],
+        ];
+        let picked = woodbury_logdet_select_indices(&scores, &vecs, 2);
+        assert_eq!(
+            picked,
+            vec![0, 2],
+            "Woodbury Log-Det must pick orthogonal #2 ahead of collinear duplicate #1"
+        );
+
+        assert_eq!(compute_effective_tail_budget(128_000), CONTEXT_TAIL_MAX_TOKENS);
+        assert_eq!(compute_effective_tail_budget(8_192), 1_802);
+        assert_eq!(compute_effective_tail_budget(4_096), 901);
+        assert_eq!(compute_effective_tail_budget(1_024), CONTEXT_TAIL_MIN_TOKENS);
     }
 }
