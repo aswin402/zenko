@@ -3713,7 +3713,7 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       <div className="flex w-full flex-col items-center gap-3">
         <GlobalPreviewSidebar inlinePreview uiOverride={ui} />
         <span className="text-center text-[11px] text-[var(--muted)]">
-          Switch between Markdown, Slides, Spreadsheets, and Website tabs above — every shell, tab, badge, and link option updates live.
+          Switch between 3D Preview, Web, Markdown, Slides, and Spreadsheets via the Preview Side Menu Bar or tabs above — every shell, tab, badge, and link option updates live.
         </span>
       </div>
     ),

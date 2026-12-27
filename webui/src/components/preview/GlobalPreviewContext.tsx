@@ -19,13 +19,16 @@ import type { ZCraftCardVariant, ZCraftIconStyle } from '@/components/chat/ZCraf
 import type { VideoPlayerStyle } from '@/lib/media-generation'
 import {
   DEFAULT_PREVIEW_SIDEBAR_CONFIG,
+  createDemo3DPreviewItem,
   createFilePreviewItem,
   createInlineMarkdownPreviewItem,
+  createLauncherPreviewItem,
   createWebsitePreviewItem,
   normalizeSafeWebsiteUrl,
   resolvePreviewSidebarConfig,
   websiteHostLabel,
   type GlobalPreviewItem,
+  type PreviewLauncherCategory,
   type ResolvedPreviewSidebarConfig,
 } from '@/components/preview/types'
 
@@ -40,6 +43,8 @@ export interface GlobalPreviewContextValue {
   ) => void
   openWebsite: (url: string, title?: string) => void
   openMarkdown: (id: string, title: string, content: string) => void
+  openLauncher: (category?: PreviewLauncherCategory) => void
+  openDemo3D: () => void
   selectTab: (id: string) => void
   closeTab: (id: string) => void
   closeAll: () => void
@@ -64,6 +69,8 @@ const DEFAULT_CONTEXT: GlobalPreviewContextValue = {
   openFile: NOOP,
   openWebsite: NOOP,
   openMarkdown: NOOP,
+  openLauncher: NOOP,
+  openDemo3D: NOOP,
   selectTab: NOOP,
   closeTab: NOOP,
   closeAll: NOOP,
@@ -137,6 +144,17 @@ export function GlobalPreviewProvider({
     [openItem],
   )
 
+  const openLauncher = useCallback(
+    (category: PreviewLauncherCategory = 'model3d') => {
+      openItem(createLauncherPreviewItem(category))
+    },
+    [openItem],
+  )
+
+  const openDemo3D = useCallback(() => {
+    openItem(createDemo3DPreviewItem())
+  }, [openItem])
+
   const selectTab = useCallback((id: string) => {
     setActiveId(id)
   }, [])
@@ -194,6 +212,8 @@ export function GlobalPreviewProvider({
       openFile,
       openWebsite,
       openMarkdown,
+      openLauncher,
+      openDemo3D,
       selectTab,
       closeTab,
       closeAll,
@@ -217,6 +237,8 @@ export function GlobalPreviewProvider({
     navigateWebsiteTab,
     openFile,
     openItem,
+    openLauncher,
+    openDemo3D,
     openMarkdown,
     openTabs,
     openWebsite,

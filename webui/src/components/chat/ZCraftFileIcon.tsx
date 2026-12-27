@@ -7,7 +7,19 @@ import { cn } from '@/lib/utils'
 export type ZCraftIconStyle = 'colored' | 'monochrome' | 'theme_accent' | 'soft_tile'
 export type ZCraftCardVariant = 'chatgpt_minimal' | 'soft_pill' | 'hairline_row' | 'accent_rail'
 
-type GlyphKind = 'pdf' | 'slides' | 'doc' | 'sheet' | 'archive' | 'web' | 'code' | 'image' | 'video' | 'file'
+type GlyphKind =
+  | 'pdf'
+  | 'slides'
+  | 'doc'
+  | 'sheet'
+  | 'archive'
+  | 'web'
+  | 'code'
+  | 'image'
+  | 'video'
+  | 'model3d'
+  | 'launcher'
+  | 'file'
 
 export interface ZCraftFormatDescriptor {
   kind: GlyphKind
@@ -258,23 +270,37 @@ const FORMAT_DESCRIPTORS: Readonly<Record<string, ZCraftFormatDescriptor>> = {
     coloredFg: '#ffffff',
   },
   glb: {
-    kind: 'image',
+    kind: 'model3d',
     label: '3D glTF Model',
     shortTag: 'GLB',
     coloredBg: '#ea5829',
     coloredFg: '#ffffff',
   },
+  gltf: {
+    kind: 'model3d',
+    label: '3D glTF Scene',
+    shortTag: 'GLTF',
+    coloredBg: '#ea5829',
+    coloredFg: '#ffffff',
+  },
   obj: {
-    kind: 'image',
+    kind: 'model3d',
     label: '3D OBJ Mesh',
     shortTag: 'OBJ',
     coloredBg: '#ea5829',
     coloredFg: '#ffffff',
   },
   stl: {
-    kind: 'image',
+    kind: 'model3d',
     label: '3D STL Mesh',
     shortTag: 'STL',
+    coloredBg: '#ea5829',
+    coloredFg: '#ffffff',
+  },
+  launcher: {
+    kind: 'launcher',
+    label: 'Preview Hub',
+    shortTag: 'HUB',
     coloredBg: '#ea5829',
     coloredFg: '#ffffff',
   },
@@ -371,6 +397,24 @@ function FormatGlyphSvg({ kind, className }: { kind: GlyphKind; className?: stri
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
           <rect x="3" y="5" width="18" height="14" rx="2" />
           <polygon points="10 9 16 12 10 15 10 9" fill="currentColor" stroke="none" />
+        </svg>
+      )
+    case 'model3d':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
+          <path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3z" />
+          <path d="M12 12 4 7.5" />
+          <path d="M12 12l8-4.5" />
+          <path d="M12 12v9" />
+        </svg>
+      )
+    case 'launcher':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <path d="M9 4v16" />
+          <path d="M13 10h4" />
+          <path d="M13 14h3" />
         </svg>
       )
     default:

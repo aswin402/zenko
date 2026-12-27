@@ -1,6 +1,7 @@
 import { memo, useState } from 'react'
-import { Check, EyeOff, Search, Shield, Zap } from 'lucide-react'
+import { Check, Eye, EyeOff, Search, Shield, Zap } from 'lucide-react'
 import { motion } from 'motion/react'
+import { useGlobalPreview } from '@/components/preview/GlobalPreviewContext'
 import { SPRING_LAYOUT, SPRING_PRESS } from '@/lib/ease'
 import { useSharedReducedMotion } from '@/lib/linear-spring'
 import type {
@@ -141,10 +142,20 @@ export const FloatingDock = memo(function FloatingDock({
   inlinePreview?: boolean
 }) {
   const reduce = useSharedReducedMotion()
+  const preview = useGlobalPreview()
   const slot = ui.components.right_menubar
   const layoutId = inlinePreview ? 'zenko-dock-preview-pill' : 'zenko-dock-active-pill'
   const [policyOpen, setPolicyOpen] = useState(false)
   const [zmodeOpen, setZmodeOpen] = useState(false)
+
+  const handleOpenPreview = () => {
+    if (inlinePreview) return
+    if (preview.openTabs.length > 0 && preview.openTabs[0]) {
+      preview.selectTab(preview.openTabs[0].id)
+    } else {
+      preview.openLauncher('model3d')
+    }
+  }
 
   const showModeToggle = slot.show_mode_toggle !== false
   const showSearchBtn = slot.show_search_button !== false
@@ -414,6 +425,13 @@ export const FloatingDock = memo(function FloatingDock({
         onClick: () => onSelectView(item.id),
       })),
       {
+        id: 'preview_hub',
+        title: 'Preview Sidebar (3D, Web, Docs & Media)',
+        icon: <Eye size={17} />,
+        active: preview.isOpen,
+        onClick: handleOpenPreview,
+      },
+      {
         id: 'zenko_task',
         title: activeBgCount > 0 ? `zenko_task (${activeBgCount} running)` : 'zenko_task',
         icon: <ZenkoIcon slot="terminal" icons={ui.icons} size={17} />,
@@ -509,6 +527,13 @@ export const FloatingDock = memo(function FloatingDock({
         active: activeView === item.id,
         onClick: () => onSelectView(item.id),
       })),
+      {
+        id: 'preview_hub',
+        label: 'Preview (3D · Web · Docs)',
+        icon: <Eye size={17} />,
+        active: preview.isOpen,
+        onClick: handleOpenPreview,
+      },
       {
         id: 'zenko_task',
         label: activeBgCount > 0 ? `zenko_task (${activeBgCount} running)` : 'zenko_task',
@@ -660,6 +685,37 @@ export const FloatingDock = memo(function FloatingDock({
       })}
 
       <div className="my-1 h-px w-5 bg-[var(--border)]" />
+
+      <ZenkoTooltip
+        label="Preview Sidebar (3D, Web, Docs & Media)"
+        side="left"
+        disabled={inlinePreview}
+      >
+        <motion.button
+          type="button"
+          aria-label="Open Preview Sidebar"
+          aria-pressed={preview.isOpen}
+          whileTap={reduce ? undefined : { scale: 0.93 }}
+          transition={SPRING_PRESS}
+          onClick={handleOpenPreview}
+          className={cn(
+            'relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-[11px] transition-colors',
+            preview.isOpen
+              ? 'text-[var(--accent)]'
+              : 'text-[var(--muted)] hover:bg-[var(--card)]/80 hover:text-[var(--fg)]',
+          )}
+          style={
+            preview.isOpen
+              ? {
+                  backgroundColor: 'color-mix(in srgb, var(--accent) 14%, transparent)',
+                  boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 48%, transparent)',
+                }
+              : undefined
+          }
+        >
+          <Eye size={17} />
+        </motion.button>
+      </ZenkoTooltip>
 
       <ZenkoTooltip
         label={activeBgCount > 0 ? `zenko_task (${activeBgCount} running)` : 'zenko_task'}

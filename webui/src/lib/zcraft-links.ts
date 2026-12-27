@@ -17,6 +17,10 @@ export const ZCRAFT_API = {
   fromTemplate: '/api/zcraft/from-template',
 } as const
 
+export const ZENKO_BROWSER_API = {
+  open: '/api/browser/open',
+} as const
+
 export const PREVIEW_MAX_PAGE = 50
 export const MAX_RAW_PREVIEW_BYTES = 1024 * 1024
 
@@ -570,5 +574,80 @@ export async function openLocalZCraftPath(
     }
   } catch {
     return { ok: false, error: 'Failed to reach local opener' }
+  }
+}
+
+export interface ZenkoBrowserOpenResponse {
+  ok: boolean
+  launched_with?: string
+  binary?: string
+  pid?: number
+  url?: string
+  error?: string
+}
+
+/**
+ * Builds the URL that **Zenko Browser** should open for a full-screen preview tab:
+ * - Websites open directly at their validated `http(s)://` URL inside Zenko Browser.
+ * - Local/Hub 3D models, videos, images, PDFs, decks, sheets, Markdown, and code open in
+ *   Zenko's dedicated zero-chrome `?zenko_preview=fullscreen` stage on the loopback origin.
+ */
+export function buildFullscreenPreviewUrl(params: {
+  kind: string
+  path?: string
+  url?: string
+  title?: string
+  ext?: string
+  demo?: string
+}): string | null {
+  if (params.kind === 'website' && params.url) {
+    return params.url
+  }
+  if (typeof window === 'undefined') return null
+  const qp = new URLSearchParams()
+  qp.set('zenko_preview', 'fullscreen')
+  qp.set('kind', params.kind)
+  if (params.path) qp.set('path', params.path)
+  if (params.title) qp.set('title', params.title)
+  if (params.ext) qp.set('ext', params.ext)
+  if (params.demo) qp.set('demo', params.demo)
+  return `${window.location.origin}/?${qp.toString()}`
+}
+
+/**
+ * Opens a URL directly inside standalone **Zenko Browser** via `POST /api/browser/open`
+ * (single-instance IPC forwarding when already open, or launches a themed standalone window),
+ * falling back cleanly to `window.open` only when Zenko Browser is unavailable.
+ */
+export async function openUrlInZenkoBrowser(
+  url: string,
+  opts?: { newWindow?: boolean; fullscreen?: boolean; fallbackToWindowOpen?: boolean },
+): Promise<ZenkoBrowserOpenResponse> {
+  const trimmed = url.trim()
+  if (!trimmed) return { ok: false, error: 'Empty URL' }
+  try {
+    const resp = await fetch(ZENKO_BROWSER_API.open, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url: trimmed,
+        new_window: Boolean(opts?.newWindow),
+        fullscreen: opts?.fullscreen !== false,
+      }),
+    })
+    const ct = resp.headers.get('content-type') || ''
+    const payload = ct.includes('application/json')
+      ? ((await resp.json()) as ZenkoBrowserOpenResponse)
+      : { ok: resp.ok, error: resp.ok ? undefined : `HTTP ${resp.status}` }
+    if (resp.ok && payload.ok) return payload
+    if (opts?.fallbackToWindowOpen !== false && typeof window !== 'undefined') {
+      window.open(trimmed, '_blank', 'noopener,noreferrer')
+    }
+    return payload
+  } catch {
+    if (opts?.fallbackToWindowOpen !== false && typeof window !== 'undefined') {
+      window.open(trimmed, '_blank', 'noopener,noreferrer')
+    }
+    return { ok: false, error: 'Failed to reach Zenko Browser launcher' }
   }
 }

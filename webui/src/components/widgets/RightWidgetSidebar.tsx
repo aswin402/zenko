@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
+  Eye,
   EyeOff,
   Loader2,
   PanelRightClose,
@@ -58,7 +59,7 @@ export const RightWidgetSidebar = memo(function RightWidgetSidebar({
   onAskAgentCreateWidget?: (prompt: string) => void
   onNotify?: (msg: string, tone?: 'info' | 'success' | 'error') => void
 }) {
-  const { isOpen: previewOpen } = useGlobalPreview()
+  const { isOpen: previewOpen, openLauncher, openTabs, selectTab } = useGlobalPreview()
   const active = open && !hidden && !previewOpen
   const [rendered, setRendered] = useState(active)
   const [openPhase, setOpenPhase] = useState(active)
@@ -347,6 +348,23 @@ export const RightWidgetSidebar = memo(function RightWidgetSidebar({
               </button>
             </ZenkoTooltip>
           ))}
+          <ZenkoTooltip label="Preview (3D · Web · Docs)" side="bottom">
+            <button
+              type="button"
+              onClick={() => {
+                onCloseToDock()
+                if (openTabs.length > 0 && openTabs[0]) {
+                  selectTab(openTabs[0].id)
+                } else {
+                  openLauncher('model3d')
+                }
+              }}
+              aria-label="Open Preview Sidebar"
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
+            >
+              <Eye size={13.5} />
+            </button>
+          </ZenkoTooltip>
           <ZenkoTooltip label="zenko_task" side="bottom">
             <button
               type="button"

@@ -6763,3 +6763,9 @@ pub const CHOLESKY_LEVERAGE_RECENCY_HALF_LIFE_DAYS: f64 = 30.0;
 
 /// P7: Synchronized multi-subagent shared-prefix epoch barriers.
 pub const SUBAGENT_EPOCH_STRIDE_DEFAULT: u64 = 2;
+
+/// Standalone Zenko Browser fullscreen/preview launch bounds & URL scheme allowlist.
+pub const ZENKO_BROWSER_MAX_LAUNCH_URL_LEN: usize = 8192;
+pub const ZENKO_BROWSER_FULLSCREEN_DEFAULT_WIDTH: u32 = 1600;
+pub const ZENKO_BROWSER_FULLSCREEN_DEFAULT_HEIGHT: u32 = 960;
+pub const ZENKO_BROWSER_SAFE_URL_SCHEMES: &[&str] = &["http://", "https://"];

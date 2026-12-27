@@ -1,10 +1,20 @@
-import { Component, StrictMode, type ErrorInfo, type ReactNode } from 'react'
+import { Component, Suspense, lazy, StrictMode, type ErrorInfo, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { configureMath } from '@/components/ui/chatcn/math'
 import { TooltipProvider } from '@/components/ui/chatcn/tooltip'
 import { applyCachedAppZoomOnBoot } from '@/lib/desktop'
 import App from './App.tsx'
 import './index.css'
+
+const LazyFullscreenPreviewStage = lazy(() =>
+  import('@/components/preview/FullscreenPreviewStage').then((m) => ({
+    default: m.FullscreenPreviewStage,
+  })),
+)
+
+const isFullscreenPreviewBoot =
+  typeof window !== 'undefined' &&
+  new URLSearchParams(window.location.search).get('zenko_preview') === 'fullscreen'
 
 // KaTeX JS & woff2-only CSS lazy-load on first math formula (zero eager boot bloat).
 configureMath({ stylesheet: false })
@@ -54,7 +64,13 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <RootErrorBoundary>
       <TooltipProvider>
-        <App />
+        {isFullscreenPreviewBoot ? (
+          <Suspense fallback={null}>
+            <LazyFullscreenPreviewStage />
+          </Suspense>
+        ) : (
+          <App />
+        )}
       </TooltipProvider>
     </RootErrorBoundary>
   </StrictMode>,

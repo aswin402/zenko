@@ -55,8 +55,9 @@ pub struct ZCraftFileQuery {
 const ZCRAFT_PREVIEWABLE_EXTS: &[&str] = &["pdf", "docx", "xlsx", "pptx"];
 const ZCRAFT_OPENABLE_EXTS: &[&str] = &[
     "pdf", "docx", "doc", "odt", "rtf", "xlsx", "xls", "ods", "csv", "tsv", "pptx", "ppt", "odp",
-    "md", "markdown", "txt", "json", "yaml", "yml", "toml", "xml", "tex", "epub", "ipynb", "png",
-    "jpg", "jpeg", "webp", "gif", "apng", "svg", "mp3", "wav", "mp4", "m4v", "webm", "mov", "zip",
+    "md", "markdown", "txt", "json", "yaml", "yml", "toml", "xml", "html", "tex", "epub", "ipynb",
+    "png", "jpg", "jpeg", "webp", "gif", "apng", "svg", "mp3", "wav", "mp4", "m4v", "webm", "mov",
+    "glb", "gltf", "obj", "stl", "zip",
 ];
 const ZCRAFT_URI_PREFIXES: &[&str] = &["file://localhost", "file://", "sandbox:", "computer://"];
 const PROXY_FORWARD_HEADERS: &[&str] = &[

@@ -598,6 +598,63 @@ pub struct BrowserControlReq {
     pub action: String,
 }
 
+#[derive(Deserialize)]
+pub struct BrowserOpenUrlReq {
+    pub url: String,
+    #[serde(default)]
+    pub new_window: bool,
+    #[serde(default)]
+    pub fullscreen: bool,
+}
+
+/// `POST /api/browser/open`
+/// Launches (or single-instance IPC-forwards) a validated `http(s)://` URL directly inside
+/// standalone **Zenko Browser** (`zenko-browser`), inheriting Zenko's active 60/30/10 theme.
+pub async fn api_browser_open(
+    State(state): State<WebState>,
+    Json(req): Json<BrowserOpenUrlReq>,
+) -> Response {
+    let data_dir = state.runtime.config().resolved_data_dir();
+    let theme = state
+        .runtime
+        .store
+        .get_active_ui_profile()
+        .ok()
+        .map(|profile| zenko_core::BrowserThemeColors::from_ui(&profile.config));
+    let window_size = match req.fullscreen {
+        true => Some((
+            zenko_core::ZENKO_BROWSER_FULLSCREEN_DEFAULT_WIDTH,
+            zenko_core::ZENKO_BROWSER_FULLSCREEN_DEFAULT_HEIGHT,
+        )),
+        false => None,
+    };
+
+    match zenko_runtime::launch_standalone_zenko_browser(
+        &req.url,
+        Some(&data_dir),
+        theme.as_ref(),
+        req.new_window,
+        window_size,
+    ) {
+        Ok(outcome) => Json(json!({
+            "ok": true,
+            "launched_with": zenko_core::ZBROWSER_DESKTOP_BINARY,
+            "binary": outcome.binary,
+            "pid": outcome.pid,
+            "url": outcome.url,
+            "new_window": outcome.new_window,
+        }))
+        .into_response(),
+        Err(err) => {
+            let status = match err.contains("binary not found") {
+                true => StatusCode::SERVICE_UNAVAILABLE,
+                false => StatusCode::BAD_REQUEST,
+            };
+            (status, Json(json!({ "ok": false, "error": err }))).into_response()
+        }
+    }
+}
+
 pub async fn api_browser_control(
     State(state): State<WebState>,
     Json(req): Json<BrowserControlReq>,

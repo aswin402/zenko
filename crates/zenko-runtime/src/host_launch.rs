@@ -590,9 +590,122 @@ pub async fn execute_desktop_open(
     })
 }
 
+/// Outcome of launching or single-instance IPC-forwarding a URL inside standalone **Zenko Browser**.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ZenkoBrowserLaunchOutcome {
+    pub binary: String,
+    pub pid: u32,
+    pub url: String,
+    pub new_window: bool,
+}
+
+/// Validates that a URL is safe to forward to standalone **Zenko Browser**:
+/// strict `http://` or `https://` scheme, bounded length, and zero ASCII control characters.
+pub fn validate_zenko_browser_launch_url(raw: &str) -> std::result::Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("browser launch URL cannot be empty".into());
+    }
+    if trimmed.len() > zenko_core::ZENKO_BROWSER_MAX_LAUNCH_URL_LEN {
+        return Err("browser launch URL exceeds maximum allowed length".into());
+    }
+    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err("browser launch URL contains invalid control characters".into());
+    }
+    let has_safe_scheme = zenko_core::ZENKO_BROWSER_SAFE_URL_SCHEMES
+        .iter()
+        .any(|prefix| trimmed.len() > prefix.len() && trimmed[..prefix.len()].eq_ignore_ascii_case(prefix));
+    if !has_safe_scheme {
+        return Err("only http:// and https:// URLs can be opened in Zenko Browser".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Launches (or single-instance IPC-forwards) a validated `http(s)://` URL inside standalone
+/// **Zenko Browser** (`zenko-browser`), optionally syncing the active Zenko 60/30/10 theme tokens.
+pub fn launch_standalone_zenko_browser(
+    raw_url: &str,
+    data_dir: Option<&Path>,
+    theme: Option<&zenko_core::BrowserThemeColors>,
+    new_window: bool,
+    window_size: Option<(u32, u32)>,
+) -> std::result::Result<ZenkoBrowserLaunchOutcome, String> {
+    let url = validate_zenko_browser_launch_url(raw_url)?;
+    let bin = zenko_browser::discovery::discover_desktop_browser_binary().ok_or_else(|| {
+        format!(
+            "`{}` binary not found; install Zenko Browser via `zenko browser install` or build the workspace.",
+            zenko_core::ZBROWSER_DESKTOP_BINARY
+        )
+    })?;
+
+    let mut cmd = Command::new(&bin);
+    cmd.arg("--standalone")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    if let Some(dir) = data_dir {
+        cmd.arg("--data-dir").arg(dir);
+    }
+    if new_window {
+        cmd.arg("--new-window");
+    }
+    if let Some((w, h)) = window_size {
+        cmd.arg("--width")
+            .arg(w.clamp(320, 3840).to_string())
+            .arg("--height")
+            .arg(h.clamp(240, 2160).to_string());
+    }
+    if let Some(t) = theme {
+        let theme_flags: [(&str, &str); 7] = [
+            ("--theme-bg", &t.bg),
+            ("--theme-surface", &t.surface),
+            ("--theme-border", &t.border),
+            ("--theme-text", &t.text),
+            ("--theme-muted", &t.muted),
+            ("--theme-accent", &t.accent),
+            ("--theme-mode", &t.mode),
+        ];
+        for (flag, val) in theme_flags {
+            let trimmed_val = val.trim();
+            if !trimmed_val.is_empty() {
+                cmd.arg(flag).arg(trimmed_val);
+            }
+        }
+    }
+    cmd.arg(&url);
+
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to launch `{}`: {e}", bin.display()))?;
+
+    Ok(ZenkoBrowserLaunchOutcome {
+        binary: bin.display().to_string(),
+        pid: child.id(),
+        url,
+        new_window,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zenko_browser_launch_url_validator_enforces_http_schemes_and_control_chars() {
+        assert_eq!(
+            validate_zenko_browser_launch_url("https://example.com/demo").as_deref(),
+            Ok("https://example.com/demo")
+        );
+        assert_eq!(
+            validate_zenko_browser_launch_url("http://127.0.0.1:7878/?zenko_preview=fullscreen").as_deref(),
+            Ok("http://127.0.0.1:7878/?zenko_preview=fullscreen")
+        );
+        assert!(validate_zenko_browser_launch_url("javascript:alert(1)").is_err());
+        assert!(validate_zenko_browser_launch_url("file:///etc/passwd").is_err());
+        assert!(validate_zenko_browser_launch_url("https://example.com/\nfoo").is_err());
+        assert!(validate_zenko_browser_launch_url("   ").is_err());
+    }
 
     #[test]
     fn desktop_open_blocks_shells_and_privilege_wrappers() {

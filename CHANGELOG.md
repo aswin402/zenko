@@ -4,6 +4,18 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.334] - 2026-12-27
+
+Added a declarative **Preview Side Menu Bar** (3D Preview, Web, Docs & Slides, Images & Video, Sheets & Data, Code & Markdown) and routed **Full Screen** previews and external links directly through standalone **Zenko Browser** (`zenko-browser`).
+
+### Preview Side Menu Bar, Format Launchers & 3D Showcase (`webui/src/components/preview/{GlobalPreviewSidebar.tsx,types.ts,GlobalPreviewContext.tsx,ZenkoModel3DViewer.tsx}`, `webui/src/components/beui/FloatingDock.tsx`, `webui/src/components/widgets/RightWidgetSidebar.tsx`, `webui/src/components/chat/ZCraftFileIcon.tsx`)
+- **Vertical Preview Side Menu Bar & Hub Launcher:** Added a compact 60/30/10-themed side rail driven by `PREVIEW_CATEGORY_REGISTRY` inside the Preview Sidebar with 1-click access to **3D Preview**, **Web Preview**, **Docs & Slides**, **Images & Video**, **Sheets & Data**, and **Code & Markdown**, plus a 1-click **Preview** launcher button in the Floating Right Dock and Right Widget Sidebar quick strip.
+- **Categorized `+` Quick-Open & Procedural 3D Showcase:** Added category filter pills (`All`, `3D`, `Web`, `Docs`, `Media`, `Sheets`, `Code`) to the `+` quick-open popover, a dedicated isometric 3D cube SVG icon (`model3d`) in `ZCraftFileIcon` for `.glb`/`.gltf`/`.obj`/`.stl`, and a zero-network procedural WebGL2 Torus Knot 3D showcase (`demoPreset="torus_knot"`) usable live in both the 3D launcher and Customization Studio's Preview Sidebar demo.
+
+### Zenko Browser Full-Screen Preview Stage & Launcher (`crates/zenko-runtime/src/host_launch.rs`, `crates/zenko-webui/src/api/mcp_lsp.rs`, `crates/zenko-desktop/src/tray.rs`, `webui/src/components/preview/FullscreenPreviewStage.tsx`, `webui/src/main.tsx`, `webui/src/components/ui/ZenkoVideoPlayer.tsx`, `webui/src/components/chat/MediaGenerationSurface.tsx`)
+- **Shared Zenko Browser Launcher & `POST /api/browser/open`:** Added `launch_standalone_zenko_browser` (single-instance IPC forwarding + active 60/30/10 theme sync + strict `http(s)://` validation) in `zenko-runtime`, exposed via `POST /api/browser/open`, and wired `zenko-desktop`'s external URL opener to prefer `zenko-browser` before falling back to OS openers.
+- **Zero-Chrome Fullscreen Preview Stage (`?zenko_preview=fullscreen`):** Added a lightweight full-viewport stage loaded directly inside **Zenko Browser** for full-screen 3D models, videos, images, PDF/PPTX/DOCX documents, sheets, Markdown, and code (while website tabs open directly at their live URL in Zenko Browser), wired from the Preview Sidebar header, Preview Side Menu Bar, 3D viewer toolbar, and chat video players.
+
 ## [0.1.333] - 2026-12-27
 
 Upgraded **ZStudio's native pure-Rust 3D engine** into a modular, multi-core **32×32 Tiled PBR + SAH-BVH Hybrid Raytracing + Organic SDF Sculpting + Hard-Surface CSG + OpenType 3D Typography + Interactive WebGL2 `.glb`/`.obj`/`.stl` Preview** suite (zero Python, zero Node.js, zero GPU drivers, zero new crates).

@@ -14,6 +14,26 @@ export type GlobalPreviewKind =
   | 'video'
   | 'model3d'
   | 'website'
+  | 'launcher'
+
+export type PreviewLauncherCategory =
+  | 'all'
+  | 'model3d'
+  | 'website'
+  | 'document'
+  | 'media'
+  | 'sheet'
+  | 'code'
+
+export interface PreviewCategoryDescriptor {
+  id: PreviewLauncherCategory
+  label: string
+  shortLabel: string
+  description: string
+  placeholder: string
+  iconKey: 'layers' | 'box' | 'globe' | 'fileText' | 'image' | 'table' | 'code'
+  exts: ReadonlySet<string> | null
+}
 
 export interface GlobalPreviewQaPayload {
   format: string
@@ -35,10 +55,14 @@ export interface GlobalPreviewItem {
   path?: string
   /** Validated `http:` / `https:` URL for website items. */
   url?: string
-  /** File extension (lowercase, without leading dot) or `'web'` for websites. */
+  /** File extension (lowercase, without leading dot) or `'web'` / `'launcher'`. */
   ext: string
   /** Optional inline markdown/code content for non-file-backed items or Studio demos. */
   inlineContent?: string
+  /** Optional built-in procedural 3D showcase mesh preset for zero-network WebGL2 demos. */
+  demoPreset?: 'torus_knot'
+  /** Active category filter when `kind === 'launcher'`. */
+  launcherCategory?: PreviewLauncherCategory
   action?: string
   bytes?: number
   pageCount?: number
@@ -156,6 +180,164 @@ const DOCUMENT_EXTS: ReadonlySet<string> = new Set([
 const IMAGE_EXTS: ReadonlySet<string> = new Set(['png', 'jpg', 'jpeg', 'webp', 'svg', 'gif', 'apng'])
 const VIDEO_EXTS: ReadonlySet<string> = new Set(['mp4', 'm4v', 'webm', 'mov'])
 const MODEL3D_EXTS: ReadonlySet<string> = new Set(['glb', 'gltf', 'obj', 'stl'])
+const MEDIA_EXTS: ReadonlySet<string> = new Set([...IMAGE_EXTS, ...VIDEO_EXTS])
+const CODE_AND_MD_EXTS: ReadonlySet<string> = new Set([
+  'md',
+  'markdown',
+  'html',
+  'htm',
+  'json',
+  'yaml',
+  'yml',
+  'toml',
+  'xml',
+  'txt',
+  'rs',
+  'ts',
+  'tsx',
+  'js',
+  'jsx',
+  'py',
+  'go',
+  'css',
+  'scss',
+  'sql',
+  'sh',
+])
+
+/**
+ * Single declarative descriptor table driving the Preview Side Menu Bar, `+` Quick-Open category
+ * pills, and the Preview Hub Launcher (zero scattered labels or `if/else` ladders).
+ */
+export const PREVIEW_CATEGORY_REGISTRY: readonly PreviewCategoryDescriptor[] = [
+  {
+    id: 'model3d',
+    label: '3D Preview',
+    shortLabel: '3D',
+    description: 'Inspect interactive .glb, .gltf, .obj & .stl meshes with WebGL2 PBR, Clay & Wireframe.',
+    placeholder: 'Filter 3D meshes or enter path (hub:zstudio/model.glb)…',
+    iconKey: 'box',
+    exts: MODEL3D_EXTS,
+  },
+  {
+    id: 'website',
+    label: 'Web Preview',
+    shortLabel: 'Web',
+    description: 'Preview live https:// sites side-by-side or launch full screen in Zenko Browser.',
+    placeholder: 'https://… (Enter to preview or open in Zenko Browser)',
+    iconKey: 'globe',
+    exts: null,
+  },
+  {
+    id: 'document',
+    label: 'Docs & Slides',
+    shortLabel: 'Docs',
+    description: 'Continuous pure-Rust reader for PDF, PowerPoint decks, Word docs & eBooks.',
+    placeholder: 'Filter .pdf, .pptx, .docx or enter file path…',
+    iconKey: 'fileText',
+    exts: DOCUMENT_EXTS,
+  },
+  {
+    id: 'media',
+    label: 'Images & Video',
+    shortLabel: 'Media',
+    description: 'Inspect generated PNG/SVG/WebP visuals and themed MP4/WebM videos.',
+    placeholder: 'Filter images & videos or enter path…',
+    iconKey: 'image',
+    exts: MEDIA_EXTS,
+  },
+  {
+    id: 'sheet',
+    label: 'Sheets & Data',
+    shortLabel: 'Sheets',
+    description: 'Interactive multi-tab spreadsheet grid and print-ready workbook viewer.',
+    placeholder: 'Filter .xlsx, .csv, .ods or enter path…',
+    iconKey: 'table',
+    exts: SHEET_EXTS,
+  },
+  {
+    id: 'code',
+    label: 'Code & Markdown',
+    shortLabel: 'Code',
+    description: 'Live Zenko Markdown reader, sandboxed HTML preview, and source code viewer.',
+    placeholder: 'Filter .md, .html, source files or enter path…',
+    iconKey: 'code',
+    exts: CODE_AND_MD_EXTS,
+  },
+]
+
+const PREVIEW_CATEGORY_MAP: Readonly<Record<PreviewLauncherCategory, PreviewCategoryDescriptor>> =
+  PREVIEW_CATEGORY_REGISTRY.reduce(
+    (acc, item) => {
+      acc[item.id] = item
+      return acc
+    },
+    {
+      all: {
+        id: 'all',
+        label: 'All Previews',
+        shortLabel: 'All',
+        description: 'Open any 3D model, website URL, document, media asset, sheet, or code file.',
+        placeholder: 'https://… or workspace / hub path',
+        iconKey: 'layers',
+        exts: null,
+      },
+    } as Record<PreviewLauncherCategory, PreviewCategoryDescriptor>,
+  )
+
+export function getPreviewCategoryDescriptor(
+  category: PreviewLauncherCategory,
+): PreviewCategoryDescriptor {
+  return PREVIEW_CATEGORY_MAP[category] ?? PREVIEW_CATEGORY_MAP.all
+}
+
+export function matchesPreviewCategory(
+  ext: string,
+  category: PreviewLauncherCategory,
+): boolean {
+  if (category === 'all') return true
+  const desc = PREVIEW_CATEGORY_MAP[category]
+  if (!desc || !desc.exts) return false
+  return desc.exts.has(ext.trim().toLowerCase())
+}
+
+export function previewKindToCategory(kind: GlobalPreviewKind): PreviewLauncherCategory {
+  const MAP: Readonly<Record<GlobalPreviewKind, PreviewLauncherCategory>> = {
+    model3d: 'model3d',
+    website: 'website',
+    document: 'document',
+    image: 'media',
+    video: 'media',
+    sheet: 'sheet',
+    markdown: 'code',
+    code: 'code',
+    launcher: 'all',
+  }
+  return MAP[kind] ?? 'all'
+}
+
+export function createLauncherPreviewItem(
+  category: PreviewLauncherCategory = 'model3d',
+): GlobalPreviewItem {
+  const desc = getPreviewCategoryDescriptor(category)
+  return {
+    id: 'preview:launcher',
+    kind: 'launcher',
+    title: desc.label,
+    ext: 'launcher',
+    launcherCategory: category,
+  }
+}
+
+export function createDemo3DPreviewItem(): GlobalPreviewItem {
+  return {
+    id: 'demo:3d-showcase',
+    kind: 'model3d',
+    title: 'Studio-Sculpt.glb',
+    ext: 'glb',
+    demoPreset: 'torus_knot',
+  }
+}
 
 export function classifyFilePreviewKind(ext: string): GlobalPreviewKind {
   const lower = ext.trim().toLowerCase()

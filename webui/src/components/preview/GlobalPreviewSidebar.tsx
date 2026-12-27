@@ -19,17 +19,22 @@ import {
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
   AlertTriangle,
+  Box,
   Check,
   CheckCircle2,
   ChevronDown,
   Code,
+  Columns2,
   Copy,
   Download,
   ExternalLink,
   Eye,
+  FileText,
   FolderOpen,
   FolderPlus,
   Globe,
+  Image as ImageIcon,
+  Layers,
   Loader2,
   Maximize2,
   MessageSquareText,
@@ -38,6 +43,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Shrink,
+  Sparkles,
   Table2,
   X,
 } from 'lucide-react'
@@ -55,18 +61,26 @@ import {
 } from '@/components/chat/ZCraftFileIcon'
 import { useGlobalPreview } from '@/components/preview/GlobalPreviewContext'
 import {
+  PREVIEW_CATEGORY_REGISTRY,
   PREVIEW_SHELL_CLASSES,
   PREVIEW_TAB_ACTIVE_CLASSES,
   PREVIEW_TAB_IDLE_CLASSES,
   PREVIEW_WIDTH_DESKTOP,
+  createDemo3DPreviewItem,
   createFilePreviewItem,
+  createLauncherPreviewItem,
   createWebsitePreviewItem,
+  getPreviewCategoryDescriptor,
   isLoopbackWebsiteUrl,
+  matchesPreviewCategory,
   normalizeSafeWebsiteUrl,
+  previewKindToCategory,
   resolvePreviewSidebarConfig,
   type GlobalPreviewItem,
   type GlobalPreviewQaPayload,
   type PreviewAnimationStyle,
+  type PreviewCategoryDescriptor,
+  type PreviewLauncherCategory,
   type PreviewPageBadgeStyle,
   type ResolvedPreviewSidebarConfig,
 } from '@/components/preview/types'
@@ -76,6 +90,7 @@ import {
   PREVIEW_MAX_PAGE,
   ZCRAFT_API,
   ZCRAFT_PREVIEWABLE_EXTS,
+  buildFullscreenPreviewUrl,
   buildZCraftDownloadUrl,
   buildZCraftInlineMediaUrl,
   buildZCraftInspectUrl,
@@ -85,6 +100,7 @@ import {
   fetchZCraftFileMeta,
   getPreviewDpiForExt,
   openLocalZCraftPath,
+  openUrlInZenkoBrowser,
   type ZCraftFileMeta,
 } from '@/lib/zcraft-links'
 import { cn } from '@/lib/utils'
@@ -158,6 +174,14 @@ function handleHorizontalWheel(e: WheelEvent<HTMLDivElement>) {
 }
 
 const STUDIO_DEMO_TABS: readonly GlobalPreviewItem[] = [
+  createDemo3DPreviewItem(),
+  {
+    id: 'demo:web',
+    kind: 'website',
+    title: 'rust-lang.org',
+    url: 'https://www.rust-lang.org/',
+    ext: 'web',
+  },
   {
     id: 'demo:prd',
     kind: 'markdown',
@@ -166,11 +190,11 @@ const STUDIO_DEMO_TABS: readonly GlobalPreviewItem[] = [
     inlineContent: [
       '## PRD — `zenko-preview`',
       '',
-      'A unified multi-tab preview sidebar for documents, spreadsheets, Markdown, code, and live websites.',
+      'A unified multi-tab preview sidebar for 3D models, live websites, documents, spreadsheets, Markdown, code, and media.',
       '',
+      '- Live **WebGL2 3D Preview** (`.glb`, `.obj`, `.stl`) with PBR, Clay & Wireframe',
       '- Instant pure-Rust **PDF, PPTX & DOCX** continuous scroll',
-      '- Native interactive **XLSX / CSV** sheet grid with tab switching',
-      '- Sandboxed live **`https://`** website preview with 1-click `+` opener',
+      '- Full-screen expansion powered directly by **Zenko Browser**',
     ].join('\n'),
   },
   {
@@ -188,14 +212,39 @@ const STUDIO_DEMO_TABS: readonly GlobalPreviewItem[] = [
     ext: 'xlsx',
     inlineContent: '| Metric | Q3 | Q4 | Delta |\n| --- | --- | --- | --- |\n| Latency (p95) | 420 ms | 38 ms | -91% |\n| Peak RAM | 112 MB | 60 MB | -46% |',
   },
-  {
-    id: 'demo:web',
-    kind: 'website',
-    title: 'rust-lang.org',
-    url: 'https://www.rust-lang.org/',
-    ext: 'web',
-  },
 ]
+
+const CATEGORY_ICON_COMPONENTS: Readonly<
+  Record<PreviewCategoryDescriptor['iconKey'], typeof Box>
+> = {
+  layers: Layers,
+  box: Box,
+  globe: Globe,
+  fileText: FileText,
+  image: ImageIcon,
+  table: Table2,
+  code: Code,
+}
+
+const QUICK_FILTER_CATEGORIES: readonly PreviewLauncherCategory[] = [
+  'all',
+  'model3d',
+  'website',
+  'document',
+  'media',
+  'sheet',
+  'code',
+]
+
+const DEMO_TAB_BY_CATEGORY: Readonly<Record<PreviewLauncherCategory, string>> = {
+  all: 'demo:3d-showcase',
+  model3d: 'demo:3d-showcase',
+  website: 'demo:web',
+  document: 'demo:deck',
+  media: 'demo:3d-showcase',
+  sheet: 'demo:sheet',
+  code: 'demo:prd',
+}
 
 const WIDE_ASPECT_EXTS: ReadonlySet<string> = new Set(['pptx', 'ppt', 'odp'])
 const PREVIEW_EAGER_PAGES = 4
@@ -642,8 +691,11 @@ export function GlobalPreviewSidebar({
   const [menuOpen, setMenuOpen] = useState(false)
   const [newTabOpen, setNewTabOpen] = useState(false)
   const [newTabInput, setNewTabInput] = useState('')
+  const [quickCategory, setQuickCategory] = useState<PreviewLauncherCategory>('all')
+  const [launcherQuery, setLauncherQuery] = useState('')
   const [quickFiles, setQuickFiles] = useState<QuickOpenFileEntry[]>([])
   const [quickFilesLoading, setQuickFilesLoading] = useState(false)
+  const [browserLaunchBusy, setBrowserLaunchBusy] = useState(false)
   const [destinations, setDestinations] = useState<ZCraftCopyDestination[]>([])
   const [copyBusy, setCopyBusy] = useState(false)
   const [openBusy, setOpenBusy] = useState<'file' | 'folder' | null>(null)
@@ -831,27 +883,21 @@ export function GlobalPreviewSidebar({
     return map
   }, [target?.ext, inspectData?.slides])
 
-  const filteredQuickFiles = useMemo(() => {
-    const q = newTabInput.trim().toLowerCase()
-    if (!q) return quickFiles
-    return quickFiles.filter(
-      (f) => f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q),
-    )
-  }, [quickFiles, newTabInput])
-
-  // Populate quick-open file suggestions when clicking `+`
-  const openQuickNewTabPopover = async () => {
-    const next = !newTabOpen
-    setNewTabOpen(next)
-    setNewTabInput('')
-    if (!next || inlinePreview) return
+  const loadQuickFiles = useCallback(async () => {
+    if (inlinePreview) return
     setQuickFilesLoading(true)
     try {
       const [hubResp, wsResp] = await Promise.all([
         fetch('/api/hub').catch(() => null),
-        fetch('/api/workspace/files?q=&limit=16').catch(() => null),
+        fetch('/api/workspace/files?q=&limit=80').catch(() => null),
       ])
       const entries: QuickOpenFileEntry[] = []
+      const seen = new Set<string>()
+      const pushUnique = (entry: QuickOpenFileEntry) => {
+        if (seen.has(entry.path)) return
+        seen.add(entry.path)
+        entries.push(entry)
+      }
       if (hubResp && hubResp.ok) {
         const hubData = (await hubResp.json()) as {
           categories?: Array<{ files?: Array<{ rel_path?: string; name?: string }> }>
@@ -859,7 +905,7 @@ export function GlobalPreviewSidebar({
         for (const cat of hubData.categories ?? []) {
           for (const f of cat.files ?? []) {
             if (f.rel_path) {
-              entries.push({
+              pushUnique({
                 path: f.rel_path.startsWith('hub:') ? f.rel_path : `hub:${f.rel_path}`,
                 name: f.name || f.rel_path,
                 source: 'hub',
@@ -872,14 +918,41 @@ export function GlobalPreviewSidebar({
         const wsData = (await wsResp.json()) as { files?: Array<{ path?: string; name?: string }> }
         for (const f of wsData.files ?? []) {
           if (f.path) {
-            entries.push({ path: f.path, name: f.name || f.path, source: 'workspace' })
+            pushUnique({ path: f.path, name: f.name || f.path, source: 'workspace' })
           }
         }
       }
-      setQuickFiles(entries.slice(0, 24))
+      setQuickFiles(entries.slice(0, 120))
     } finally {
       setQuickFilesLoading(false)
     }
+  }, [inlinePreview])
+
+  useEffect(() => {
+    if (inlinePreview || target?.kind !== 'launcher') return
+    setLauncherQuery('')
+    void loadQuickFiles()
+  }, [inlinePreview, loadQuickFiles, target?.kind, target?.launcherCategory])
+
+  const filteredQuickFiles = useMemo(() => {
+    const q = newTabInput.trim().toLowerCase()
+    return quickFiles.filter((f) => {
+      if (quickCategory !== 'all' && !matchesPreviewCategory(extFromPath(f.path), quickCategory)) {
+        return false
+      }
+      if (!q) return true
+      return f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q)
+    })
+  }, [quickFiles, newTabInput, quickCategory])
+
+  // Populate quick-open file suggestions when clicking `+`
+  const openQuickNewTabPopover = async () => {
+    const next = !newTabOpen
+    setNewTabOpen(next)
+    setNewTabInput('')
+    setQuickCategory('all')
+    if (!next || inlinePreview) return
+    await loadQuickFiles()
   }
 
   const handleQuickOpenSubmit = (e: FormEvent) => {
@@ -1083,17 +1156,237 @@ export function GlobalPreviewSidebar({
     setIframeReloadKey((k) => k + 1)
   }
 
+  const handleOpenFullscreenInZenkoBrowser = async (explicitUrl?: string) => {
+    if (inlinePreview || browserLaunchBusy) return
+    const launchUrl =
+      explicitUrl ||
+      (target.kind === 'launcher'
+        ? null
+        : buildFullscreenPreviewUrl({
+            kind: target.kind,
+            path: target.path,
+            url: target.url,
+            title: target.title,
+            ext: target.ext,
+            demo: target.demoPreset,
+          }))
+    if (!launchUrl) {
+      flashStatus('Select a preview item first')
+      return
+    }
+    setBrowserLaunchBusy(true)
+    try {
+      const res = await openUrlInZenkoBrowser(launchUrl, { fullscreen: true })
+      flashStatus(res.ok ? 'Opened in Zenko Browser' : res.error || 'Opened in browser')
+    } finally {
+      setBrowserLaunchBusy(false)
+    }
+  }
+
+  const handleSelectRailCategory = (category: PreviewLauncherCategory) => {
+    if (inlinePreview) {
+      const demoId = DEMO_TAB_BY_CATEGORY[category]
+      if (demoId && demoTabs.some((t) => t.id === demoId)) {
+        setDemoActiveId(demoId)
+      }
+      return
+    }
+    ctx.openItem(createLauncherPreviewItem(category))
+  }
+
+  const activeRailCategory: PreviewLauncherCategory =
+    target.kind === 'launcher'
+      ? target.launcherCategory || 'model3d'
+      : previewKindToCategory(target.kind)
+
   const showSourceToggle =
     target.kind !== 'website' &&
     target.kind !== 'image' &&
     target.kind !== 'video' &&
-    target.kind !== 'model3d'
+    target.kind !== 'model3d' &&
+    target.kind !== 'launcher'
   const desktopWidth = expanded ? '100%' : PREVIEW_WIDTH_DESKTOP[previewConfig.widthPreset]
   const effectiveAnimStyle: PreviewAnimationStyle = reducedMotion
     ? 'instant'
     : previewConfig.animationStyle
 
   const renderActiveContent = () => {
+    if (target.kind === 'launcher') {
+      const cat = target.launcherCategory || 'model3d'
+      const catDesc = getPreviewCategoryDescriptor(cat)
+      const CatIcon = CATEGORY_ICON_COMPONENTS[catDesc.iconKey]
+      const query = launcherQuery.trim().toLowerCase()
+      const matchingFiles = quickFiles.filter((f) => {
+        if (cat !== 'all' && cat !== 'website' && !matchesPreviewCategory(extFromPath(f.path), cat)) {
+          return false
+        }
+        if (!query) return true
+        return f.name.toLowerCase().includes(query) || f.path.toLowerCase().includes(query)
+      })
+
+      const submitLauncherForm = (e: FormEvent) => {
+        e.preventDefault()
+        const raw = launcherQuery.trim()
+        if (!raw) return
+        if (cat === 'website' || raw.startsWith('http://') || raw.startsWith('https://')) {
+          const webItem = createWebsitePreviewItem(raw)
+          if (webItem) {
+            ctx.openItem(webItem)
+            setLauncherQuery('')
+            return
+          }
+          flashStatus('Enter a valid http(s) URL')
+          return
+        }
+        ctx.openItem(createFilePreviewItem(raw))
+        setLauncherQuery('')
+      }
+
+      return (
+        <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 px-5 py-5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <div className="mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)] text-[var(--accent)]">
+                <CatIcon className="size-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[14px] font-semibold text-[var(--fg)]">{catDesc.label}</div>
+                <div className="mt-0.5 text-[11.5px] leading-relaxed text-[var(--muted)]">
+                  {catDesc.description}
+                </div>
+              </div>
+            </div>
+            {cat !== 'website' ? (
+              <button
+                type="button"
+                onClick={() => void loadQuickFiles()}
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px] text-[var(--muted)] transition-colors hover:border-[var(--accent)]/60 hover:text-[var(--fg)]"
+              >
+                <RefreshCw className={cn('size-3', quickFilesLoading && 'animate-spin')} />
+                <span>Refresh</span>
+              </button>
+            ) : null}
+          </div>
+
+          <form onSubmit={submitLauncherForm} className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={launcherQuery}
+              onChange={(e) => setLauncherQuery(e.target.value)}
+              placeholder={catDesc.placeholder}
+              className="h-9 min-w-0 flex-1 rounded-xl border border-[var(--border)] bg-[var(--surface)]/80 px-3 text-[12px] text-[var(--fg)] placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:outline-none"
+            />
+            <button
+              type="submit"
+              className="h-9 shrink-0 rounded-xl bg-[var(--accent)] px-3 text-[11.5px] font-medium text-[var(--primary-fg)] transition-opacity hover:opacity-90"
+            >
+              {cat === 'website' ? 'Preview' : 'Open'}
+            </button>
+            {cat === 'website' ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const normalized = normalizeSafeWebsiteUrl(launcherQuery)
+                  if (!normalized) {
+                    flashStatus('Enter a valid http(s) URL')
+                    return
+                  }
+                  void handleOpenFullscreenInZenkoBrowser(normalized)
+                }}
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] font-medium text-[var(--fg)] transition-colors hover:border-[var(--accent)]/60 hover:text-[var(--accent)]"
+              >
+                <Maximize2 className="size-3.5" />
+                <span>Zenko Browser</span>
+              </button>
+            ) : null}
+          </form>
+
+          {cat === 'model3d' ? (
+            <button
+              type="button"
+              onClick={() => ctx.openDemo3D()}
+              className="group flex items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/75 px-3.5 py-3 text-left transition-colors hover:border-[var(--accent)]/65 hover:bg-[var(--surface)]"
+            >
+              <div className="flex items-center gap-2.5">
+                <span className="inline-flex size-8 items-center justify-center rounded-lg bg-[var(--accent)]/14 text-[var(--accent)]">
+                  <Sparkles className="size-4" />
+                </span>
+                <div>
+                  <div className="text-[12.5px] font-medium text-[var(--fg)]">
+                    Launch Interactive 3D Studio Showcase
+                  </div>
+                  <div className="text-[11px] text-[var(--muted)]">
+                    Test live WebGL2 orbit, Studio PBR / Clay / Wireframe &amp; Zenko Browser fullscreen
+                  </div>
+                </div>
+              </div>
+              <span className="shrink-0 font-mono text-[10.5px] text-[var(--accent)]">Open 3D →</span>
+            </button>
+          ) : null}
+
+          {cat === 'website' ? (
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)]/45 p-3 text-[11.5px] text-[var(--muted)]">
+              Paste any <span className="font-mono text-[var(--fg)]">https://</span> or local dev URL above to inspect it side-by-side in the Preview Sidebar, or click{' '}
+              <span className="font-medium text-[var(--accent)]">Zenko Browser</span> to launch it full screen directly inside your standalone Zenko Browser.
+            </div>
+          ) : (
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between px-0.5 font-mono text-[10px] tracking-wider text-[var(--muted)] uppercase">
+                <span>
+                  {catDesc.label} in Hub &amp; Workspace
+                </span>
+                <span>{matchingFiles.length} found</span>
+              </div>
+              {quickFilesLoading && matchingFiles.length === 0 ? (
+                <div className="flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)]/40 px-3.5 py-4 text-xs text-[var(--muted)]">
+                  <Loader2 className="size-3.5 animate-spin text-[var(--accent)]" />
+                  <span>Scanning Hub &amp; workspace…</span>
+                </div>
+              ) : matchingFiles.length > 0 ? (
+                <div className="grid grid-cols-1 gap-1.5">
+                  {matchingFiles.slice(0, 32).map((f) => {
+                    const ext = extFromPath(f.path)
+                    return (
+                      <button
+                        key={f.path}
+                        type="button"
+                        onClick={() => ctx.openFile(f.path, { title: f.name })}
+                        className="flex items-center justify-between gap-2.5 rounded-xl border border-[var(--border)]/75 bg-[var(--surface)]/45 px-3 py-2 text-left transition-colors hover:border-[var(--accent)]/60 hover:bg-[var(--surface)]"
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <ZCraftFileIcon
+                            ext={ext}
+                            iconStyle={iconStyle}
+                            size="sm"
+                            className="!size-6 shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <div className="truncate text-[12px] font-medium text-[var(--fg)]">
+                              {f.name}
+                            </div>
+                            <div className="truncate font-mono text-[10px] text-[var(--muted)]">
+                              {f.path}
+                            </div>
+                          </div>
+                        </div>
+                        <span className="shrink-0 rounded-md border border-[var(--border)] bg-[var(--bg)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--muted)] uppercase">
+                          {f.source}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : (
+                <div className="rounded-xl border border-dashed border-[var(--border)] bg-[var(--surface)]/30 px-4 py-6 text-center text-xs text-[var(--muted)]">
+                  No matching {catDesc.label.toLowerCase()} files found yet. Generate one with Zenko or enter any relative workspace / <span className="font-mono">hub:</span> path above.
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )
+    }
+
     if (target.kind === 'website') {
       const safeUrl = target.url || ''
       if (inlinePreview) {
@@ -1102,7 +1395,7 @@ export function GlobalPreviewSidebar({
             <Globe className="size-8 text-[var(--accent)]" />
             <div className="font-mono text-xs text-[var(--fg)]">{safeUrl}</div>
             <div className="max-w-xs text-[11.5px] text-[var(--muted)]">
-              Live sandboxed website preview renders here with editable URL bar, Reload, and Open in New Tab.
+              Live sandboxed website preview renders here with editable URL bar, Reload, and 1-click Full Screen in Zenko Browser.
             </div>
           </div>
         )
@@ -1125,17 +1418,16 @@ export function GlobalPreviewSidebar({
           </div>
           <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border)] bg-[var(--surface)]/75 px-3 py-1.5 text-[11px] text-[var(--muted)]">
             <span className="truncate">
-              If a website blocks embedded frames, open it directly in a browser tab.
+              If a website blocks embedded frames, open it full screen in Zenko Browser.
             </span>
-            <a
-              href={safeUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex shrink-0 items-center gap-1 font-medium text-[var(--accent)] hover:underline"
+            <button
+              type="button"
+              onClick={() => void handleOpenFullscreenInZenkoBrowser(safeUrl)}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 font-medium text-[var(--accent)] hover:underline"
             >
-              <span>Open tab</span>
+              <span>Zenko Browser</span>
               <ExternalLink className="size-3" />
-            </a>
+            </button>
           </div>
         </div>
       )
@@ -1158,8 +1450,17 @@ export function GlobalPreviewSidebar({
 
     if (target.kind === 'model3d') {
       const meshUrl = filePath ? buildZCraftInlineMediaUrl(filePath) : downloadUrl
-      return meshUrl ? (
-        <ZenkoModel3DViewer key={meshUrl} src={meshUrl} ext={target.ext} title={target.title} />
+      return meshUrl || target.demoPreset ? (
+        <ZenkoModel3DViewer
+          key={meshUrl || target.demoPreset}
+          src={meshUrl || undefined}
+          ext={target.ext}
+          title={target.title}
+          demoPreset={target.demoPreset}
+          onOpenFullscreenBrowser={
+            !inlinePreview ? () => void handleOpenFullscreenInZenkoBrowser() : undefined
+          }
+        />
       ) : (
         <div className="flex h-full items-center justify-center text-xs text-[var(--muted)]">
           3D model source unavailable.
@@ -1179,6 +1480,9 @@ export function GlobalPreviewSidebar({
                 playerStyle={videoPlayerStyle}
                 defaultMuted={false}
                 loop={false}
+                onFullscreenOverride={
+                  !inlinePreview ? () => void handleOpenFullscreenInZenkoBrowser() : undefined
+                }
                 videoClassName="max-h-[72vh] w-full object-contain"
               />
             </div>
@@ -1365,7 +1669,78 @@ export function GlobalPreviewSidebar({
   }
 
   const innerBody = (
-    <div className="flex h-full w-full min-w-[320px] flex-col">
+    <div className="flex h-full w-full min-w-[320px] flex-row overflow-hidden">
+      {/* Compact Vertical Preview Side Menu Bar (3D Preview, Web, Docs, Media, Sheets, Code & Zenko Browser Fullscreen) */}
+      <nav
+        aria-label="Preview side menu bar"
+        data-slot="preview-side-menu-bar"
+        className="flex w-10 shrink-0 flex-col items-center justify-between border-r border-[var(--border)] bg-[var(--surface)]/55 py-2"
+      >
+        <div className="flex flex-col items-center gap-1">
+          {PREVIEW_CATEGORY_REGISTRY.map((cat) => {
+            const IconComp = CATEGORY_ICON_COMPONENTS[cat.iconKey]
+            const isActiveCat = activeRailCategory === cat.id
+            return (
+              <ZenkoTooltip key={cat.id} label={cat.label} side="left" disabled={inlinePreview}>
+                <button
+                  type="button"
+                  aria-label={cat.label}
+                  aria-pressed={isActiveCat}
+                  onClick={() => handleSelectRailCategory(cat.id)}
+                  className={cn(
+                    'flex size-7 cursor-pointer items-center justify-center rounded-lg transition-colors',
+                    isActiveCat
+                      ? 'bg-[var(--accent)]/15 text-[var(--accent)] shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--accent)_45%,transparent)]'
+                      : 'text-[var(--muted)] hover:bg-[var(--bg)]/80 hover:text-[var(--fg)]',
+                  )}
+                >
+                  <IconComp className="size-3.5" />
+                </button>
+              </ZenkoTooltip>
+            )
+          })}
+        </div>
+
+        <div className="flex flex-col items-center gap-1 pt-2">
+          <div className="mb-0.5 h-px w-5 bg-[var(--border)]" />
+          {!inlinePreview && target.kind !== 'launcher' ? (
+            <ZenkoTooltip label="Full screen in Zenko Browser" side="left">
+              <button
+                type="button"
+                aria-label="Open full screen in Zenko Browser"
+                disabled={browserLaunchBusy}
+                onClick={() => void handleOpenFullscreenInZenkoBrowser()}
+                className="flex size-7 cursor-pointer items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--bg)]/80 hover:text-[var(--accent)] disabled:opacity-50"
+              >
+                {browserLaunchBusy ? (
+                  <Loader2 className="size-3.5 animate-spin text-[var(--accent)]" />
+                ) : (
+                  <Maximize2 className="size-3.5" />
+                )}
+              </button>
+            </ZenkoTooltip>
+          ) : null}
+          {!inlinePreview && isDesktop ? (
+            <ZenkoTooltip label={expanded ? 'Split view' : 'Expand split panel'} side="left">
+              <button
+                type="button"
+                aria-label={expanded ? 'Return to split view' : 'Expand split panel'}
+                onClick={() => setExpanded((v) => !v)}
+                className={cn(
+                  'flex size-7 cursor-pointer items-center justify-center rounded-lg transition-colors',
+                  expanded
+                    ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
+                    : 'text-[var(--muted)] hover:bg-[var(--bg)]/80 hover:text-[var(--fg)]',
+                )}
+              >
+                {expanded ? <Shrink className="size-3.5" /> : <Columns2 className="size-3.5" />}
+              </button>
+            </ZenkoTooltip>
+          ) : null}
+        </div>
+      </nav>
+
+      <div className="flex min-w-0 flex-1 flex-col">
       {/* Row 1: Minimal Multi-Tab Header Bar */}
       <div
         className={cn(
@@ -1478,7 +1853,7 @@ export function GlobalPreviewSidebar({
                         type="text"
                         value={newTabInput}
                         onChange={(e) => setNewTabInput(e.target.value)}
-                        placeholder="https://… or workspace / hub path"
+                        placeholder={getPreviewCategoryDescriptor(quickCategory).placeholder}
                         autoFocus
                         className="h-8 min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 text-[11.5px] text-[var(--fg)] placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:outline-none"
                       />
@@ -1490,15 +1865,57 @@ export function GlobalPreviewSidebar({
                       </button>
                     </form>
 
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                      {QUICK_FILTER_CATEGORIES.map((catId) => {
+                        const meta = getPreviewCategoryDescriptor(catId)
+                        const activePill = quickCategory === catId
+                        return (
+                          <button
+                            key={catId}
+                            type="button"
+                            onClick={() => setQuickCategory(catId)}
+                            className={cn(
+                              'rounded-md px-1.5 py-0.5 text-[10.5px] font-medium transition-colors',
+                              activePill
+                                ? 'bg-[var(--accent)] text-[var(--primary-fg)]'
+                                : 'bg-[var(--bg)]/70 text-[var(--muted)] hover:text-[var(--fg)]',
+                            )}
+                          >
+                            {meta.shortLabel}
+                          </button>
+                        )
+                      })}
+                    </div>
+
                     {!inlinePreview ? (
                       <div className="mt-2 max-h-48 overflow-y-auto">
-                        {quickFilesLoading ? (
+                        {(quickCategory === 'all' || quickCategory === 'model3d') && !newTabInput.trim() ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              ctx.openDemo3D()
+                              setNewTabOpen(false)
+                            }}
+                            className="mb-1 flex w-full items-center justify-between gap-2 rounded-lg border border-[var(--border)]/70 bg-[var(--bg)]/60 px-2 py-1.5 text-left text-[11.5px] transition-colors hover:border-[var(--accent)]/60"
+                          >
+                            <span className="inline-flex items-center gap-1.5 truncate text-[var(--fg)]">
+                              <Box className="size-3.5 shrink-0 text-[var(--accent)]" />
+                              <span>Live 3D Studio Showcase</span>
+                            </span>
+                            <span className="shrink-0 font-mono text-[10px] text-[var(--accent)]">3D</span>
+                          </button>
+                        ) : null}
+                        {quickCategory === 'website' ? (
+                          <div className="px-2 py-2 text-[11px] text-[var(--muted)]">
+                            Enter any <span className="font-mono text-[var(--fg)]">https://</span> URL above and press Enter.
+                          </div>
+                        ) : quickFilesLoading ? (
                           <div className="flex items-center gap-1.5 px-2 py-2 text-[11px] text-[var(--muted)]">
                             <Loader2 className="size-3 animate-spin" />
                             <span>Loading Hub &amp; workspace files…</span>
                           </div>
                         ) : filteredQuickFiles.length > 0 ? (
-                          filteredQuickFiles.slice(0, 12).map((f) => (
+                          filteredQuickFiles.slice(0, 14).map((f) => (
                             <button
                               key={f.path}
                               type="button"
@@ -1514,7 +1931,11 @@ export function GlobalPreviewSidebar({
                               </span>
                             </button>
                           ))
-                        ) : null}
+                        ) : (
+                          <div className="px-2 py-2 text-[11px] text-[var(--muted)]">
+                            No matching files in this category.
+                          </div>
+                        )}
                       </div>
                     ) : null}
                   </motion.div>
@@ -1523,15 +1944,33 @@ export function GlobalPreviewSidebar({
             </div>
           ) : null}
 
+          {!inlinePreview && target.kind !== 'launcher' ? (
+            <ZenkoTooltip label="Full screen in Zenko Browser" side="bottom">
+              <button
+                type="button"
+                disabled={browserLaunchBusy}
+                onClick={() => void handleOpenFullscreenInZenkoBrowser()}
+                aria-label="Open full screen in Zenko Browser"
+                className="inline-flex size-7 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--accent)] disabled:opacity-50"
+              >
+                {browserLaunchBusy ? (
+                  <Loader2 className="size-3.5 animate-spin text-[var(--accent)]" />
+                ) : (
+                  <Maximize2 className="size-3.5" />
+                )}
+              </button>
+            </ZenkoTooltip>
+          ) : null}
+
           {!inlinePreview && isDesktop ? (
-            <ZenkoTooltip label={expanded ? 'Split view' : 'Expand preview'} side="bottom">
+            <ZenkoTooltip label={expanded ? 'Split view' : 'Expand split width'} side="bottom">
               <button
                 type="button"
                 onClick={() => setExpanded((v) => !v)}
-                aria-label={expanded ? 'Return to split view' : 'Expand preview'}
+                aria-label={expanded ? 'Return to split view' : 'Expand split width'}
                 className="inline-flex size-7 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--fg)]"
               >
-                {expanded ? <Shrink className="size-3.5" /> : <Maximize2 className="size-3.5" />}
+                {expanded ? <Shrink className="size-3.5" /> : <Columns2 className="size-3.5" />}
               </button>
             </ZenkoTooltip>
           ) : null}
@@ -1552,6 +1991,7 @@ export function GlobalPreviewSidebar({
       </div>
 
       {/* Row 2: Context-Aware Minimal Action Sub-Bar */}
+      {target.kind !== 'launcher' ? (
       <div
         className={cn(
           'flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] px-3',
@@ -1595,16 +2035,16 @@ export function GlobalPreviewSidebar({
                   )}
                 </button>
               </ZenkoTooltip>
-              <ZenkoTooltip label="Open in browser tab" side="bottom">
-                <a
-                  href={target.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label="Open website in new tab"
-                  className="inline-flex size-7 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--fg)]"
+              <ZenkoTooltip label="Open full screen in Zenko Browser" side="bottom">
+                <button
+                  type="button"
+                  disabled={browserLaunchBusy}
+                  onClick={() => void handleOpenFullscreenInZenkoBrowser(target.url)}
+                  aria-label="Open website in Zenko Browser"
+                  className="inline-flex size-7 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--accent)] disabled:opacity-50"
                 >
                   <ExternalLink className="size-3.5" />
-                </a>
+                </button>
               </ZenkoTooltip>
             </div>
           </>
@@ -1887,10 +2327,12 @@ export function GlobalPreviewSidebar({
           </>
         )}
       </div>
+      ) : null}
 
       {/* Main Content Area */}
       <div ref={setScrollEl} className="min-h-0 flex-1 overflow-y-auto">
         {renderActiveContent()}
+      </div>
       </div>
     </div>
   )

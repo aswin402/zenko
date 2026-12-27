@@ -47,10 +47,12 @@ import {
 import type { ComponentSlots } from '@/lib/types'
 import {
   baseNameFromPath,
+  buildFullscreenPreviewUrl,
   buildZCraftDownloadUrl,
   buildZCraftInlineMediaUrl,
   extFromPath,
   openLocalZCraftPath,
+  openUrlInZenkoBrowser,
 } from '@/lib/zcraft-links'
 import { cn } from '@/lib/utils'
 
@@ -1142,6 +1144,19 @@ export function MediaToolRenderCard({
             playerStyle={opts.videoPlayerStyle}
             defaultMuted={false}
             loop
+            onFullscreenOverride={
+              hasLocalTarget
+                ? () => {
+                    const fsUrl = buildFullscreenPreviewUrl({
+                      kind: 'video',
+                      path: target.path,
+                      title: target.filename,
+                      ext: target.ext,
+                    })
+                    if (fsUrl) void openUrlInZenkoBrowser(fsUrl)
+                  }
+                : undefined
+            }
             onLoadedData={() => setMediaLoaded(true)}
             onError={() => setMediaLoaded(true)}
           />

@@ -24,6 +24,9 @@ export interface ZenkoVideoPlayerProps {
   /** Optional interactive Studio preview canvas when no real `src` URL is supplied. */
   demoSlot?: ReactNode
   demoDurationSec?: number
+  /** Optional override for the Fullscreen button (e.g. launching full screen in Zenko Browser). */
+  onFullscreenOverride?: () => void
+  fullscreenLabel?: string
 }
 
 function formatClock(sec: number): string {
@@ -55,6 +58,8 @@ export function ZenkoVideoPlayer({
   videoClassName,
   demoSlot,
   demoDurationSec = 8,
+  onFullscreenOverride,
+  fullscreenLabel,
 }: ZenkoVideoPlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
@@ -137,6 +142,10 @@ export function ZenkoVideoPlayer({
   }, [volume])
 
   const toggleFullscreen = useCallback(() => {
+    if (onFullscreenOverride) {
+      onFullscreenOverride()
+      return
+    }
     const el = containerRef.current
     if (!el) return
     if (document.fullscreenElement) {
@@ -144,7 +153,7 @@ export function ZenkoVideoPlayer({
     } else if (typeof el.requestFullscreen === 'function') {
       void el.requestFullscreen().catch(() => {})
     }
-  }, [])
+  }, [onFullscreenOverride])
 
   const progressPct = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0
   const effectiveVolume = muted ? 0 : volume
@@ -258,7 +267,8 @@ export function ZenkoVideoPlayer({
       <button
         type="button"
         onClick={toggleFullscreen}
-        aria-label="Toggle fullscreen"
+        aria-label={fullscreenLabel || (onFullscreenOverride ? 'Open full screen in Zenko Browser' : 'Toggle fullscreen')}
+        title={fullscreenLabel || (onFullscreenOverride ? 'Open full screen in Zenko Browser' : 'Toggle fullscreen')}
         className="inline-flex size-6 shrink-0 items-center justify-center rounded-full text-[var(--muted)] transition-colors hover:text-[var(--fg)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent)]"
       >
         <Maximize2 className="size-3.5" />

@@ -717,6 +717,7 @@ pub fn build_router(state: WebState) -> Router {
         )
         .route("/api/browser/status", get(api::api_browser_status))
         .route("/api/browser/config", put(api::api_update_browser_config))
+        .route("/api/browser/open", post(api::api_browser_open))
         .route("/api/browser/action", post(api::api_browser_control))
         .route("/api/browser/doctor", get(api::api_browser_doctor))
         .route("/api/browser/inspector", get(api::api_browser_inspector))

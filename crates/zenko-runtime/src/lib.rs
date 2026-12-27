@@ -102,6 +102,9 @@ pub use eval::run_self_improvement_eval;
 pub use export::{export_batch, export_session};
 pub use file_state::SessionFileTracker;
 pub use goals::{apply_verify_transition, execute_goal_iteration, run_goal_loop_scheduler, run_verify_argv};
+pub use host_launch::{
+    ZenkoBrowserLaunchOutcome, launch_standalone_zenko_browser, validate_zenko_browser_launch_url,
+};
 pub use jobs::{LocalJobSupervisor, read_job_log_slice, read_job_log_slice_sync};
 pub use log_store::{
     CategorizedLogSink, install_panic_hook, record_standalone_log, wire_debug_enabled,
