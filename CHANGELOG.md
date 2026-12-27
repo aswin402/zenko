@@ -4,6 +4,12 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.331] - 2026-12-27
+
+Cleaned up duplicate voice and Read-Aloud chrome in the Chat Composer (`webui/src/components/chat/PromptComposer.tsx`):
+- **Single Inline Voice Control:** Removed the redundant top `VoiceFlowStrip` bar inside the prompt composer while keeping the compact bottom toolbar voice control (`VoiceMicButton` live waveform, timer, stop, and discard) and inline textarea dictation streaming.
+- **No Floating Read-Aloud Bar Above Composer:** Removed `FloatingReadAloudDock` above the chatbox so Read-Aloud controls appear exclusively inline beneath each assistant markdown response.
+
 ## [0.1.330] - 2026-12-27
 
 Fixed **"The request is not allowed by the user agent or the platform in the current context"** (`NotAllowedError`) when using local STT microphones or testing TTS models in **Zenko Desktop (WebKitGTK)** and web browsers, and eliminated Linux WebKitGTK `MediaRecorder` codec failures by moving clip capture to pure Web Audio 16 kHz PCM WAV.

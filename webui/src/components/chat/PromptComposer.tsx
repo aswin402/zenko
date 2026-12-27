@@ -28,7 +28,6 @@ import { cn } from '@/lib/utils'
 import { CHAT_WIDTH_CLASS, resolveChatColumnMaxWidthStyle } from '@/components/chat/ChatStream'
 import { ModelPicker } from '@/components/chat/ModelPicker'
 import { ZModeControl } from '@/components/chat/ZModeControl'
-import { AnimatePresence } from 'motion/react'
 import {
   VoiceComposerDeck,
   VoiceMicButton,
@@ -37,8 +36,6 @@ import {
   voiceVariantEnablesReview,
 } from '@/components/chat/VoiceMicButton'
 import { useVoiceFlow } from '@/components/chat/voice/useVoiceFlow'
-import { VoiceFlowStrip } from '@/components/chat/voice/VoiceFlowStrip'
-import { FloatingReadAloudDock } from '@/components/ui/chatcn/read-aloud'
 import { normalizeVoiceInputMode, polishDictationChunk, type VoiceInputMode } from '@/lib/voice'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/chatcn/popover'
 import { Tooltip } from '@/components/ui/chatcn/tooltip'
@@ -852,7 +849,6 @@ export const PromptComposer = memo(function PromptComposer({
   const showContextMeter = chatSlot?.chatcn_show_context_meter !== false
   const showVoiceMic = chatSlot?.chatcn_show_voice_mic !== false
   const voiceMicVariant = chatSlot?.prompt_voice_mic_variant || 'ghost_icon'
-  const voiceFlowStyle = chatSlot?.prompt_voice_flow_style || 'minimal_strip'
   const voiceMicChrome = resolveComponentChrome(chatSlot, 'prompt_voice_mic')
   const latestValueRef = useRef(value)
   latestValueRef.current = value
@@ -937,7 +933,6 @@ export const PromptComposer = memo(function PromptComposer({
       voiceRecorder.phase === 'paused' ||
       voiceRecorder.phase === 'review' ||
       voiceRecorder.phase === 'transcribing')
-  const showVoiceFlowStrip = showVoiceMic && voiceFlow.isActive
   const liveVoiceGhostText = voiceFlow.isActive
     ? voiceFlow.interimText
       ? value && !/\s$/.test(value)
@@ -1418,16 +1413,6 @@ export const PromptComposer = memo(function PromptComposer({
                 onAcceptGhostWord={acceptGhostWord}
                 onDismissGhost={dismissGhost}
               />
-              <AnimatePresence initial={false}>
-                {showVoiceFlowStrip ? (
-                  <VoiceFlowStrip
-                    key="voice-flow-strip"
-                    flow={voiceFlow}
-                    styleVariant={voiceFlowStyle}
-                    chromeClassName={voiceMicChrome}
-                  />
-                ) : null}
-              </AnimatePresence>
             </div>
           )}
 
@@ -1703,7 +1688,6 @@ export const PromptComposer = memo(function PromptComposer({
                 </div>
               ) : null}
               <div ref={composerRootRef} className="relative z-10 flex w-full min-w-0 flex-col">
-                {!previewBackdrop ? <FloatingReadAloudDock /> : null}
                 <ComposerActionDrawer
                   data={mergedDrawerData}
                   chatSlot={chatSlot}
