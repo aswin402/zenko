@@ -663,6 +663,7 @@ fn compile_sugiyama_diagram(spec: &DiagramSpec) -> ZStudioResult<StudioCanvasSpe
         padding: Some(0.0),
         root: None,
         layers: scene_layers,
+        ..Default::default()
     })
 }
 
@@ -1163,6 +1164,7 @@ fn compile_sequence_diagram(spec: &DiagramSpec) -> ZStudioResult<StudioCanvasSpe
         padding: Some(0.0),
         root: None,
         layers,
+        ..Default::default()
     })
 }
 
@@ -1309,6 +1311,7 @@ fn compile_mindmap_diagram(spec: &DiagramSpec) -> ZStudioResult<StudioCanvasSpec
         padding: Some(0.0),
         root: None,
         layers,
+        ..Default::default()
     })
 }
 

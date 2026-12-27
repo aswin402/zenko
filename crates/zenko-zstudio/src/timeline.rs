@@ -1,6 +1,10 @@
 //! Declarative Multi-Scene Motion Timeline, Transitions, Entrance Choreography, Captions,
 //! and Bounded Multi-Core Parallel Frame Rasterization (`std::thread::scope`).
 
+use crate::anime_motion::{
+    Camera2D, CurveEasing, KeyframeStop, StaggerSpec, eval_curve_easing, eval_keyframes,
+    eval_stagger_delay_sec, sample_audio_lipsync_at,
+};
 use crate::audio_dsp::{
     DecodedMonoAudio, SfxEvent, SfxKind, decode_wav_mono_f32, extract_frame_spectrum,
     extract_frame_waveform,
@@ -24,9 +28,11 @@ use crate::scene::{
     AudioVisualizerStyle, BackgroundSpec, BoxStyle, FlexAlign, FlexJustify, PaintSpec,
     ResolvedPaint, SceneNode, StudioCanvasSpec, TextAlign,
 };
+use crate::svg_path::parse_svg_path_d;
 use crate::templates::compile_studio_template;
+use crate::vector_ops::PathSampler;
 use crate::vfx::{
-    LoopMode, MotionExpression, eval_motion_expression, eval_track_value_with_loop,
+    LoopMode, MotionExpression, eval_motion_expression_with_audio, eval_track_value_with_loop,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -158,11 +164,15 @@ pub struct MotionSceneSpec {
     /// Timed lower-third captions burned in cleanly.
     #[serde(default)]
     pub captions: Vec<CaptionCue>,
+    /// Optional per-scene virtual 2D camera (pan, zoom, rotate, Simplex shake).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<Camera2D>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MotionProperty {
+    #[default]
     Opacity,
     #[serde(alias = "x")]
     TranslateX,
@@ -171,20 +181,33 @@ pub enum MotionProperty {
     #[serde(alias = "rotation")]
     RotationDeg,
     Scale,
+    ScaleX,
+    ScaleY,
+    SkewX,
+    SkewY,
     TrimEnd,
     Morph,
     Progress,
+    SplitProgress,
+    FollowPath,
     Typewriter,
     Color,
     NoiseDriftX,
     NoiseDriftY,
     SpotlightX,
     SpotlightY,
+    CameraZoom,
+    CameraPanX,
+    CameraPanY,
+    CameraRotate,
+    OrbitYaw,
+    OrbitPitch,
+    Time3D,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MotionTrack {
-    /// Target `BoxStyle::id` or `"*"` for all top-level children/layers.
+    /// Target `BoxStyle::id` or `"*"` for all top-level children/layers (or `"camera"` for 2D camera tracks).
     #[serde(alias = "target", alias = "id")]
     pub target_id: String,
     pub property: MotionProperty,
@@ -218,9 +241,24 @@ pub struct MotionTrack {
     /// After-Effects-style `loopOut` continuation mode (`clamp`, `cycle`, `pingpong`, `continue`).
     #[serde(default)]
     pub loop_mode: LoopMode,
-    /// Optional zero-regex procedural expression layered onto this track (`wiggle`, `sine`, `bounce`, `beat_pulse`, `linear_rate`).
+    /// Optional zero-regex procedural expression layered onto this track (`wiggle`, `sine`, `bounce`, `beat_pulse`, `linear_rate`, `audio_envelope`).
     #[serde(default)]
     pub expression: Option<MotionExpression>,
+    /// Anime.js v4 multi-keyframe stop array (`[{ at, value, easing? }, ...]`), overriding `from..to` when non-empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keyframes: Vec<KeyframeStop>,
+    /// Extended Anime.js v4 easing curve (`cubic_bezier`, custom `spring`, `steps`, `elastic_out`, `back_out`, `bounce_out`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<CurveEasing>,
+    /// Anime.js v4 1D & 2D grid origin-aware stagger spec (`first|last|center|edges|index`, `grid`, `axis`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stagger: Option<StaggerSpec>,
+    /// SVG `d` motion path for `MotionProperty::FollowPath`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_path_d: Option<String>,
+    /// When true on `FollowPath`, automatically rotates node along the curve tangent angle.
+    #[serde(default)]
+    pub auto_orient: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -492,6 +530,8 @@ fn build_scene_canvas(
             padding: motion.padding,
             root: sc.root.clone(),
             layers: sc.layers.clone(),
+            camera: sc.camera,
+            time_sec: None,
         }
     };
     canvas.width = Some(width);
@@ -501,6 +541,9 @@ fn build_scene_canvas(
     }
     if let Some(bg) = &sc.background {
         canvas.background = Some(bg.clone());
+    }
+    if let Some(cam) = sc.camera {
+        canvas.camera = Some(cam);
     }
     Ok(canvas)
 }
@@ -746,23 +789,36 @@ fn evaluate_single_scene(
     audio: Option<&DecodedMonoAudio>,
 ) -> ZStudioResult<ResolvedScene> {
     let mut canvas = entry.base_canvas.clone();
+    canvas.time_sec = Some(global_sec);
+    let audio_lipsync = audio.map_or(0.0, |a| sample_audio_lipsync_at(a, global_sec));
 
-    // 1. Apply explicit motion tracks onto SceneNode trees
+    // 1. Apply explicit motion tracks onto virtual 2D camera & SceneNode trees
     if !entry.tracks.is_empty() {
+        apply_camera_tracks(&mut canvas, &entry.tracks, local_sec, seed, audio_lipsync);
         if let Some(root) = canvas.root.as_mut() {
-            apply_tracks_to_node(root, &entry.tracks, local_sec, 0, seed, theme);
+            apply_tracks_to_node(root, &entry.tracks, local_sec, 0, 1, seed, theme, audio_lipsync);
         }
+        let layer_count = canvas.layers.len().max(1);
         for (idx, layer) in canvas.layers.iter_mut().enumerate() {
-            apply_tracks_to_node(layer, &entry.tracks, local_sec, idx, seed, theme);
+            apply_tracks_to_node(
+                layer,
+                &entry.tracks,
+                local_sec,
+                idx,
+                layer_count,
+                seed,
+                theme,
+                audio_lipsync,
+            );
         }
     }
 
-    // 1b. Populate any AudioVisualizer nodes with live Radix-2 FFT / Waveform data at `global_sec`
+    // 1b. Populate dynamic runtime nodes (AudioVisualizer, Particles, SplitText, Viewport3D)
     if let Some(root) = canvas.root.as_mut() {
-        populate_audio_visualizers(root, audio, global_sec, seed);
+        populate_audio_visualizers(root, audio, global_sec, local_sec, seed);
     }
     for layer in &mut canvas.layers {
-        populate_audio_visualizers(layer, audio, global_sec, seed);
+        populate_audio_visualizers(layer, audio, global_sec, local_sec, seed);
     }
 
     // 2. Apply timed caption overlay (`lower_third`, `karaoke_pill`, or `kinetic_slam`)
@@ -961,43 +1017,139 @@ fn evaluate_single_scene(
     Ok(resolved)
 }
 
+fn eval_track_progress_with_loop(elapsed: f64, dur: f64, loop_mode: LoopMode) -> f64 {
+    if elapsed <= 0.0 {
+        return 0.0;
+    }
+    let d = dur.max(1e-4);
+    match loop_mode {
+        LoopMode::Clamp => (elapsed / d).clamp(0.0, 1.0),
+        LoopMode::Cycle => (elapsed / d).rem_euclid(1.0),
+        LoopMode::PingPong => {
+            let phase = (elapsed / d).rem_euclid(2.0);
+            if phase <= 1.0 { phase } else { 2.0 - phase }
+        }
+        LoopMode::Continue => (elapsed / d).clamp(0.0, 1.0),
+    }
+}
+
+fn eval_motion_track_value(
+    track: &MotionTrack,
+    local_sec: f64,
+    sibling_idx: usize,
+    sibling_total: usize,
+    seed: u64,
+    audio_lipsync: f32,
+) -> (f64, f64, f32) {
+    let stag_offset = if let Some(ref stag) = track.stagger {
+        f64::from(eval_stagger_delay_sec(stag, sibling_idx, sibling_total.max(1)))
+    } else {
+        f64::from(track.stagger_sec) * (sibling_idx as f64)
+    };
+    let start = f64::from(track.start_sec) + stag_offset;
+    let eff_sec = eval_track_local_time(
+        local_sec,
+        start,
+        track.loop_duration_sec.map(f64::from),
+        track.freeze_at_sec.map(f64::from),
+    );
+    let dur = f64::from(track.duration_sec).max(1e-4);
+    let elapsed = eff_sec - start;
+
+    let base_val = if !track.keyframes.is_empty() {
+        let u = eval_track_progress_with_loop(elapsed, dur, track.loop_mode);
+        eval_keyframes(&track.keyframes, u, dur, track.easing)
+    } else if let Some(ref curve) = track.curve {
+        if elapsed <= 0.0 {
+            track.from
+        } else {
+            let u = eval_track_progress_with_loop(elapsed, dur, track.loop_mode);
+            let eased = eval_curve_easing(curve, u, u * dur) as f32;
+            track.from + (track.to - track.from) * eased
+        }
+    } else {
+        eval_track_value_with_loop(
+            eff_sec,
+            start,
+            dur,
+            track.from,
+            track.to,
+            track.easing,
+            track.loop_mode,
+        )
+    };
+
+    let expr_delta = track.expression.as_ref().map_or(0.0, |e| {
+        eval_motion_expression_with_audio(e, eff_sec, start, seed, sibling_idx, audio_lipsync)
+    });
+    (start, eff_sec, base_val + expr_delta)
+}
+
+fn apply_camera_tracks(
+    canvas: &mut StudioCanvasSpec,
+    tracks: &[MotionTrack],
+    local_sec: f64,
+    seed: u64,
+    audio_lipsync: f32,
+) {
+    for track in tracks {
+        if !matches!(
+            track.property,
+            MotionProperty::CameraZoom
+                | MotionProperty::CameraPanX
+                | MotionProperty::CameraPanY
+                | MotionProperty::CameraRotate
+        ) {
+            continue;
+        }
+        let (_, _, val) = eval_motion_track_value(track, local_sec, 0, 1, seed, audio_lipsync);
+        let cam = canvas.camera.get_or_insert_with(Camera2D::default);
+        match track.property {
+            MotionProperty::CameraZoom => cam.zoom = val.clamp(0.1, 16.0),
+            MotionProperty::CameraPanX => cam.pan_x = val,
+            MotionProperty::CameraPanY => cam.pan_y = val,
+            MotionProperty::CameraRotate => cam.rotation_deg = val,
+            _ => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn apply_tracks_to_node(
     node: &mut SceneNode,
     tracks: &[MotionTrack],
     local_sec: f64,
     sibling_idx: usize,
+    sibling_total: usize,
     seed: u64,
     theme: &DocumentTheme,
+    audio_lipsync: f32,
 ) {
     let node_id = node_style_ref(node).and_then(|s| s.id.as_deref()).map(ToOwned::to_owned);
 
     for track in tracks {
+        if matches!(
+            track.property,
+            MotionProperty::CameraZoom
+                | MotionProperty::CameraPanX
+                | MotionProperty::CameraPanY
+                | MotionProperty::CameraRotate
+        ) {
+            continue;
+        }
         let matches = track.target_id == "*"
             || node_id.as_deref().is_some_and(|id| id == track.target_id);
         if !matches {
             continue;
         }
-        let start = f64::from(track.start_sec) + f64::from(track.stagger_sec) * (sibling_idx as f64);
-        let eff_sec = eval_track_local_time(
+        let (start, eff_sec, val) = eval_motion_track_value(
+            track,
             local_sec,
-            start,
-            track.loop_duration_sec.map(f64::from),
-            track.freeze_at_sec.map(f64::from),
+            sibling_idx,
+            sibling_total,
+            seed,
+            audio_lipsync,
         );
-        let base_val = eval_track_value_with_loop(
-            eff_sec,
-            start,
-            f64::from(track.duration_sec),
-            track.from,
-            track.to,
-            track.easing,
-            track.loop_mode,
-        );
-        let expr_delta = track
-            .expression
-            .as_ref()
-            .map_or(0.0, |e| eval_motion_expression(e, eff_sec, start, seed, sibling_idx));
-        let val = base_val + expr_delta;
         match track.property {
             MotionProperty::Opacity => {
                 if let Some(st) = node_style_mut(node) {
@@ -1021,7 +1173,27 @@ fn apply_tracks_to_node(
             }
             MotionProperty::Scale => {
                 if let Some(st) = node_style_mut(node) {
-                    st.scale = Some(val.clamp(0.05, 4.0));
+                    st.scale = Some(val.clamp(0.02, 8.0));
+                }
+            }
+            MotionProperty::ScaleX => {
+                if let Some(st) = node_style_mut(node) {
+                    st.scale_x = Some(val.clamp(0.02, 8.0));
+                }
+            }
+            MotionProperty::ScaleY => {
+                if let Some(st) = node_style_mut(node) {
+                    st.scale_y = Some(val.clamp(0.02, 8.0));
+                }
+            }
+            MotionProperty::SkewX => {
+                if let Some(st) = node_style_mut(node) {
+                    st.skew_x_deg = Some(val.clamp(-75.0, 75.0));
+                }
+            }
+            MotionProperty::SkewY => {
+                if let Some(st) = node_style_mut(node) {
+                    st.skew_y_deg = Some(val.clamp(-75.0, 75.0));
                 }
             }
             MotionProperty::TrimEnd => {
@@ -1037,9 +1209,31 @@ fn apply_tracks_to_node(
             MotionProperty::Progress => match node {
                 SceneNode::ProgressBar { progress, .. } => *progress = val.clamp(0.0, 1.0),
                 SceneNode::AnimatedCounter { progress, .. }
-                | SceneNode::MaskedGroup { progress, .. } => *progress = Some(val.clamp(0.0, 1.0)),
+                | SceneNode::MaskedGroup { progress, .. }
+                | SceneNode::SplitText { progress, .. } => *progress = Some(val.clamp(0.0, 1.0)),
                 _ => {}
             },
+            MotionProperty::SplitProgress => {
+                if let SceneNode::SplitText { progress, .. } = node {
+                    *progress = Some(val.clamp(0.0, 1.0));
+                }
+            }
+            MotionProperty::FollowPath => {
+                if let Some(ref d) = track.follow_path_d {
+                    let bez = parse_svg_path_d(d);
+                    let sampler = PathSampler::from_bez_path(&bez, 0.25);
+                    let dist = sampler.total_length * f64::from(val.clamp(0.0, 1.0));
+                    if let Some(sample) = sampler.sample_at(dist)
+                        && let Some(st) = node_style_mut(node)
+                    {
+                        st.x = Some(sample.x);
+                        st.y = Some(sample.y);
+                        if track.auto_orient {
+                            st.rotation_deg = Some(sample.angle_deg);
+                        }
+                    }
+                }
+            }
             MotionProperty::Typewriter => {
                 if let SceneNode::Text { text, .. } = node {
                     let chars: Vec<char> = text.chars().collect();
@@ -1062,7 +1256,9 @@ fn apply_tracks_to_node(
                     let blended = interpolate_rgba_oklab(c0, c1, frac);
                     let hex = blended.to_hex_rgb();
                     match node {
-                        SceneNode::Text { color, .. } => *color = Some(hex),
+                        SceneNode::Text { color, .. } | SceneNode::SplitText { color, .. } => {
+                            *color = Some(hex)
+                        }
                         _ => {
                             if let Some(st) = node_style_mut(node) {
                                 st.fill = Some(PaintSpec::Color(hex));
@@ -1095,6 +1291,25 @@ fn apply_tracks_to_node(
                     *target_y = val;
                 }
             }
+            MotionProperty::OrbitYaw => {
+                if let SceneNode::Viewport3D { scene_3d, .. } = node {
+                    scene_3d.camera.orbit_yaw_deg = val;
+                }
+            }
+            MotionProperty::OrbitPitch => {
+                if let SceneNode::Viewport3D { scene_3d, .. } = node {
+                    scene_3d.camera.orbit_pitch_deg = val;
+                }
+            }
+            MotionProperty::Time3D => {
+                if let SceneNode::Viewport3D { time_sec, .. } = node {
+                    *time_sec = Some(val);
+                }
+            }
+            MotionProperty::CameraZoom
+            | MotionProperty::CameraPanX
+            | MotionProperty::CameraPanY
+            | MotionProperty::CameraRotate => {}
         }
     }
 
@@ -1105,13 +1320,24 @@ fn apply_tracks_to_node(
         | SceneNode::Stack { children, .. }
         | SceneNode::Card { children, .. }
         | SceneNode::DeviceMockup { children, .. }
-        | SceneNode::MaskedGroup { children, .. } => {
+        | SceneNode::MaskedGroup { children, .. }
+        | SceneNode::TransformGroup { children, .. } => {
+            let total = children.len().max(1);
             for (ci, ch) in children.iter_mut().enumerate() {
-                apply_tracks_to_node(ch, tracks, local_sec, ci, seed, theme);
+                apply_tracks_to_node(ch, tracks, local_sec, ci, total, seed, theme, audio_lipsync);
             }
         }
         SceneNode::Repeater { child, .. } => {
-            apply_tracks_to_node(child, tracks, local_sec, sibling_idx, seed, theme);
+            apply_tracks_to_node(
+                child,
+                tracks,
+                local_sec,
+                sibling_idx,
+                sibling_total,
+                seed,
+                theme,
+                audio_lipsync,
+            );
         }
         _ => {}
     }
@@ -1404,6 +1630,14 @@ fn transform_draw_cmd(cmd: &mut DrawCmd, dx: f32, dy: f32, opacity_mult: f32) {
             }
         }
         DrawCmd::PopClip => {}
+        DrawCmd::PushTransform { affine } => {
+            if dx.abs() > 1e-4 || dy.abs() > 1e-4 {
+                let t = Affine::translate((f64::from(dx), f64::from(dy)));
+                let tinv = Affine::translate((f64::from(-dx), f64::from(-dy)));
+                *affine = (t * Affine::new(*affine) * tinv).as_coeffs();
+            }
+        }
+        DrawCmd::PopTransform => {}
     }
 }
 
@@ -1453,7 +1687,10 @@ fn node_style_ref(node: &SceneNode) -> Option<&BoxStyle> {
         | SceneNode::SpotlightCallout { style, .. }
         | SceneNode::AudioVisualizer { style, .. }
         | SceneNode::Particles { style, .. }
-        | SceneNode::MaskedGroup { style, .. } => Some(style),
+        | SceneNode::MaskedGroup { style, .. }
+        | SceneNode::TransformGroup { style, .. }
+        | SceneNode::SplitText { style, .. }
+        | SceneNode::Viewport3D { style, .. } => Some(style),
         SceneNode::Spacer { .. } => None,
     }
 }
@@ -1462,6 +1699,7 @@ fn populate_audio_visualizers(
     node: &mut SceneNode,
     audio: Option<&DecodedMonoAudio>,
     global_sec: f64,
+    local_sec: f64,
     seed: u64,
 ) {
     match node {
@@ -1492,19 +1730,30 @@ fn populate_audio_visualizers(
                 *time_sec = Some(global_sec as f32);
             }
         }
+        SceneNode::SplitText { time_sec, .. } => {
+            if time_sec.is_none() {
+                *time_sec = Some(local_sec as f32);
+            }
+        }
+        SceneNode::Viewport3D { time_sec, .. } => {
+            if time_sec.is_none() {
+                *time_sec = Some(local_sec as f32);
+            }
+        }
         SceneNode::Row { children, .. }
         | SceneNode::Column { children, .. }
         | SceneNode::Grid { children, .. }
         | SceneNode::Stack { children, .. }
         | SceneNode::Card { children, .. }
         | SceneNode::DeviceMockup { children, .. }
-        | SceneNode::MaskedGroup { children, .. } => {
+        | SceneNode::MaskedGroup { children, .. }
+        | SceneNode::TransformGroup { children, .. } => {
             for ch in children {
-                populate_audio_visualizers(ch, audio, global_sec, seed);
+                populate_audio_visualizers(ch, audio, global_sec, local_sec, seed);
             }
         }
         SceneNode::Repeater { child, .. } => {
-            populate_audio_visualizers(child, audio, global_sec, seed);
+            populate_audio_visualizers(child, audio, global_sec, local_sec, seed);
         }
         _ => {}
     }
@@ -1540,7 +1789,10 @@ fn node_style_mut(node: &mut SceneNode) -> Option<&mut BoxStyle> {
         | SceneNode::SpotlightCallout { style, .. }
         | SceneNode::AudioVisualizer { style, .. }
         | SceneNode::Particles { style, .. }
-        | SceneNode::MaskedGroup { style, .. } => Some(style),
+        | SceneNode::MaskedGroup { style, .. }
+        | SceneNode::TransformGroup { style, .. }
+        | SceneNode::SplitText { style, .. }
+        | SceneNode::Viewport3D { style, .. } => Some(style),
         SceneNode::Spacer { .. } => None,
     }
 }

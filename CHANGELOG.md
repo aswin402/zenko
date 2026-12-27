@@ -4,6 +4,27 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.332] - 2026-12-27
+
+Fixed duplicate/probe video surfacing in chat, upgraded ZStudio's rasterizer & broadcast video encoding quality, fixed silently-dead 2D scale/hierarchical transforms, added standalone `synthesize_voice` WAV+SRT+lip-sync generation, and added native pure-Rust **Anime.js v4** motion graphics and **Sculta + Three.js** 3D PBR/CAD rendering & `.glb`/`.obj`/`.stl` export inside ZStudio (zero Python, zero Node.js, zero GPU drivers).
+
+### Chat Deliverable Deduplication & Shell Probe Filtering (`webui/src/lib/{media-generation,zcraft-links}.ts`, `webui/src/components/chat/AgentResponseFlow.tsx`)
+- **Strict Per-Segment Shell Probe Filtering (`isMediaProducingCommand`):** Split chained shell commands (`&&`, `||`, `;`, `\n`) at top-level quotes so read-only media inspections (`cat`, `ls`, `ffprobe`, `ffmpeg -f null`, `silencedetect`, `volumedetect`) never falsely trigger media-output cards in chat.
+- **Canonical Deliverable & Lineage Pruning (`extractSurfacedZCraftOutputs`):** Deduplicated `/home/.../zenko_hub/...` vs `hub:...` canonical paths, suppressed intermediate/throwaway media files consumed as inputs by later commands, hid QA diagnostic artifacts (`render_storyboard`, `snapshot_frames`, `compare_renders`) when real deliverables exist, and aligned surfaced gallery cards to final deliverables linked in the assistant's response.
+
+### Broadcast-Grade Video Quality, High-Precision Rasterization & Hierarchical 2D Transforms (`Cargo.toml`, `crates/zenko-zstudio/src/{encode_video,nle,layout,render_raster,render_svg,vector_ops,timeline}.rs`)
+- **High-Precision `f32_pipeline` Anti-Aliasing:** Enabled `vello_cpu/f32_pipeline` and switched `StudioRasterSession` from `RenderMode::OptimizeSpeed` to `RenderMode::OptimizeQuality` for crisp subpixel curves and typography.
+- **Broadcast BT.709 H.264 / VP9 & Pure-Rust H.264 8-bit `frame_num` Fix:** Upgraded FFmpeg H.264 (`-profile:v high -level 4.2 -preset medium -crf 17 -bf 2`, BT.709 matrix/primaries/TRC, AAC 192 kbps) and VP9 (`-crf 24 -deadline good -cpu-used 2`, BT.709, Opus 128 kbps) across `encode_video.rs` and `nle.rs`; fixed Pure-Rust H.264's 4-bit `frame_num` wrap bug (`log2_max_frame_num_minus4 = 4`) and aligned YUV conversion & SPS VUI headers to BT.709.
+- **Hierarchical Transform Stack (`PushTransform` / `PopTransform`):** Wired full pivot-aware `scale`, `scale_x`, `scale_y`, `skew_x_deg`, `skew_y_deg`, `rotation_deg`, and `anchor_x`/`anchor_y` across Raster (`vello_cpu`), SVG (`<g transform="matrix(...)">`), PDF (`krilla`), and `SceneNode::TransformGroup` (fixing previously dead `BoxStyle::scale`!).
+
+### Native-Rust Anime.js v4 Motion Engine & Standalone Voiceover Lip-Sync (`crates/zenko-zstudio/src/{anime_motion,scene,timeline,vfx}.rs`, `crates/zenko-core/src/types.rs`, `crates/zenko-tools/src/zstudio_tool.rs`)
+- **Anime.js v4 Primitives (`anime_motion.rs`):** Added multi-keyframe stop arrays (`KeyframeStop`), custom `CurveEasing` (`CubicBezier`, custom `Spring { mass, stiffness, damping, velocity }`, `Steps`, `ElasticOut`, `BackOut`, `BounceOut`), 1D & 2D grid origin-aware staggering (`StaggerSpec`: `first|last|center|edges|index`, `grid`, `axis`), `SceneNode::SplitText` (`words|chars|lines`, `SlideUp|PopSpring|Wave|BlurFade|Scramble`), SVG path motion (`MotionProperty::FollowPath` + `auto_orient`), and virtual `Camera2D` (pan, zoom, rotation, procedural Simplex camera shake).
+- **Standalone `synthesize_voice` Action & `AudioEnvelope` Lip-Sync:** Added `zstudio(action: "synthesize_voice")` to synthesize local TTS `.wav` + `.srt` + per-frame `mouth_open_per_frame` directly (eliminating dummy video workarounds), plus `MotionExpression::AudioEnvelope` so any mouth/jaw/rig property animates directly from real PCM audio.
+
+### Native-Rust Sculta + Three.js 3D PBR/CAD Engine (`crates/zenko-zstudio/src/engine3d.rs`, `SceneNode::Viewport3D`, `zstudio(action: "create_3d")`)
+- **Procedural 3D Primitives & Scene Graph:** Watertight `Box` (beveled), `Sphere`, `Icosphere`, `Cylinder`, `Cone`, `Capsule`, `Torus`, `Plane`, `Extrude2d` (2D polygon or SVG `d` path via ear-clipping), `Lathe`, `Tube` (parallel-transport 3D sweep), and `Gear` (involute spur gear with bore), hierarchical `Object3D` transforms, linear/radial patterns, and spin/bob procedural animation.
+- **Zero-GPU Software PBR Renderer & Exporters:** Cook-Torrance GGX specular + Schlick Fresnel + clearcoat + hemisphere IBL + Directional/Point/Spot lights + procedural textures (`Checker|Grid|BrushedMetal|Marble|Wood|Carbon|Dots`) + 3×3 PCF soft shadows + SSAO-lite + HDR bloom + ACES Filmic/AgX/Reinhard tone mapping + 2×2 SSAA + `CelToon` ink outlines + Sculta 4-view `Quad` studio renders, `SceneNode::Viewport3D` live 3D video compositing, and native `.glb` (glTF 2.0), `.obj`, and binary `.stl` exporters.
+
 ## [0.1.331] - 2026-12-27
 
 Cleaned up duplicate voice and Read-Aloud chrome in the Chat Composer (`webui/src/components/chat/PromptComposer.tsx`):

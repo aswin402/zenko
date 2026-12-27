@@ -256,6 +256,7 @@ export const ZCRAFT_OUTPUT_ACTIONS: ReadonlySet<string> = new Set([
   'batch',
   'visual_diff',
   'create_image',
+  'create_3d',
   'edit_image',
   'patch_project',
   'create_svg',

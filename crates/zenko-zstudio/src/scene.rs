@@ -1,10 +1,12 @@
 //! Unified declarative Scene Graph IR shared across ZStudio static images, SVGs,
 //! deterministic diagrams, and animated motion-graphics video frames.
 
+use crate::anime_motion::{Camera2D, SplitTextMode, SplitTextPreset, StaggerSpec};
 use crate::constants::{
     DEFAULT_CANVAS_HEIGHT, DEFAULT_CANVAS_WIDTH, MAX_CANVAS_DIM, MAX_CANVAS_PIXELS,
     MIN_CANVAS_DIM, Rgba8, resolve_canvas_preset,
 };
+use crate::engine3d::Scene3DSpec;
 use crate::error::{ZStudioError, ZStudioResult};
 use crate::vector_ops::{PathBooleanOp, RepeaterMode};
 use crate::vfx::{MaskRevealKind, ParticlePreset, ParticleShape};
@@ -42,6 +44,12 @@ pub struct StudioCanvasSpec {
     /// Optional absolute/composited layers drawn after `root` (useful for overlays, watermarks, diagrams).
     #[serde(default)]
     pub layers: Vec<SceneNode>,
+    /// Optional virtual 2D camera (pan, zoom, rotation, procedural Simplex camera shake).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<Camera2D>,
+    /// Optional evaluation timestamp in seconds (used by procedural camera shake, particles, SplitText, Viewport3D).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_sec: Option<f64>,
 }
 
 impl StudioCanvasSpec {
@@ -245,9 +253,27 @@ pub struct BoxStyle {
     /// Rotation around element center in degrees (for motion graphics & decorative shapes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation_deg: Option<f32>,
-    /// Scale multiplier around element center (`1.0` default).
+    /// Scale multiplier around element pivot (`1.0` default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<f32>,
+    /// Independent horizontal scale multiplier (composes with `scale`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_x: Option<f32>,
+    /// Independent vertical scale multiplier (composes with `scale`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_y: Option<f32>,
+    /// Horizontal skew in degrees around element pivot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skew_x_deg: Option<f32>,
+    /// Vertical skew in degrees around element pivot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skew_y_deg: Option<f32>,
+    /// Normalized transform pivot X in `[0.0, 1.0]` (`0.5` = center).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_x: Option<f32>,
+    /// Normalized transform pivot Y in `[0.0, 1.0]` (`0.5` = center).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_y: Option<f32>,
     /// Optional semantic ID for targeting/animation in Phase 2/3.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -704,6 +730,53 @@ pub enum SceneNode {
         /// Base64-encoded PNG/WebP bytes (or pre-decoded path resolved by tool layer).
         #[serde(default)]
         png_base64: Option<String>,
+        #[serde(default)]
+        fit: ImageFit,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    /// Hierarchical 2D affine transform group (bones/rigs, nested rotation/scale/skew pivots).
+    TransformGroup {
+        #[serde(flatten)]
+        style: BoxStyle,
+        #[serde(default)]
+        children: Vec<SceneNode>,
+    },
+    /// Anime.js v4 kinetic typography (`chars`, `words`, or `lines` with staggered spring/wave/scramble presets).
+    SplitText {
+        text: String,
+        #[serde(default)]
+        mode: SplitTextMode,
+        #[serde(default)]
+        preset: SplitTextPreset,
+        #[serde(default)]
+        progress: Option<f32>,
+        #[serde(default)]
+        size: Option<f32>,
+        #[serde(default)]
+        bold: bool,
+        #[serde(default)]
+        italic: bool,
+        #[serde(default)]
+        mono: bool,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default)]
+        align: TextAlign,
+        #[serde(default)]
+        stagger: Option<StaggerSpec>,
+        #[serde(default)]
+        distance_px: Option<f32>,
+        #[serde(default)]
+        time_sec: Option<f32>,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    /// Live pure-Rust 3D PBR / CelToon / Clay / Wireframe viewport embedded inside any 2D scene or video.
+    Viewport3D {
+        scene_3d: Box<Scene3DSpec>,
+        #[serde(default)]
+        time_sec: Option<f32>,
         #[serde(default)]
         fit: ImageFit,
         #[serde(flatten)]

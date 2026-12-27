@@ -356,6 +356,7 @@ pub fn render_motion_storyboard_with_safe_zone(
         padding: Some(0.0),
         root: None,
         layers,
+        ..Default::default()
     };
     let mut resolved: ResolvedScene = resolve_scene(&sheet_spec)?;
     for (idx, (_, _, png_bytes)) in tile_pngs.into_iter().enumerate() {

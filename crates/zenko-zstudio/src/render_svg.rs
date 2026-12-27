@@ -297,6 +297,19 @@ pub fn render_scene_to_svg(scene: &ResolvedScene) -> String {
                     body.push_str("  </g>\n");
                 }
             }
+            DrawCmd::PushTransform { affine } => {
+                let _ = writeln!(
+                    body,
+                    r#"  <g transform="matrix({:.5} {:.5} {:.5} {:.5} {:.2} {:.2})">"#,
+                    affine[0], affine[1], affine[2], affine[3], affine[4], affine[5]
+                );
+                clip_stack.push(true);
+            }
+            DrawCmd::PopTransform => {
+                if clip_stack.pop() == Some(true) {
+                    body.push_str("  </g>\n");
+                }
+            }
         }
     }
     while let Some(pushed) = clip_stack.pop() {

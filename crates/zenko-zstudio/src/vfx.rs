@@ -134,6 +134,15 @@ pub enum MotionExpression {
     },
     /// Continuous linear rate (`per_sec * elapsed_sec`, ideal for steady spins & pans).
     LinearRate { per_sec: f32 },
+    /// Audio-reactive lip-sync / vocal energy curve (`offset + scale * rms_mouth.powf(power)`).
+    AudioEnvelope {
+        #[serde(default = "default_audio_scale")]
+        scale: f32,
+        #[serde(default)]
+        offset: f32,
+        #[serde(default = "default_audio_scale")]
+        power: f32,
+    },
 }
 
 fn default_wiggle_freq() -> f32 {
@@ -162,6 +171,9 @@ fn default_pulse_amp() -> f32 {
 }
 fn default_pulse_decay() -> f32 {
     10.0
+}
+fn default_audio_scale() -> f32 {
+    1.0
 }
 
 // ── Track Evaluation with LoopMode & MotionExpression ────────────────────────
@@ -223,6 +235,18 @@ pub fn eval_motion_expression(
     base_seed: u64,
     sibling_idx: usize,
 ) -> f32 {
+    eval_motion_expression_with_audio(expr, t_sec, start_sec, base_seed, sibling_idx, 0.0)
+}
+
+/// Evaluates a declarative `MotionExpression` with an optional audio lip-sync sample (`0.0..=1.0`).
+pub fn eval_motion_expression_with_audio(
+    expr: &MotionExpression,
+    t_sec: f64,
+    start_sec: f64,
+    base_seed: u64,
+    sibling_idx: usize,
+    audio_lipsync: f32,
+) -> f32 {
     let local = (t_sec - start_sec).max(0.0);
     match expr {
         MotionExpression::Wiggle {
@@ -279,6 +303,11 @@ pub fn eval_motion_expression(
             }
         }
         MotionExpression::LinearRate { per_sec } => (*per_sec) * (local as f32),
+        MotionExpression::AudioEnvelope {
+            scale,
+            offset,
+            power,
+        } => *offset + (*scale) * audio_lipsync.clamp(0.0, 1.0).powf(power.clamp(0.2, 4.0)),
     }
 }
 

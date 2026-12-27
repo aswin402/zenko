@@ -711,17 +711,29 @@ fn render_nle_with_ffmpeg(
                 cmd.args([
                     "-c:v",
                     "libx264",
+                    "-profile:v",
+                    "high",
+                    "-level",
+                    "4.2",
                     "-preset",
-                    "veryfast",
+                    "medium",
                     "-crf",
-                    "20",
+                    "17",
+                    "-bf",
+                    "2",
                     "-pix_fmt",
                     "yuv420p",
+                    "-colorspace",
+                    "bt709",
+                    "-color_primaries",
+                    "bt709",
+                    "-color_trc",
+                    "bt709",
                     "-movflags",
                     "+faststart",
                 ]);
                 if has_audio {
-                    cmd.args(["-c:a", "aac", "-b:a", "128k"]);
+                    cmd.args(["-c:a", "aac", "-b:a", "192k"]);
                 }
             }
             StudioVideoFormat::Webm => {
@@ -729,18 +741,24 @@ fn render_nle_with_ffmpeg(
                     "-c:v",
                     "libvpx-vp9",
                     "-crf",
-                    "28",
+                    "24",
                     "-b:v",
                     "0",
                     "-deadline",
-                    "realtime",
+                    "good",
                     "-cpu-used",
-                    "6",
+                    "2",
                     "-pix_fmt",
                     "yuv420p",
+                    "-colorspace",
+                    "bt709",
+                    "-color_primaries",
+                    "bt709",
+                    "-color_trc",
+                    "bt709",
                 ]);
                 if has_audio {
-                    cmd.args(["-c:a", "libopus", "-b:a", "96k"]);
+                    cmd.args(["-c:a", "libopus", "-b:a", "128k"]);
                 }
             }
         }

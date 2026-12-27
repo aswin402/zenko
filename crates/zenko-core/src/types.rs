@@ -10784,6 +10784,7 @@ pub const ZSTUDIO_ACTIONS: &[&str] = &[
     "list_presets",
     "list_recipes",
     "create_image",
+    "create_3d",
     "edit_image",
     "patch_project",
     "create_svg",
@@ -10800,6 +10801,7 @@ pub const ZSTUDIO_ACTIONS: &[&str] = &[
     "deck_to_video",
     "website_to_video",
     "brand_kit",
+    "synthesize_voice",
     "analyze_audio",
     "analyze_reference",
 ];
@@ -10811,6 +10813,7 @@ pub enum ZStudioAction {
     ListPresets,
     ListRecipes,
     CreateImage,
+    Create3d,
     EditImage,
     PatchProject,
     CreateSvg,
@@ -10827,6 +10830,7 @@ pub enum ZStudioAction {
     DeckToVideo,
     WebsiteToVideo,
     BrandKit,
+    SynthesizeVoice,
     AnalyzeAudio,
     AnalyzeReference,
 }
@@ -10838,6 +10842,9 @@ impl ZStudioAction {
             "list_presets" | "presets" => Some(Self::ListPresets),
             "list_recipes" | "recipes" => Some(Self::ListRecipes),
             "create_image" | "image" | "png" | "webp" | "render" => Some(Self::CreateImage),
+            "create_3d" | "render_3d" | "3d" | "model_3d" | "cad" | "sculta" | "export_3d" => {
+                Some(Self::Create3d)
+            }
             "edit_image" | "photo_edit" | "filter_image" | "grade_image" | "retouch" => {
                 Some(Self::EditImage)
             }
@@ -10866,6 +10873,9 @@ impl ZStudioAction {
             | "md_to_video" => Some(Self::DeckToVideo),
             "website_to_video" | "url_to_video" | "capture_to_video" => Some(Self::WebsiteToVideo),
             "brand_kit" | "brand" | "brand_kits" => Some(Self::BrandKit),
+            "synthesize_voice" | "voiceover" | "tts" | "speak_wav" | "generate_voice" => {
+                Some(Self::SynthesizeVoice)
+            }
             "analyze_audio" | "audio_analyze" | "beats" => Some(Self::AnalyzeAudio),
             "analyze_reference" | "reference_pacing" | "extract_pacing" => {
                 Some(Self::AnalyzeReference)
@@ -10880,6 +10890,7 @@ impl ZStudioAction {
             Self::ListPresets => "list_presets",
             Self::ListRecipes => "list_recipes",
             Self::CreateImage => "create_image",
+            Self::Create3d => "create_3d",
             Self::EditImage => "edit_image",
             Self::PatchProject => "patch_project",
             Self::CreateSvg => "create_svg",
@@ -10896,6 +10907,7 @@ impl ZStudioAction {
             Self::DeckToVideo => "deck_to_video",
             Self::WebsiteToVideo => "website_to_video",
             Self::BrandKit => "brand_kit",
+            Self::SynthesizeVoice => "synthesize_voice",
             Self::AnalyzeAudio => "analyze_audio",
             Self::AnalyzeReference => "analyze_reference",
         }
@@ -10909,6 +10921,7 @@ impl ZStudioAction {
             | Self::AnalyzeAudio
             | Self::AnalyzeReference => false,
             Self::CreateImage
+            | Self::Create3d
             | Self::EditImage
             | Self::PatchProject
             | Self::CreateSvg
@@ -10924,7 +10937,8 @@ impl ZStudioAction {
             | Self::EditVideo
             | Self::DeckToVideo
             | Self::WebsiteToVideo
-            | Self::BrandKit => true,
+            | Self::BrandKit
+            | Self::SynthesizeVoice => true,
         }
     }
 }

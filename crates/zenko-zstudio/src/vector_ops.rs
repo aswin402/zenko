@@ -1067,6 +1067,23 @@ fn draw_cmd_to_pdf_surface(
                 surface.pop();
             }
         }
+        DrawCmd::PushTransform { affine } => {
+            let tf = Transform::from_row(
+                affine[0] as f32,
+                affine[1] as f32,
+                affine[2] as f32,
+                affine[3] as f32,
+                affine[4] as f32,
+                affine[5] as f32,
+            );
+            surface.push_transform(&tf);
+            clip_stack.push(true);
+        }
+        DrawCmd::PopTransform => {
+            if clip_stack.pop() == Some(true) {
+                surface.pop();
+            }
+        }
     }
 }
 

@@ -339,6 +339,7 @@ pub fn visualize_dataframe(
         padding: Some(40.0),
         root: Some(root_node),
         layers: Vec::new(),
+        ..Default::default()
     };
 
     let img_fmt = match spec.format {

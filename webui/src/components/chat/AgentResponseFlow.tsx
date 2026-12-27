@@ -69,8 +69,12 @@ import {
   MediaToolRenderCard,
 } from '@/components/chat/MediaGenerationSurface'
 import {
+  ZSTUDIO_DIAGNOSTIC_QA_ACTIONS,
+  canonicalMediaPathKey,
   classifyMediaGenerationModel,
   classifyMediaGenerationTool,
+  extractConsumedInputMediaKeys,
+  extractReferencedMediaKeysFromText,
   mediaKindFromExt,
   resolveMediaGenEnabled,
   resolveMediaGenOptions,
@@ -4801,8 +4805,20 @@ function extractActiveMediaTools(tools: readonly NormalizedToolStep[]): Surfaced
  */
 function extractSurfacedZCraftOutputs(
   tools: readonly NormalizedToolStep[],
+  finalText = '',
 ): SurfacedZCraftOutput[] {
-  const byPath = new Map<string, SurfacedZCraftOutput>()
+  interface CandidateEntry extends SurfacedZCraftOutput {
+    canonicalKey: string
+    basenameKey: string
+    action: string
+    mediaKind: string | null
+    order: number
+    consumedInputs: Set<string>
+  }
+
+  const byCanon = new Map<string, CandidateEntry>()
+  let order = 0
+
   for (const rawTool of tools) {
     for (const { tool, args, inferredOutput } of expandNormalizedZCraftCandidates(rawTool)) {
       const rawAction =
@@ -4834,8 +4850,8 @@ function extractSurfacedZCraftOutputs(
         tool.content,
       )
       const artifactPath =
-        (typeof out.output === 'string' && out.output.trim()) ||
         (typeof out.vault_path === 'string' && out.vault_path.trim()) ||
+        (typeof out.output === 'string' && out.output.trim()) ||
         (typeof out.image_url === 'string' && out.image_url.trim()) ||
         (typeof out.video_url === 'string' && out.video_url.trim()) ||
         (typeof out.media_url === 'string' && out.media_url.trim()) ||
@@ -4850,12 +4866,76 @@ function extractSurfacedZCraftOutputs(
         !normalizedArgs.output && artifactPath
           ? { ...normalizedArgs, output: artifactPath }
           : normalizedArgs
-      const dedupKey = artifactPath.toLowerCase()
-      if (byPath.has(dedupKey)) byPath.delete(dedupKey)
-      byPath.set(dedupKey, { key: dedupKey, tool, args: enrichedArgs })
+      const canonicalKey = canonicalMediaPathKey(artifactPath)
+      const slashIdx = canonicalKey.lastIndexOf('/')
+      const colonIdx = canonicalKey.lastIndexOf(':')
+      const basenameKey = canonicalKey.slice(Math.max(slashIdx, colonIdx) + 1)
+      const outExt = extFromPath(artifactPath)
+      const mediaKind = mediaDescHint?.kind ?? mediaKindFromExt(outExt) ?? null
+      const consumedInputs = extractConsumedInputMediaKeys(tool.name, normalizedArgs, artifactPath)
+
+      if (byCanon.has(canonicalKey)) byCanon.delete(canonicalKey)
+      byCanon.set(canonicalKey, {
+        key: canonicalKey,
+        canonicalKey,
+        basenameKey,
+        action,
+        mediaKind,
+        order: order++,
+        consumedInputs,
+        tool,
+        args: enrichedArgs,
+      })
     }
   }
-  return Array.from(byPath.values())
+
+  let entries = Array.from(byCanon.values())
+  if (entries.length <= 1) {
+    return entries.map(({ key, tool, args }) => ({ key, tool, args }))
+  }
+
+  // 1. Lineage pruning: suppress intermediate outputs consumed as inputs by a later build step.
+  entries = entries.filter((cand) => {
+    const consumedByLater = entries.some(
+      (later) =>
+        later.order > cand.order &&
+        (later.consumedInputs.has(cand.canonicalKey) ||
+          (cand.basenameKey.length > 0 && later.consumedInputs.has(cand.basenameKey))),
+    )
+    return !consumedByLater
+  })
+
+  // 2. Final-answer deliverable alignment & diagnostic QA suppression:
+  //    When the assistant's final message explicitly links concrete media deliverable(s), keep
+  //    those deliverables per media kind and suppress earlier scratch/voice-test/QA artifacts
+  //    (they remain inspectable inside the collapsed tool trace drawer).
+  const referencedKeys = extractReferencedMediaKeysFromText(finalText)
+  const isReferenced = (entry: CandidateEntry) =>
+    referencedKeys.has(entry.canonicalKey) ||
+    (entry.basenameKey.length > 0 && referencedKeys.has(entry.basenameKey))
+
+  const hasNonQaDeliverable = entries.some((e) => !ZSTUDIO_DIAGNOSTIC_QA_ACTIONS.has(e.action))
+  if (hasNonQaDeliverable) {
+    entries = entries.filter(
+      (e) => !ZSTUDIO_DIAGNOSTIC_QA_ACTIONS.has(e.action) || isReferenced(e),
+    )
+  }
+
+  if (referencedKeys.size > 0) {
+    const referencedKinds = new Set<string>()
+    for (const e of entries) {
+      if (e.mediaKind && isReferenced(e)) {
+        referencedKinds.add(e.mediaKind)
+      }
+    }
+    if (referencedKinds.size > 0) {
+      entries = entries.filter(
+        (e) => !e.mediaKind || !referencedKinds.has(e.mediaKind) || isReferenced(e),
+      )
+    }
+  }
+
+  return entries.map(({ key, tool, args }) => ({ key, tool, args }))
 }
 
 /* ============================================================================
@@ -5482,8 +5562,8 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
   }, [chatSlot, isLive, isRunning, activeMediaTools.length, finalText, activeModel])
 
   const surfacedZCraftOutputs = useMemo(
-    () => extractSurfacedZCraftOutputs(aggregatedTools),
-    [aggregatedTools],
+    () => extractSurfacedZCraftOutputs(aggregatedTools, finalText),
+    [aggregatedTools, finalText],
   )
   const showSurfacedZCraftOutputs =
     surfacedZCraftOutputs.length > 0 && (isTurnComplete || hasFinalAnswer)

@@ -10,6 +10,7 @@
 //! - Zero-regex SVG path parser with elliptical arcs & parametric Bezier trim (`svg_path`)
 //! - 8 declarative 60/30/10 studio templates (`templates`)
 
+pub mod anime_motion;
 pub mod audio_dsp;
 pub mod brand_recipes;
 pub mod captions;
@@ -18,6 +19,7 @@ pub mod deck_video;
 pub mod diagram;
 pub mod encode_anim;
 pub mod encode_video;
+pub mod engine3d;
 pub mod error;
 pub mod html_compile;
 pub mod layout;
@@ -37,6 +39,12 @@ pub mod timeline;
 pub mod vector_ops;
 pub mod vfx;
 
+pub use anime_motion::{
+    AudioEnvelopeCurve, Camera2D, CurveEasing, KeyframeStop, SplitTextMode, SplitTextPreset,
+    SplitUnitTransform, StaggerAxis, StaggerOrigin, StaggerSpec, eval_curve_easing, eval_keyframes,
+    eval_scramble_text, eval_split_unit_transform, eval_stagger_delay_sec, sample_audio_lipsync_at,
+    split_text_units,
+};
 pub use audio_dsp::{
     AudioAnalysisReport, DEFAULT_STUDIO_AUDIO_RATE, DecodedMonoAudio, SOUNDTRACK_KINDS, SfxEvent,
     SfxKind, SilenceWindow, SoundtrackKind, analyze_wav_audio, decode_wav_mono_f32,
@@ -76,6 +84,13 @@ pub use encode_anim::{
 pub use encode_video::{
     StudioVideoReceipt, concat_scene_wav_tracks, encode_pixmaps_to_pure_rust_mp4,
     encode_pixmaps_to_video, ffmpeg_is_available, render_studio_video, wav_duration_sec,
+};
+pub use engine3d::{
+    Axis3D, Camera3DSpec, Export3DFormat, Light3D, LinearPattern3D, Material3D, Object3D, PostFx3D,
+    Primitive3D, ProceduralTexture3D, Projection3D, RadialPattern3D, Scene3DSpec, Scene3DStats,
+    ShadingMode3D, ToneMapping3D, ViewPreset3D, export_scene3d_to_glb, export_scene3d_to_obj,
+    export_scene3d_to_stl, render_scene3d_to_pixmap, render_scene3d_to_png,
+    render_scene3d_to_rgba8,
 };
 pub use error::{ZStudioError, ZStudioResult};
 pub use html_compile::{
@@ -1949,6 +1964,7 @@ LUT_3D_SIZE 2
                         noise_freq: None,
                         loop_mode: LoopMode::PingPong,
                         expression: None,
+                        ..Default::default()
                     },
                     MotionTrack {
                         target_id: "wiggle_card".into(),
@@ -1971,6 +1987,7 @@ LUT_3D_SIZE 2
                             octaves: 2,
                             seed: Some(7),
                         }),
+                        ..Default::default()
                     },
                 ],
                 ..Default::default()
@@ -2404,5 +2421,465 @@ LUT_3D_SIZE 2
         }
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn v332_anime_motion_keyframes_grid_stagger_split_text_camera_and_lipsync() {
+        // 1. Multi-keyframe stops with custom CurveEasing (CubicBezier, Spring, Steps, Elastic/Back/Bounce)
+        let stops = vec![
+            KeyframeStop {
+                at: 0.0,
+                value: 0.0,
+                easing: None,
+            },
+            KeyframeStop {
+                at: 0.5,
+                value: 100.0,
+                easing: Some(CurveEasing::CubicBezier {
+                    x1: 0.2,
+                    y1: 0.9,
+                    x2: 0.3,
+                    y2: 1.0,
+                }),
+            },
+            KeyframeStop {
+                at: 1.0,
+                value: 50.0,
+                easing: Some(CurveEasing::BounceOut),
+            },
+        ];
+        assert!((eval_keyframes(&stops, 0.0, 2.0, EasingKind::Linear) - 0.0).abs() < 1e-4);
+        assert!((eval_keyframes(&stops, 0.5, 2.0, EasingKind::Linear) - 100.0).abs() < 1e-4);
+        assert!((eval_keyframes(&stops, 1.0, 2.0, EasingKind::Linear) - 50.0).abs() < 1e-4);
+        let stepped = eval_curve_easing(
+            &CurveEasing::Steps {
+                count: 4,
+                jump_start: false,
+            },
+            0.6,
+            0.6,
+        );
+        assert!((stepped - 0.5).abs() < 1e-6);
+        assert!(
+            eval_curve_easing(
+                &CurveEasing::Spring {
+                    mass: 1.0,
+                    stiffness: 240.0,
+                    damping: 18.0,
+                    velocity: 2.0,
+                },
+                1.0,
+                1.5,
+            ) > 0.9
+        );
+
+        // 2. 2D grid radial stagger symmetry from Center on a 3x3 grid
+        let grid_stag = StaggerSpec {
+            step_sec: 0.1,
+            from: StaggerOrigin::Center,
+            grid: Some([3, 3]),
+            axis: StaggerAxis::Radial,
+            easing: EasingKind::Linear,
+        };
+        let center_d = eval_stagger_delay_sec(&grid_stag, 4, 9);
+        let tl_d = eval_stagger_delay_sec(&grid_stag, 0, 9);
+        let br_d = eval_stagger_delay_sec(&grid_stag, 8, 9);
+        assert!(center_d.abs() < 1e-5, "center cell delay must be 0");
+        assert!(
+            (tl_d - br_d).abs() < 1e-5 && tl_d > 0.12,
+            "symmetric corners must share exact radial stagger delay"
+        );
+
+        // 3. SplitText + ScrambleText determinism + SceneNode::SplitText + TransformGroup + Camera2D
+        assert_eq!(split_text_units("Hello Zenko World", SplitTextMode::Words).len(), 3);
+        assert_eq!(split_text_units("CAT", SplitTextMode::Chars).len(), 3);
+        let s_a = eval_scramble_text("ZENKO", 0.4, 12);
+        let s_b = eval_scramble_text("ZENKO", 0.4, 12);
+        assert_eq!(s_a, s_b);
+        assert_eq!(eval_scramble_text("ZENKO", 1.0, 12), "ZENKO");
+
+        let scaled_canvas = StudioCanvasSpec {
+            width: Some(320),
+            height: Some(180),
+            camera: Some(Camera2D {
+                pan_x: 4.0,
+                pan_y: -2.0,
+                zoom: 1.08,
+                rotation_deg: 2.0,
+                shake_amp: 1.5,
+                shake_freq: 4.0,
+            }),
+            time_sec: Some(0.5),
+            layers: vec![
+                SceneNode::TransformGroup {
+                    style: BoxStyle {
+                        x: Some(160.0),
+                        y: Some(90.0),
+                        scale: Some(1.6),
+                        rotation_deg: Some(15.0),
+                        skew_x_deg: Some(6.0),
+                        ..Default::default()
+                    },
+                    children: vec![SceneNode::Circle {
+                        cx: 160.0,
+                        cy: 90.0,
+                        r: 22.0,
+                        style: BoxStyle {
+                            fill: Some(PaintSpec::Color("accent".into())),
+                            ..Default::default()
+                        },
+                    }],
+                },
+                SceneNode::SplitText {
+                    text: "KINETIC MOTION".into(),
+                    mode: SplitTextMode::Words,
+                    preset: SplitTextPreset::PopSpring,
+                    progress: Some(0.75),
+                    size: Some(26.0),
+                    bold: true,
+                    italic: false,
+                    mono: false,
+                    color: Some("fg".into()),
+                    align: TextAlign::Center,
+                    stagger: Some(StaggerSpec::default()),
+                    distance_px: Some(24.0),
+                    time_sec: Some(0.5),
+                    style: BoxStyle {
+                        x: Some(20.0),
+                        y: Some(120.0),
+                        width: Some(280.0),
+                        height: Some(48.0),
+                        ..Default::default()
+                    },
+                },
+            ],
+            ..Default::default()
+        };
+        let (svg_b, _) = render_studio_scene(&scaled_canvas, StudioImageFormat::Svg).expect("svg");
+        let svg_txt = String::from_utf8(svg_b).expect("utf8");
+        assert!(
+            svg_txt.contains("transform=\"matrix("),
+            "PushTransform must emit SVG matrix groups"
+        );
+        let (png_b, _) = render_studio_scene(&scaled_canvas, StudioImageFormat::Png).expect("png");
+        assert!(png_b.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let (pdf_b, _) = render_studio_scene(&scaled_canvas, StudioImageFormat::Pdf).expect("pdf");
+        assert!(pdf_b.starts_with(b"%PDF-"));
+
+        // Verify BoxStyle::scale actually changes rendered pixels (regression for dead BoxStyle::scale!)
+        let mk_box = |sc: f32| StudioCanvasSpec {
+            width: Some(160),
+            height: Some(160),
+            layers: vec![SceneNode::Rect {
+                dash: Vec::new(),
+                style: BoxStyle {
+                    x: Some(60.0),
+                    y: Some(60.0),
+                    width: Some(40.0),
+                    height: Some(40.0),
+                    scale: Some(sc),
+                    fill: Some(PaintSpec::Color("accent".into())),
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        };
+        let (p1, _) = render_studio_scene(&mk_box(1.0), StudioImageFormat::Png).expect("scale 1x");
+        let (p2, _) = render_studio_scene(&mk_box(2.2), StudioImageFormat::Png).expect("scale 2.2x");
+        assert_ne!(p1, p2, "BoxStyle::scale must visibly scale rasterized geometry");
+
+        // 4. AudioEnvelopeCurve & AudioEnvelope expression lip-sync
+        let sr = 24_000u32;
+        let mut pcm = vec![0.0_f32; sr as usize]; // 1.0s: first 0.5s silent, second 0.5s loud 440Hz tone
+        for (i, sample) in pcm.iter_mut().enumerate().skip((sr / 2) as usize) {
+            *sample = ((i as f32) * std::f32::consts::TAU * 440.0 / (sr as f32)).sin() * 0.5;
+        }
+        let audio = DecodedMonoAudio {
+            sample_rate: sr,
+            samples: pcm,
+        };
+        let env = AudioEnvelopeCurve::from_audio(&audio, 24);
+        assert!(env.sample_mouth_at(0.1) < 0.05, "silent section mouth should be closed");
+        assert!(env.sample_mouth_at(0.75) > 0.5, "spoken section mouth should open wide");
+        let live_loud = sample_audio_lipsync_at(&audio, 0.75);
+        assert!(live_loud > 0.4);
+    }
+
+    #[test]
+    fn v332_engine3d_primitives_pbr_quad_exporters_viewport3d_and_h264_8bit_frame_num() {
+        let theme = zenko_zcraft::constants::resolve_theme(None);
+
+        // 1. Exercise EVERY procedural 3D primitive + hierarchy + linear/radial patterns
+        let scene_all = Scene3DSpec {
+            objects: vec![
+                Object3D {
+                    id: Some("bevel_box".into()),
+                    geometry: Some(Primitive3D::Box {
+                        size: [1.0, 0.8, 1.0],
+                        bevel: 0.12,
+                    }),
+                    material: Material3D {
+                        color: "accent".into(),
+                        metallic: 0.4,
+                        roughness: 0.28,
+                        clearcoat: 0.5,
+                        texture: ProceduralTexture3D::BrushedMetal,
+                        ..Default::default()
+                    },
+                    position: [-2.0, 0.0, 0.0],
+                    spin_deg_per_sec: [0.0, 60.0, 0.0],
+                    ..Default::default()
+                },
+                Object3D {
+                    id: Some("sphere".into()),
+                    geometry: Some(Primitive3D::Sphere {
+                        radius: 0.55,
+                        segments: 20,
+                        rings: 12,
+                    }),
+                    material: Material3D {
+                        color: "#38bdf8".into(),
+                        texture: ProceduralTexture3D::Marble,
+                        ..Default::default()
+                    },
+                    position: [0.0, 0.4, 0.0],
+                    bob_amp: 0.15,
+                    ..Default::default()
+                },
+                Object3D {
+                    id: Some("icosphere".into()),
+                    geometry: Some(Primitive3D::Icosphere {
+                        radius: 0.45,
+                        subdivisions: 2,
+                    }),
+                    position: [2.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                Object3D {
+                    id: Some("cyl_cone_cap".into()),
+                    geometry: Some(Primitive3D::Cylinder {
+                        radius_top: 0.3,
+                        radius_bottom: 0.4,
+                        height: 0.9,
+                        segments: 16,
+                        open_ended: false,
+                    }),
+                    position: [-1.5, 0.0, -1.8],
+                    children: vec![
+                        Object3D {
+                            id: Some("cone_hat".into()),
+                            geometry: Some(Primitive3D::Cone {
+                                radius: 0.35,
+                                height: 0.5,
+                                segments: 14,
+                            }),
+                            position: [0.0, 0.7, 0.0],
+                            ..Default::default()
+                        },
+                        Object3D {
+                            id: Some("capsule_arm".into()),
+                            geometry: Some(Primitive3D::Capsule {
+                                radius: 0.14,
+                                length: 0.5,
+                                segments: 12,
+                                rings: 5,
+                            }),
+                            position: [0.55, 0.0, 0.0],
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                },
+                Object3D {
+                    id: Some("torus_ring".into()),
+                    geometry: Some(Primitive3D::Torus {
+                        major_radius: 0.6,
+                        minor_radius: 0.18,
+                        radial_segments: 12,
+                        tubular_segments: 20,
+                    }),
+                    position: [1.5, 0.2, -1.8],
+                    material: Material3D {
+                        color: "#f59e0b".into(),
+                        metallic: 0.85,
+                        roughness: 0.22,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                Object3D {
+                    id: Some("extrude_svg".into()),
+                    geometry: Some(Primitive3D::Extrude2d {
+                        points: Vec::new(),
+                        svg_path: Some("M 0 0 L 1 0 L 0.5 1 Z".into()),
+                        depth: 0.35,
+                        bevel: 0.04,
+                    }),
+                    position: [-1.2, 0.0, 1.6],
+                    ..Default::default()
+                },
+                Object3D {
+                    id: Some("lathe_vase".into()),
+                    geometry: Some(Primitive3D::Lathe {
+                        profile: vec![[0.2, 0.0], [0.45, 0.3], [0.28, 0.7], [0.36, 1.0]],
+                        segments: 16,
+                    }),
+                    position: [0.2, -0.3, 1.6],
+                    ..Default::default()
+                },
+                Object3D {
+                    id: Some("tube_pipe".into()),
+                    geometry: Some(Primitive3D::Tube {
+                        path: vec![[0.0, 0.0, 0.0], [0.4, 0.4, 0.2], [0.8, 0.2, 0.5]],
+                        radius: 0.1,
+                        tubular_segments: 12,
+                        radial_segments: 8,
+                        closed: false,
+                    }),
+                    position: [1.2, 0.0, 1.4],
+                    ..Default::default()
+                },
+                Object3D {
+                    id: Some("spur_gear".into()),
+                    geometry: Some(Primitive3D::Gear {
+                        teeth: 12,
+                        module: 0.1,
+                        thickness: 0.25,
+                        bore_radius: 0.22,
+                    }),
+                    position: [0.0, 0.0, -2.5],
+                    pattern_radial: Some(RadialPattern3D {
+                        count: 2,
+                        radius: 0.6,
+                        axis: Axis3D::Y,
+                    }),
+                    ..Default::default()
+                },
+            ],
+            ground_grid: true,
+            ..Default::default()
+        };
+
+        // 2. Render PBR + shadows + SSAO + bloom + ACES + Quad 4-view studio sheet
+        let mut quad_scene = scene_all.clone();
+        quad_scene.view = ViewPreset3D::Quad;
+        quad_scene.post.ssaa = 1;
+        quad_scene.post.shadow_map_size = 128;
+        let (quad_png, stats) =
+            render_scene3d_to_png(&quad_scene, 256, 160, 0.5, theme).expect("quad 3d png");
+        assert!(quad_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(stats.mesh_count >= 11);
+        assert!(stats.triangle_count >= 500);
+
+        // CelToon + Clay + Wireframe modes all render cleanly
+        for mode in [
+            ShadingMode3D::CelToon,
+            ShadingMode3D::Clay,
+            ShadingMode3D::Wireframe,
+        ] {
+            let mut s = scene_all.clone();
+            s.shading = mode;
+            s.post.ssaa = 1;
+            s.post.shadows = false;
+            let (png, _) = render_scene3d_to_png(&s, 128, 96, 0.25, theme).expect("mode png");
+            assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        }
+
+        // 3. Native pure-Rust .glb (glTF 2.0), .obj, and binary .stl exports
+        let (glb, glb_stats) = export_scene3d_to_glb(&scene_all, 0.0, theme).expect("glb export");
+        assert_eq!(&glb[0..4], b"glTF");
+        assert_eq!(u32::from_le_bytes([glb[4], glb[5], glb[6], glb[7]]), 2);
+        assert_eq!(
+            u32::from_le_bytes([glb[8], glb[9], glb[10], glb[11]]) as usize,
+            glb.len()
+        );
+        let (obj, _) = export_scene3d_to_obj(&scene_all, 0.0, theme).expect("obj export");
+        assert!(obj.contains("o bevel_box") && obj.contains("\nf "));
+        let (stl, stl_stats) = export_scene3d_to_stl(&scene_all, 0.0, theme).expect("stl export");
+        assert_eq!(stl.len(), 84 + stl_stats.triangle_count * 50);
+        assert_eq!(glb_stats.triangle_count, stl_stats.triangle_count);
+
+        // 4. Viewport3D embedded inside animated motion timeline + 24-frame Pure-Rust H.264 8-bit frame_num check!
+        let mut mini_3d = Scene3DSpec {
+            objects: vec![Object3D {
+                id: Some("hero_gear".into()),
+                geometry: Some(Primitive3D::Gear {
+                    teeth: 10,
+                    module: 0.12,
+                    thickness: 0.3,
+                    bore_radius: 0.2,
+                }),
+                spin_deg_per_sec: [0.0, 90.0, 0.0],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        mini_3d.post.ssaa = 1;
+        mini_3d.post.shadows = false;
+        mini_3d.post.ssao = false;
+        mini_3d.post.bloom_strength = 0.0;
+
+        let motion_24f = StudioMotionSpec {
+            width: Some(160),
+            height: Some(96),
+            fps: Some(12),
+            title: Some("3D + 24f H264 Check".into()),
+            scenes: vec![MotionSceneSpec {
+                duration_sec: Some(2.0), // 24 frames (> 16, verifies 8-bit frame_num wrap fix!)
+                entrance: EntrancePreset::None,
+                layers: vec![SceneNode::Viewport3D {
+                    scene_3d: Box::new(mini_3d),
+                    time_sec: None,
+                    fit: ImageFit::Contain,
+                    style: BoxStyle {
+                        id: Some("vp3d".into()),
+                        x: Some(0.0),
+                        y: Some(0.0),
+                        width: Some(160.0),
+                        height: Some(96.0),
+                        ..Default::default()
+                    },
+                }],
+                tracks: vec![MotionTrack {
+                    target_id: "vp3d".into(),
+                    property: MotionProperty::OrbitYaw,
+                    from: 0.0,
+                    to: 90.0,
+                    start_sec: 0.0,
+                    duration_sec: 2.0,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let (mp4_24f, rcpt_24f) = render_studio_video(
+            &motion_24f,
+            StudioVideoFormat::Mp4,
+            VideoEncoderMode::PureRust,
+            None,
+        )
+        .expect("24-frame pure-rust H264 MP4");
+        assert_eq!(rcpt_24f.total_frames, 24);
+        assert_eq!(&mp4_24f[4..8], b"ftyp");
+
+        if ffmpeg_is_available() {
+            let tmp = std::env::temp_dir().join(format!(
+                "zenko_h264_24f_verify_{}.mp4",
+                std::process::id()
+            ));
+            std::fs::write(&tmp, &mp4_24f).expect("write 24f mp4");
+            let status = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(&tmp)
+                .args(["-f", "null", "-"])
+                .status()
+                .expect("ffmpeg verify 24f");
+            let _ = std::fs::remove_file(&tmp);
+            assert!(
+                status.success(),
+                "24-frame Pure-Rust H.264 MP4 (8-bit frame_num + BT.709 VUI) must decode cleanly"
+            );
+        }
     }
 }

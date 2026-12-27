@@ -156,9 +156,15 @@ fn encode_with_host_ffmpeg(
             None
         };
 
-        // Ensure even H.264/VP9 dimensions via pad filter if needed
+        // Ensure even H.264/VP9 dimensions + exact BT.709 color conversion so HD colors never shift.
         let even_w = (width + 1) & !1;
         let even_h = (height + 1) & !1;
+        let vf = if even_w != width || even_h != height {
+            format!("pad={even_w}:{even_h}:0:0:color=black,scale=out_color_matrix=bt709")
+        } else {
+            "scale=out_color_matrix=bt709".to_string()
+        };
+        let gop_str = (u32::from(fps.max(1)) * 2).clamp(24, 120).to_string();
 
         let mut cmd = Command::new("ffmpeg");
         cmd.args([
@@ -180,26 +186,38 @@ fn encode_with_host_ffmpeg(
         if let Some(ref ap) = audio_path {
             cmd.arg("-i").arg(ap);
         }
-        if even_w != width || even_h != height {
-            cmd.args(["-vf", &format!("pad={even_w}:{even_h}:0:0:color=black")]);
-        }
+        cmd.args(["-vf", &vf]);
 
         match format {
             StudioVideoFormat::Mp4 => {
                 cmd.args([
                     "-c:v",
                     "libx264",
+                    "-profile:v",
+                    "high",
+                    "-level",
+                    "4.2",
                     "-preset",
-                    "veryfast",
+                    "medium",
                     "-crf",
-                    "20",
+                    "17",
+                    "-g",
+                    &gop_str,
+                    "-bf",
+                    "2",
                     "-pix_fmt",
                     "yuv420p",
+                    "-colorspace",
+                    "bt709",
+                    "-color_primaries",
+                    "bt709",
+                    "-color_trc",
+                    "bt709",
                     "-movflags",
                     "+faststart",
                 ]);
                 if audio_path.is_some() {
-                    cmd.args(["-c:a", "aac", "-b:a", "128k", "-shortest"]);
+                    cmd.args(["-c:a", "aac", "-b:a", "192k", "-shortest"]);
                 }
             }
             StudioVideoFormat::Webm => {
@@ -207,18 +225,26 @@ fn encode_with_host_ffmpeg(
                     "-c:v",
                     "libvpx-vp9",
                     "-crf",
-                    "28",
+                    "24",
                     "-b:v",
                     "0",
                     "-deadline",
-                    "realtime",
+                    "good",
                     "-cpu-used",
-                    "6",
+                    "2",
+                    "-g",
+                    &gop_str,
                     "-pix_fmt",
                     "yuv420p",
+                    "-colorspace",
+                    "bt709",
+                    "-color_primaries",
+                    "bt709",
+                    "-color_trc",
+                    "bt709",
                 ]);
                 if audio_path.is_some() {
-                    cmd.args(["-c:a", "libopus", "-b:a", "96k", "-shortest"]);
+                    cmd.args(["-c:a", "libopus", "-b:a", "128k", "-shortest"]);
                 }
             }
         }
@@ -303,7 +329,7 @@ pub fn encode_pixmaps_to_pure_rust_mp4(
             idr_id = (idr_id + 1) & 0xFFFF;
             n
         } else if let Some(ref prev) = prev_yuv {
-            let frame_num = ((idx as u32) % gop) & 0x0F;
+            let frame_num = ((idx as u32) % gop) & 0xFF;
             encode_p_slice(&yuv, prev, mb_w, mb_h, frame_num)
         } else {
             sync_samples.push((idx + 1) as u32);
@@ -362,8 +388,8 @@ fn rgba_to_yuv420p(
             let r = i32::from(rgba[base]);
             let g = i32::from(rgba[base + 1]);
             let b = i32::from(rgba[base + 2]);
-            // BT.601 studio-swing Y' in [16, 235]
-            let yy = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+            // BT.709 studio-swing Y' in [16, 235] (matches HD players and SPS VUI bt709 tags)
+            let yy = ((47 * r + 157 * g + 16 * b + 128) >> 8) + 16;
             y[py * pw + px] = yy.clamp(16, 235) as u8;
         }
     }
@@ -386,8 +412,9 @@ fn rgba_to_yuv420p(
             let r = r_sum >> 2;
             let g = g_sum >> 2;
             let b = b_sum >> 2;
-            let cb = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-            let cr = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+            // BT.709 studio-swing Cb/Cr in [16, 240]
+            let cb = ((-26 * r - 87 * g + 112 * b + 128) >> 8) + 128;
+            let cr = ((112 * r - 102 * g - 10 * b + 128) >> 8) + 128;
             u[uy * uv_w + ux] = cb.clamp(16, 240) as u8;
             v[uy * uv_w + ux] = cr.clamp(16, 240) as u8;
         }
@@ -495,7 +522,7 @@ fn build_sps_nal(mb_w: u32, mb_h: u32, coded_w: u32, coded_h: u32, fps: u32) -> 
     bw.write_bits(0xC0, 8); // constraint_set0_flag=1, constraint_set1_flag=1
     bw.write_bits(40, 8); // level_idc = 4.0 (supports up to 1920x1088 @ 30fps)
     bw.write_ue(0); // seq_parameter_set_id
-    bw.write_ue(0); // log2_max_frame_num_minus4 (frame_num is 4 bits)
+    bw.write_ue(4); // log2_max_frame_num_minus4 = 4 (8-bit frame_num 0..255; prevents wrap for gop <= 60)
     bw.write_ue(2); // pic_order_cnt_type = 2 (no POC fields in slice header)
     bw.write_ue(1); // max_num_ref_frames = 1
     bw.write_bit(false); // gaps_in_frame_num_value_allowed_flag
@@ -516,11 +543,17 @@ fn build_sps_nal(mb_w: u32, mb_h: u32, coded_w: u32, coded_h: u32, fps: u32) -> 
         bw.write_bit(false);
     }
 
-    // Minimal VUI timing info so players know exact frame rate
+    // VUI colorimetry (BT.709) & exact frame rate timing info
     bw.write_bit(true); // vui_parameters_present_flag
     bw.write_bit(false); // aspect_ratio_info_present_flag
     bw.write_bit(false); // overscan_info_present_flag
-    bw.write_bit(false); // video_signal_type_present_flag
+    bw.write_bit(true); // video_signal_type_present_flag
+    bw.write_bits(5, 3); // video_format = Unspecified (5)
+    bw.write_bit(false); // video_full_range_flag = 0 (studio swing)
+    bw.write_bit(true); // colour_description_present_flag
+    bw.write_bits(1, 8); // colour_primaries = BT.709 (1)
+    bw.write_bits(1, 8); // transfer_characteristics = BT.709 (1)
+    bw.write_bits(1, 8); // matrix_coefficients = BT.709 (1)
     bw.write_bit(false); // chroma_loc_info_present_flag
     bw.write_bit(true); // timing_info_present_flag
     bw.write_bits(1, 32); // num_units_in_tick
@@ -607,7 +640,7 @@ fn encode_idr_i_slice(yuv: &Yuv420Frame, mb_w: u32, mb_h: u32, idr_pic_id: u32) 
     bw.write_ue(0); // first_mb_in_slice
     bw.write_ue(7); // slice_type = I (all I)
     bw.write_ue(0); // pic_parameter_set_id
-    bw.write_bits(0, 4); // frame_num = 0 for IDR
+    bw.write_bits(0, 8); // frame_num = 0 for IDR (8-bit)
     bw.write_ue(idr_pic_id);
     // dec_ref_pic_marking for IDR
     bw.write_bit(false); // no_output_of_prior_pics_flag
@@ -635,7 +668,7 @@ fn encode_p_slice(
     bw.write_ue(0); // first_mb_in_slice
     bw.write_ue(5); // slice_type = P (all P)
     bw.write_ue(0); // pic_parameter_set_id
-    bw.write_bits(frame_num & 0x0F, 4); // frame_num
+    bw.write_bits(frame_num & 0xFF, 8); // frame_num (8-bit)
     bw.write_bit(false); // num_ref_idx_active_override_flag
     bw.write_bit(false); // ref_pic_list_modification_flag_l0
     bw.write_bit(false); // adaptive_ref_pic_marking_mode_flag (nal_ref_idc != 0)

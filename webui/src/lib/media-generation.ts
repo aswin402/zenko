@@ -63,6 +63,7 @@ const CANVAS_PRESET_MAP: Readonly<Record<string, PresetSpec>> = {
 
 const ZSTUDIO_ACTION_MEDIA_KIND: Readonly<Record<string, MediaGenKind>> = {
   create_image: 'image',
+  create_3d: 'image',
   edit_image: 'image',
   patch_project: 'image',
   render_template: 'image',
@@ -79,6 +80,13 @@ const ZSTUDIO_ACTION_MEDIA_KIND: Readonly<Record<string, MediaGenKind>> = {
   render_recipe: 'video',
   website_to_video: 'video',
 }
+
+/** Diagnostic QA actions suppressed from final output gallery when real deliverables exist. */
+export const ZSTUDIO_DIAGNOSTIC_QA_ACTIONS: ReadonlySet<string> = new Set([
+  'render_storyboard',
+  'snapshot_frames',
+  'compare_renders',
+])
 
 const VIDEO_FORMAT_EXTS: ReadonlySet<string> = new Set([
   'mp4',
@@ -320,15 +328,35 @@ const READ_ONLY_MEDIA_PROBES: readonly string[] = [
   'file ',
   'stat ',
   'ls ',
+  'ls\t',
   'rm ',
   'cat ',
   'head ',
   'tail ',
+  'sed ',
   'rg ',
   'grep ',
   'wc ',
+  'du ',
+  'find ',
+  'echo ',
+  'printf ',
+  'ldconfig',
+  'command -v',
+  'which ',
   'md5sum',
   'sha256sum',
+]
+
+const FFMPEG_READONLY_ANALYZE_FLAGS: readonly string[] = [
+  '-f null',
+  'silencedetect',
+  'volumedetect',
+  'ebur128',
+  'astats',
+  'showinfo',
+  'ssim',
+  'psnr',
 ]
 
 const MEDIA_RENDER_PRODUCER_CUES: readonly string[] = [
@@ -510,19 +538,169 @@ function scanMediaTokensFromText(text: string): string[] {
   return found
 }
 
+/**
+ * Splits a shell command line into top-level segments separated by `&&`, `||`, or `;` while
+ * preserving quoted strings and heredoc scripts intact (zero regex).
+ */
+function splitShellTopSegments(command: string): string[] {
+  const hasHeredoc = command.includes('<<')
+  if (hasHeredoc) return [command.trim()]
+  const segments: string[] = []
+  let quote = ''
+  let start = 0
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < command.length) {
+        i++
+        continue
+      }
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch
+      continue
+    }
+    const two = command.slice(i, i + 2)
+    if (ch === ';' || ch === '\n' || two === '&&' || two === '||') {
+      const seg = command.slice(start, i).trim()
+      if (seg) segments.push(seg)
+      if (two === '&&' || two === '||') i++
+      start = i + 1
+    }
+  }
+  const tail = command.slice(start).trim()
+  if (tail) segments.push(tail)
+  return segments
+}
+
+function isReadOnlyOrVerifyShellSegment(segment: string): boolean {
+  const low = segment.trim().toLowerCase()
+  if (!low) return true
+  if (READ_ONLY_MEDIA_PROBES.some((prefix) => low.startsWith(prefix))) {
+    return true
+  }
+  // Reject read-only `ffmpeg -i file.mp4 -f null -` or audio/video inspection passes.
+  if (
+    (low.startsWith('ffmpeg ') || low.startsWith('ffmpeg\t')) &&
+    FFMPEG_READONLY_ANALYZE_FLAGS.some((flag) => low.includes(flag))
+  ) {
+    return true
+  }
+  return false
+}
+
 function isMediaProducingCommand(command: string): boolean {
   const trimmed = command.trim()
   if (!trimmed) return false
-  const low = trimmed.toLowerCase()
-  const hasProducerCue = MEDIA_RENDER_PRODUCER_CUES.some((cue) => low.includes(cue))
-  if (!hasProducerCue) return false
-
-  // Reject single-command read-only probes (e.g. `ffprobe out.mp4`, `ls foo.png`)
-  const isChained = low.includes('&&') || low.includes(';') || low.includes('\n')
-  if (!isChained && READ_ONLY_MEDIA_PROBES.some((prefix) => low.startsWith(prefix))) {
-    return false
+  const segments = splitShellTopSegments(trimmed)
+  for (const seg of segments) {
+    if (isReadOnlyOrVerifyShellSegment(seg)) continue
+    const low = seg.toLowerCase()
+    if (MEDIA_RENDER_PRODUCER_CUES.some((cue) => low.includes(cue))) {
+      return true
+    }
   }
-  return true
+  return false
+}
+
+/**
+ * Canonicalizes equivalent paths (`hub:media/x.mp4`, `/home/user/zenko_hub/media/x.mp4`,
+ * `$HOME/zenko_hub/media/x.mp4`, `~/zenko_hub/zstudio/x.mp4`) into one stable dedup key.
+ */
+export function canonicalMediaPathKey(rawPath: string): string {
+  let clean = rawPath.trim().replace(/\\/g, '/')
+  while (clean.startsWith('./')) clean = clean.slice(2)
+  const low = clean.toLowerCase()
+  const hubMarker = 'zenko_hub/'
+  const hubIdx = low.indexOf(hubMarker)
+  if (hubIdx >= 0) {
+    return `hub:${low.slice(hubIdx + hubMarker.length).replace(/^\/+/, '')}`
+  }
+  if (low.startsWith('hub:')) {
+    return `hub:${low.slice(4).replace(/^\/+/, '')}`
+  }
+  return low
+}
+
+/**
+ * Extracts canonical media keys + basenames explicitly referenced in an assistant's final answer.
+ */
+export function extractReferencedMediaKeysFromText(text: string): Set<string> {
+  const keys = new Set<string>()
+  if (!text || !text.trim()) return keys
+  for (const tok of scanMediaTokensFromText(text)) {
+    const canon = canonicalMediaPathKey(tok)
+    if (canon) {
+      keys.add(canon)
+      const base = baseNameFromPath(canon).toLowerCase()
+      if (base) keys.add(base)
+    }
+  }
+  return keys
+}
+
+/**
+ * Collects media paths consumed as inputs by a media-producing tool step so earlier scratch or
+ * intermediate files (e.g. a voice-source clip or raw NLE clip merged into a final video) can
+ * be pruned from the final chat output gallery.
+ */
+export function extractConsumedInputMediaKeys(
+  rawToolName: string,
+  args: Record<string, unknown>,
+  ownOutputPath: string,
+): Set<string> {
+  const consumed = new Set<string>()
+  const ownCanon = canonicalMediaPathKey(ownOutputPath)
+  const ownBase = baseNameFromPath(ownCanon).toLowerCase()
+  const addInput = (raw: unknown) => {
+    if (typeof raw !== 'string' || !raw.trim()) return
+    const canon = canonicalMediaPathKey(raw)
+    const base = baseNameFromPath(canon).toLowerCase()
+    if (!canon || canon === ownCanon || (ownBase && base === ownBase)) return
+    consumed.add(canon)
+    if (base) consumed.add(base)
+  }
+
+  const lower = rawToolName.trim().toLowerCase()
+  if (lower === 'zstudio') {
+    addInput(args.path)
+    addInput(args.bgm_path)
+    addInput(args.screenshot_path)
+    if (Array.isArray(args.clips)) {
+      for (const clip of args.clips) {
+        if (clip && typeof clip === 'object') {
+          addInput((clip as Record<string, unknown>).path)
+        }
+      }
+    }
+    if (Array.isArray(args.overlays)) {
+      for (const ov of args.overlays) {
+        if (ov && typeof ov === 'object') {
+          addInput((ov as Record<string, unknown>).path)
+        }
+      }
+    }
+    if (Array.isArray(args.ops)) {
+      for (const op of args.ops) {
+        if (op && typeof op === 'object') {
+          addInput((op as Record<string, unknown>).path)
+        }
+      }
+    }
+    return consumed
+  }
+
+  if (SHELL_RENDER_TOOLS.has(lower)) {
+    const cmd = pickFirstString(args, ['command', 'cmd', 'script', 'code']) ?? ''
+    if (cmd) {
+      for (const tok of scanMediaTokensFromText(cmd)) {
+        addInput(tok)
+      }
+    }
+  }
+  return consumed
 }
 
 /**

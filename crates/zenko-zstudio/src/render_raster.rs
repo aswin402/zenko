@@ -72,7 +72,7 @@ impl StudioRasterSession {
             &mut pixmap,
             &mut self.resources,
             RasterizerSettings {
-                render_mode: RenderMode::OptimizeSpeed,
+                render_mode: RenderMode::OptimizeQuality,
                 ..Default::default()
             },
         );
@@ -104,13 +104,16 @@ impl StudioRasterSession {
             .count();
         let mut shared_prefix = 0usize;
         let mut clip_depth = 0usize;
+        let mut transform_depth = 0usize;
         for (idx, cmd) in scene.commands.iter().take(raw_prefix).enumerate() {
             match cmd {
                 DrawCmd::PushClip { .. } => clip_depth += 1,
                 DrawCmd::PopClip => clip_depth = clip_depth.saturating_sub(1),
+                DrawCmd::PushTransform { .. } => transform_depth += 1,
+                DrawCmd::PopTransform => transform_depth = transform_depth.saturating_sub(1),
                 _ => {}
             }
-            if clip_depth == 0 {
+            if clip_depth == 0 && transform_depth == 0 {
                 shared_prefix = idx + 1;
             }
         }
@@ -941,6 +944,15 @@ fn hash_draw_cmd(cmd: &DrawCmd) -> u64 {
         DrawCmd::PopClip => {
             h.u8(12);
         }
+        DrawCmd::PushTransform { affine } => {
+            h.u8(13);
+            for &c in affine {
+                h.f64(c);
+            }
+        }
+        DrawCmd::PopTransform => {
+            h.u8(14);
+        }
     }
     h.0
 }
@@ -952,8 +964,10 @@ fn draw_command_slice(
     commands: &[DrawCmd],
 ) {
     let mut clip_depth = 0usize;
+    let mut transform_stack: Vec<Affine> = Vec::new();
     for cmd in commands {
-        ctx.set_transform(Affine::IDENTITY);
+        let base_tf = transform_stack.last().copied().unwrap_or(Affine::IDENTITY);
+        ctx.set_transform(base_tf);
         ctx.set_paint_transform(Affine::IDENTITY);
 
         match cmd {
@@ -988,7 +1002,7 @@ fn draw_command_slice(
                 if *opacity <= 0.001 {
                     continue;
                 }
-                apply_rotation(ctx, *x + *w * 0.5, *y + *h * 0.5, *rotation_deg);
+                apply_rotation(ctx, base_tf, *x + *w * 0.5, *y + *h * 0.5, *rotation_deg);
                 apply_paint(ctx, paint, *opacity);
                 let rect = Rect::new(
                     f64::from(*x),
@@ -1018,7 +1032,7 @@ fn draw_command_slice(
                 if *opacity <= 0.001 {
                     continue;
                 }
-                apply_rotation(ctx, *x + *w * 0.5, *y + *h * 0.5, *rotation_deg);
+                apply_rotation(ctx, base_tf, *x + *w * 0.5, *y + *h * 0.5, *rotation_deg);
                 ctx.set_paint(apply_opacity(*color, *opacity).to_vello_color());
                 let mut stroke = Stroke::new(f64::from(*width));
                 if !dash.is_empty() {
@@ -1178,7 +1192,7 @@ fn draw_command_slice(
                 if glyphs.is_empty() {
                     continue;
                 }
-                apply_rotation(ctx, *x, *baseline_y, *rotation_deg);
+                apply_rotation(ctx, base_tf, *x, *baseline_y, *rotation_deg);
                 ctx.set_paint(apply_opacity(*color, *opacity).to_vello_color());
                 let font_data = fonts.font_data(*style);
                 let _ = ctx
@@ -1242,6 +1256,12 @@ fn draw_command_slice(
                     clip_depth -= 1;
                 }
             }
+            DrawCmd::PushTransform { affine } => {
+                transform_stack.push(base_tf * Affine::new(*affine));
+            }
+            DrawCmd::PopTransform => {
+                let _ = transform_stack.pop();
+            }
         }
     }
     while clip_depth > 0 {
@@ -1281,14 +1301,20 @@ fn decode_embedded_pixmap(bytes: &[u8]) -> Option<Pixmap> {
     None
 }
 
-fn apply_rotation(ctx: &mut RenderContext, cx: f32, cy: f32, rotation_deg: f32) {
+fn apply_rotation(
+    ctx: &mut RenderContext,
+    base_tf: Affine,
+    cx: f32,
+    cy: f32,
+    rotation_deg: f32,
+) {
     if rotation_deg.abs() > 1e-4 {
         let rad = f64::from(rotation_deg).to_radians();
         let cx = f64::from(cx);
         let cy = f64::from(cy);
-        ctx.set_transform(
-            Affine::translate((cx, cy)) * Affine::rotate(rad) * Affine::translate((-cx, -cy)),
-        );
+        let local =
+            Affine::translate((cx, cy)) * Affine::rotate(rad) * Affine::translate((-cx, -cy));
+        ctx.set_transform(base_tf * local);
     }
 }
 

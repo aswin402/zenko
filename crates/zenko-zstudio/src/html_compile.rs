@@ -178,6 +178,7 @@ pub fn compile_html_to_canvas(
         padding: Some(pad),
         root: Some(root),
         layers: Vec::new(),
+        ..Default::default()
     })
 }
 
@@ -1702,6 +1703,7 @@ fn to_box_style(el: &DomElement, st: &ComputedHtmlStyle) -> BoxStyle {
         min_font_size: el
             .attr("data-min-font-size")
             .and_then(|s| s.parse::<f32>().ok()),
+        ..Default::default()
     }
 }
 

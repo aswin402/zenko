@@ -801,7 +801,10 @@ fn node_box_style(node: &SceneNode) -> Option<&BoxStyle> {
         | SceneNode::Chart { style, .. }
         | SceneNode::QrCode { style, .. }
         | SceneNode::SvgEmbed { style, .. }
-        | SceneNode::Image { style, .. } => Some(style),
+        | SceneNode::Image { style, .. }
+        | SceneNode::TransformGroup { style, .. }
+        | SceneNode::SplitText { style, .. }
+        | SceneNode::Viewport3D { style, .. } => Some(style),
         SceneNode::Spacer { .. } => None,
     }
 }
@@ -836,7 +839,10 @@ fn node_box_style_mut(node: &mut SceneNode) -> Option<&mut BoxStyle> {
         | SceneNode::Chart { style, .. }
         | SceneNode::QrCode { style, .. }
         | SceneNode::SvgEmbed { style, .. }
-        | SceneNode::Image { style, .. } => Some(style),
+        | SceneNode::Image { style, .. }
+        | SceneNode::TransformGroup { style, .. }
+        | SceneNode::SplitText { style, .. }
+        | SceneNode::Viewport3D { style, .. } => Some(style),
         SceneNode::Spacer { .. } => None,
     }
 }
@@ -860,7 +866,8 @@ fn collect_node_ids(node: &SceneNode, out: &mut Vec<String>) {
         | SceneNode::Stack { children, .. }
         | SceneNode::Card { children, .. }
         | SceneNode::DeviceMockup { children, .. }
-        | SceneNode::MaskedGroup { children, .. } => {
+        | SceneNode::MaskedGroup { children, .. }
+        | SceneNode::TransformGroup { children, .. } => {
             for ch in children {
                 collect_node_ids(ch, out);
             }
@@ -1064,7 +1071,8 @@ fn patch_node_recursive(node: &mut SceneNode, target_id: &str, fields: &NodePatc
         | SceneNode::Stack { children, .. }
         | SceneNode::Card { children, .. }
         | SceneNode::DeviceMockup { children, .. }
-        | SceneNode::MaskedGroup { children, .. } => {
+        | SceneNode::MaskedGroup { children, .. }
+        | SceneNode::TransformGroup { children, .. } => {
             for ch in children {
                 hits += patch_node_recursive(ch, target_id, fields);
             }
@@ -1090,7 +1098,8 @@ fn replace_node_recursive(node: &mut SceneNode, target_id: &str, replacement: &S
         | SceneNode::Stack { children, .. }
         | SceneNode::Card { children, .. }
         | SceneNode::DeviceMockup { children, .. }
-        | SceneNode::MaskedGroup { children, .. } => {
+        | SceneNode::MaskedGroup { children, .. }
+        | SceneNode::TransformGroup { children, .. } => {
             for ch in children {
                 hits += replace_node_recursive(ch, target_id, replacement);
             }
@@ -1112,7 +1121,8 @@ fn remove_node_recursive(node: &mut SceneNode, target_id: &str) -> usize {
         | SceneNode::Stack { children, .. }
         | SceneNode::Card { children, .. }
         | SceneNode::DeviceMockup { children, .. }
-        | SceneNode::MaskedGroup { children, .. } => {
+        | SceneNode::MaskedGroup { children, .. }
+        | SceneNode::TransformGroup { children, .. } => {
             let before = children.len();
             children.retain(|c| !node_id_eq(c, target_id));
             removed += before.saturating_sub(children.len());

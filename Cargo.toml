@@ -17,7 +17,7 @@ members = [
 default-members = ["crates/zenko-cli"]
 
 [workspace.package]
-version = "0.1.331"
+version = "0.1.332"
 edition = "2024"
 license = "MIT"
 authors = ["Aswin <aswin402>"]
@@ -109,7 +109,7 @@ lopdf = "0.48.0"
 ttf-parser = "0.25.1"
 
 # Pure-Rust programmatic visual media & motion engine (Zenko ZStudio — reuses already-locked graphics crates)
-vello_cpu = { version = "0.4.0", default-features = false, features = ["std", "png", "text", "u8_pipeline"] }
+vello_cpu = { version = "0.4.0", default-features = false, features = ["std", "png", "text", "u8_pipeline", "f32_pipeline"] }
 rustybuzz = "0.20.1"
 image-webp = "0.2.5"
 gif = "0.14.2"

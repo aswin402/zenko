@@ -4,10 +4,14 @@
 //! so `render_raster.rs` (`vello_cpu`) and `render_svg.rs` (SVG 1.1/2.0) produce pixel-aligned
 //! geometry, exact text wrapping, syntax tokens, charts, and QR codes with zero duplicated logic.
 
+use crate::anime_motion::{
+    SplitTextPreset, eval_scramble_text, eval_split_unit_transform, split_text_units,
+};
 use crate::constants::{
     DEFAULT_CARD_RADIUS_PX, DEFAULT_FONT_SIZE_PX, DEFAULT_GAP_PX, DEFAULT_LINE_HEIGHT_MULT,
     DEFAULT_PADDING_PX, MAX_SCENE_NODES, MAX_TREE_DEPTH, Rgba8, is_code_keyword,
 };
+use crate::engine3d::render_scene3d_to_png;
 use crate::error::{ZStudioError, ZStudioResult};
 use crate::scene::{
     AudioVisualizerStyle, BackgroundSpec, BoxStyle, DeviceFrameKind, FlexAlign, FlexJustify,
@@ -138,6 +142,10 @@ pub enum DrawCmd {
         path: BezPath,
     },
     PopClip,
+    PushTransform {
+        affine: [f64; 6],
+    },
+    PopTransform,
 }
 
 struct LayoutCtx<'a> {
@@ -199,6 +207,24 @@ pub fn resolve_scene(spec: &StudioCanvasSpec) -> ZStudioResult<ResolvedScene> {
 
     emit_background(&mut ctx, spec.background.as_ref());
 
+    let camera_active = spec
+        .camera
+        .as_ref()
+        .is_some_and(|cam| !cam.is_identity());
+    if let Some(cam) = spec.camera.as_ref()
+        && camera_active
+    {
+        let cam_affine = cam.to_affine(
+            width as f32,
+            height as f32,
+            spec.time_sec.unwrap_or(0.0),
+            42,
+        );
+        ctx.commands.push(DrawCmd::PushTransform {
+            affine: cam_affine.as_coeffs(),
+        });
+    }
+
     let pad = spec.padding.unwrap_or(DEFAULT_PADDING_PX).clamp(0.0, 240.0);
     let inner_x = pad;
     let inner_y = pad;
@@ -222,6 +248,10 @@ pub fn resolve_scene(spec: &StudioCanvasSpec) -> ZStudioResult<ResolvedScene> {
             1.0,
             0,
         )?;
+    }
+
+    if camera_active {
+        ctx.commands.push(DrawCmd::PopTransform);
     }
 
     if ctx.audit.overflow_count > 0 {
@@ -445,7 +475,10 @@ fn node_flex(node: &SceneNode) -> f32 {
         | SceneNode::SpotlightCallout { style, .. }
         | SceneNode::AudioVisualizer { style, .. }
         | SceneNode::Particles { style, .. }
-        | SceneNode::MaskedGroup { style, .. } => style.flex.unwrap_or(0.0).max(0.0),
+        | SceneNode::MaskedGroup { style, .. }
+        | SceneNode::TransformGroup { style, .. }
+        | SceneNode::SplitText { style, .. }
+        | SceneNode::Viewport3D { style, .. } => style.flex.unwrap_or(0.0).max(0.0),
         SceneNode::Spacer { flex, .. } => flex.unwrap_or(0.0).max(0.0),
         SceneNode::Circle { .. }
         | SceneNode::Ellipse { .. }
@@ -753,7 +786,8 @@ fn measure_node(ctx: &LayoutCtx<'_>, node: &SceneNode, avail_w: f32, avail_h: f3
             }
             (w, style.height.unwrap_or(total_h))
         }
-        SceneNode::Stack { style, children } => {
+        SceneNode::Stack { style, children }
+        | SceneNode::TransformGroup { style, children } => {
             let w = style.width.unwrap_or(avail_w);
             let mut max_h = 0.0_f32;
             for ch in children {
@@ -761,6 +795,40 @@ fn measure_node(ctx: &LayoutCtx<'_>, node: &SceneNode, avail_w: f32, avail_h: f3
             }
             (w, style.height.unwrap_or(max_h.max(avail_h)))
         }
+        SceneNode::SplitText {
+            text,
+            size,
+            bold,
+            italic,
+            mono,
+            style,
+            ..
+        } => {
+            let fs = StudioFontStyle::from_flags(*bold, *italic, *mono);
+            let sz = size.unwrap_or(36.0).clamp(10.0, 220.0);
+            let pad = style.padding.unwrap_or(0.0);
+            let box_w = style.width.unwrap_or(avail_w).max(16.0);
+            let (lines, _) = ctx
+                .fonts
+                .wrap_lines(text, sz, (box_w - pad * 2.0).max(16.0), fs, None);
+            let lh = sz * 1.25;
+            let natural_w = style.width.unwrap_or_else(|| {
+                lines
+                    .iter()
+                    .map(|l| ctx.fonts.measure_width_px(l, sz, fs))
+                    .fold(0.0_f32, f32::max)
+                    .min(avail_w)
+                    + pad * 2.0
+            });
+            let natural_h = style
+                .height
+                .unwrap_or_else(|| (lines.len().max(1) as f32) * lh + pad * 2.0);
+            (natural_w, natural_h)
+        }
+        SceneNode::Viewport3D { style, .. } => (
+            style.width.unwrap_or(avail_w),
+            style.height.unwrap_or(avail_h.min(480.0)),
+        ),
     }
 }
 
@@ -775,7 +843,7 @@ fn emit_box_chrome(
     opacity: f32,
 ) -> Option<Rgba8> {
     let radius = style.radius.unwrap_or(default_radius).max(0.0);
-    let rot = style.rotation_deg.unwrap_or(0.0);
+    let rot = 0.0_f32;
     if let Some(sh) = style.shadow {
         let shadow_color = Rgba8::BLACK.with_alpha_f32(sh.alpha * opacity);
         ctx.commands.push(DrawCmd::BlurredShadow {
@@ -826,8 +894,143 @@ fn emit_box_chrome(
     solid_fill
 }
 
+fn style_pivot_affine(style: &BoxStyle, px: f32, py: f32) -> Option<[f64; 6]> {
+    let base_scale = style.scale.unwrap_or(1.0);
+    let sx = f64::from(base_scale * style.scale_x.unwrap_or(1.0));
+    let sy = f64::from(base_scale * style.scale_y.unwrap_or(1.0));
+    let rot_deg = f64::from(style.rotation_deg.unwrap_or(0.0));
+    let kx = f64::from(style.skew_x_deg.unwrap_or(0.0).clamp(-75.0, 75.0))
+        .to_radians()
+        .tan();
+    let ky = f64::from(style.skew_y_deg.unwrap_or(0.0).clamp(-75.0, 75.0))
+        .to_radians()
+        .tan();
+
+    if (sx - 1.0).abs() < 1e-4
+        && (sy - 1.0).abs() < 1e-4
+        && rot_deg.abs() < 1e-4
+        && kx.abs() < 1e-4
+        && ky.abs() < 1e-4
+    {
+        return None;
+    }
+
+    let pxf = f64::from(px);
+    let pyf = f64::from(py);
+    let skew_mat = Affine::new([1.0, ky, kx, 1.0, 0.0, 0.0]);
+    let affine = Affine::translate((pxf, pyf))
+        * Affine::rotate(rot_deg.to_radians())
+        * skew_mat
+        * Affine::scale_non_uniform(sx, sy)
+        * Affine::translate((-pxf, -pyf));
+    Some(affine.as_coeffs())
+}
+
+fn node_transform_affine(node: &SceneNode, x: f32, y: f32, w: f32, h: f32) -> Option<[f64; 6]> {
+    let style = match node {
+        SceneNode::Row { style, .. }
+        | SceneNode::Column { style, .. }
+        | SceneNode::Grid { style, .. }
+        | SceneNode::Stack { style, .. }
+        | SceneNode::Card { style, .. }
+        | SceneNode::Text { style, .. }
+        | SceneNode::Badge { style, .. }
+        | SceneNode::StatTile { style, .. }
+        | SceneNode::ProgressBar { style, .. }
+        | SceneNode::CodeBlock { style, .. }
+        | SceneNode::Terminal { style, .. }
+        | SceneNode::Rect { style, .. }
+        | SceneNode::Circle { style, .. }
+        | SceneNode::Ellipse { style, .. }
+        | SceneNode::Line { style, .. }
+        | SceneNode::Path { style, .. }
+        | SceneNode::PathBoolean { style, .. }
+        | SceneNode::Repeater { style, .. }
+        | SceneNode::TextOnPath { style, .. }
+        | SceneNode::Particles { style, .. }
+        | SceneNode::MaskedGroup { style, .. }
+        | SceneNode::AnimatedCounter { style, .. }
+        | SceneNode::DeviceMockup { style, .. }
+        | SceneNode::SpotlightCallout { style, .. }
+        | SceneNode::AudioVisualizer { style, .. }
+        | SceneNode::Chart { style, .. }
+        | SceneNode::QrCode { style, .. }
+        | SceneNode::SvgEmbed { style, .. }
+        | SceneNode::Image { style, .. }
+        | SceneNode::TransformGroup { style, .. }
+        | SceneNode::SplitText { style, .. }
+        | SceneNode::Viewport3D { style, .. } => style,
+        SceneNode::Spacer { .. } => return None,
+    };
+
+    let ax = style.anchor_x.unwrap_or(0.5);
+    let ay = style.anchor_y.unwrap_or(0.5);
+    let (px, py) = match node {
+        SceneNode::Circle { cx, cy, r, .. } => (cx - r + r * 2.0 * ax, cy - r + r * 2.0 * ay),
+        SceneNode::Ellipse { cx, cy, rx, ry, .. } => {
+            (cx - rx + rx * 2.0 * ax, cy - ry + ry * 2.0 * ay)
+        }
+        SceneNode::Line { x1, y1, x2, y2, .. } => (x1 + (x2 - x1) * ax, y1 + (y2 - y1) * ay),
+        SceneNode::Path { d, .. } if style.width.is_none() && style.height.is_none() => {
+            let bbox = vello_cpu::kurbo::Shape::bounding_box(&parse_svg_path_d(d));
+            if bbox.width() > 0.1 || bbox.height() > 0.1 {
+                let ox = style.x.unwrap_or(0.0);
+                let oy = style.y.unwrap_or(0.0);
+                (
+                    ox + (bbox.x0 as f32) + (bbox.width() as f32) * ax,
+                    oy + (bbox.y0 as f32) + (bbox.height() as f32) * ay,
+                )
+            } else {
+                let bx = style.x.unwrap_or(x);
+                let by = style.y.unwrap_or(y);
+                (bx + w * ax, by + h * ay)
+            }
+        }
+        SceneNode::TransformGroup { .. } if style.width.is_none() && style.height.is_none() => {
+            if let (Some(bx), Some(by)) = (style.x, style.y) {
+                (bx, by)
+            } else {
+                (x + w * ax, y + h * ay)
+            }
+        }
+        _ => {
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let bh = style.height.unwrap_or(h);
+            (bx + bw * ax, by + bh * ay)
+        }
+    };
+    style_pivot_affine(style, px, py)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn layout_node(
+    ctx: &mut LayoutCtx<'_>,
+    node: &SceneNode,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    parent_bg: Rgba8,
+    parent_opacity: f32,
+    depth: usize,
+) -> ZStudioResult<()> {
+    let pushed_tf = if let Some(affine) = node_transform_affine(node, x, y, w, h) {
+        ctx.commands.push(DrawCmd::PushTransform { affine });
+        true
+    } else {
+        false
+    };
+    let res = layout_node_inner(ctx, node, x, y, w, h, parent_bg, parent_opacity, depth);
+    if pushed_tf {
+        ctx.commands.push(DrawCmd::PopTransform);
+    }
+    res
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_node_inner(
     ctx: &mut LayoutCtx<'_>,
     node: &SceneNode,
     x: f32,
@@ -1531,7 +1734,7 @@ fn layout_node(
             let bw = style.width.unwrap_or(w);
             let bh = style.height.unwrap_or(h);
             let radius = style.radius.unwrap_or(0.0);
-            let rot = style.rotation_deg.unwrap_or(0.0);
+            let rot = 0.0_f32;
             if let Some(sh) = style.shadow {
                 ctx.commands.push(DrawCmd::BlurredShadow {
                     x: bx + sh.dx,
@@ -1962,7 +2165,7 @@ fn layout_node(
                     radius: r,
                     paint: ResolvedPaint::Solid(bg),
                     opacity: op,
-                    rotation_deg: style.rotation_deg.unwrap_or(0.0),
+                    rotation_deg: 0.0,
                 });
                 ctx.commands.push(DrawCmd::StrokeRect {
                     x: bx,
@@ -1978,7 +2181,7 @@ fn layout_node(
                     width: if *accent { 1.8 } else { 1.0 },
                     dash: Vec::new(),
                     opacity: op,
-                    rotation_deg: style.rotation_deg.unwrap_or(0.0),
+                    rotation_deg: 0.0,
                 });
                 bg
             };
@@ -2593,6 +2796,196 @@ fn layout_node(
                     opacity: op,
                 });
             }
+            Ok(())
+        }
+        SceneNode::TransformGroup { style, children } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let bh = style.height.unwrap_or(h);
+            let local_bg =
+                emit_box_chrome(ctx, bx, by, bw, bh, style, 0.0, op).unwrap_or(parent_bg);
+            let pad = style.padding.unwrap_or(0.0);
+            let ix = bx + pad;
+            let iy = by + pad;
+            let iw = (bw - pad * 2.0).max(1.0);
+            let ih = (bh - pad * 2.0).max(1.0);
+            for ch in children {
+                layout_node(ctx, ch, ix, iy, iw, ih, local_bg, op, depth + 1)?;
+            }
+            Ok(())
+        }
+        SceneNode::SplitText {
+            text,
+            mode,
+            preset,
+            progress,
+            size,
+            bold,
+            italic,
+            mono,
+            color,
+            align,
+            stagger,
+            distance_px,
+            time_sec,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let bh = style.height.unwrap_or(h);
+            let local_bg =
+                emit_box_chrome(ctx, bx, by, bw, bh, style, 0.0, op).unwrap_or(parent_bg);
+            let pad = style.padding.unwrap_or(0.0);
+            let inner_w = (bw - pad * 2.0).max(16.0);
+            let fs = StudioFontStyle::from_flags(*bold, *italic, *mono);
+            let sz = size.unwrap_or(36.0).clamp(10.0, 220.0);
+            let lh = sz * 1.25;
+            let fg = color
+                .as_deref()
+                .and_then(|c| Rgba8::resolve(c, ctx.theme))
+                .unwrap_or_else(|| Rgba8::from_rgb(ctx.theme.ink_primary));
+            ctx.record_contrast(fg, local_bg);
+
+            let prog = progress.unwrap_or(1.0).clamp(0.0, 1.0);
+            let dist = distance_px.unwrap_or(28.0);
+            let stag = stagger.clone().unwrap_or_default();
+
+            if matches!(preset, SplitTextPreset::Scramble) {
+                let frame_seed = ((time_sec.unwrap_or(prog) * 30.0).round() as u64).wrapping_add(17);
+                let scrambled = eval_scramble_text(text, prog, frame_seed);
+                let (lines, _) = ctx.fonts.wrap_lines(&scrambled, sz, inner_w, fs, None);
+                for (li, line) in lines.iter().enumerate() {
+                    let lw = ctx.fonts.measure_width_px(line, sz, fs);
+                    let lx = match align {
+                        TextAlign::Left => bx + pad,
+                        TextAlign::Center => bx + pad + (inner_w - lw) * 0.5,
+                        TextAlign::Right => bx + pad + (inner_w - lw),
+                    };
+                    let baseline = by + pad + sz * 0.85 + (li as f32) * lh;
+                    ctx.commands.push(DrawCmd::TextLine {
+                        text: line.clone(),
+                        x: lx,
+                        baseline_y: baseline,
+                        size_px: sz,
+                        style: fs,
+                        color: fg,
+                        letter_spacing: 0.0,
+                        opacity: op,
+                    });
+                }
+                return Ok(());
+            }
+
+            let units = split_text_units(text, *mode);
+            let total = units.len().max(1);
+            let sep_w = match mode {
+                crate::anime_motion::SplitTextMode::Words => {
+                    ctx.fonts.measure_width_px(" ", sz, fs).max(sz * 0.28)
+                }
+                crate::anime_motion::SplitTextMode::Chars => 0.0,
+                crate::anime_motion::SplitTextMode::Lines => 0.0,
+            };
+
+            // Pack units into visual rows respecting inner_w
+            let mut rows: Vec<Vec<(usize, &str, f32)>> = Vec::new();
+            let mut cur_row: Vec<(usize, &str, f32)> = Vec::new();
+            let mut cur_w = 0.0_f32;
+            for (idx, u) in units.iter().enumerate() {
+                let uw = ctx.fonts.measure_width_px(u, sz, fs);
+                let force_break = matches!(mode, crate::anime_motion::SplitTextMode::Lines);
+                if !cur_row.is_empty() && (force_break || cur_w + sep_w + uw > inner_w + 1.0) {
+                    rows.push(std::mem::take(&mut cur_row));
+                    cur_w = 0.0;
+                }
+                if !cur_row.is_empty() {
+                    cur_w += sep_w;
+                }
+                cur_row.push((idx, u.as_str(), uw));
+                cur_w += uw;
+            }
+            if !cur_row.is_empty() {
+                rows.push(cur_row);
+            }
+
+            for (ri, row) in rows.iter().enumerate() {
+                let row_w: f32 = row.iter().map(|(_, _, uw)| *uw).sum::<f32>()
+                    + sep_w * (row.len().saturating_sub(1) as f32);
+                let mut cursor_x = match align {
+                    TextAlign::Left => bx + pad,
+                    TextAlign::Center => bx + pad + (inner_w - row_w) * 0.5,
+                    TextAlign::Right => bx + pad + (inner_w - row_w),
+                };
+                let base_y = by + pad + sz * 0.85 + (ri as f32) * lh;
+                for &(unit_idx, unit_txt, uw) in row {
+                    let tf = eval_split_unit_transform(*preset, &stag, unit_idx, total, prog, dist);
+                    let unit_op = (op * tf.opacity).clamp(0.0, 1.0);
+                    if unit_op > 0.005 {
+                        let ux = cursor_x + tf.offset_x;
+                        let uy = base_y + tf.offset_y;
+                        let cx = f64::from(ux + uw * 0.5);
+                        let cy = f64::from(uy - sz * 0.32);
+                        let needs_tf =
+                            (tf.scale - 1.0).abs() > 1e-3 || tf.rotation_deg.abs() > 1e-2;
+                        if needs_tf {
+                            let m = Affine::translate((cx, cy))
+                                * Affine::rotate(f64::from(tf.rotation_deg).to_radians())
+                                * Affine::scale(f64::from(tf.scale))
+                                * Affine::translate((-cx, -cy));
+                            ctx.commands.push(DrawCmd::PushTransform {
+                                affine: m.as_coeffs(),
+                            });
+                        }
+                        ctx.commands.push(DrawCmd::TextLine {
+                            text: unit_txt.to_string(),
+                            x: ux,
+                            baseline_y: uy,
+                            size_px: sz,
+                            style: fs,
+                            color: fg,
+                            letter_spacing: 0.0,
+                            opacity: unit_op,
+                        });
+                        if needs_tf {
+                            ctx.commands.push(DrawCmd::PopTransform);
+                        }
+                    }
+                    cursor_x += uw + sep_w;
+                }
+            }
+            ctx.record_bounds_check(bx, by, bw, bh);
+            Ok(())
+        }
+        SceneNode::Viewport3D {
+            scene_3d,
+            time_sec,
+            fit,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let bh = style.height.unwrap_or(h);
+            let _ = emit_box_chrome(ctx, bx, by, bw, bh, style, 0.0, op);
+            let rw = (bw.round() as u32).clamp(64, 1920);
+            let rh = (bh.round() as u32).clamp(64, 1920);
+            let t = f64::from(time_sec.unwrap_or(0.0));
+            let (png_bytes, _) = render_scene3d_to_png(scene_3d, rw, rh, t, ctx.theme)?;
+            ctx.commands.push(DrawCmd::RasterImage {
+                x: bx,
+                y: by,
+                w: bw,
+                h: bh,
+                radius: style.radius.unwrap_or(0.0),
+                png_bytes: Arc::new(png_bytes),
+                fit: *fit,
+                opacity: op,
+            });
+            ctx.record_bounds_check(bx, by, bw, bh);
             Ok(())
         }
     }
@@ -4043,6 +4436,13 @@ fn transform_draw_cmd(
             DrawCmd::PushClip { path }
         }
         DrawCmd::PopClip => DrawCmd::PopClip,
+        DrawCmd::PushTransform { affine: inner } => {
+            let composed = affine * Affine::new(inner);
+            DrawCmd::PushTransform {
+                affine: composed.as_coeffs(),
+            }
+        }
+        DrawCmd::PopTransform => DrawCmd::PopTransform,
     }
 }
 
