@@ -2361,6 +2361,7 @@ export const ChatStream = memo(function ChatStream({
                     lang={hasTamilScript(answerText) ? 'ta-IN' : 'en-US'}
                     defaultRate={voiceCfg.tts_rate || 1}
                     provider={voiceCfg.tts_provider}
+                    voice={voiceCfg.tts_voice_en}
                     useAdaptivePipeline={voiceCfg.tts_provider !== 'browser'}
                     onSynthesize={
                       voiceCfg.tts_provider !== 'browser'

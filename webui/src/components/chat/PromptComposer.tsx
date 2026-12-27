@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   AtSign,
+  AudioLines,
   FilePlus,
   FolderPlus,
   Paperclip,
@@ -37,7 +38,8 @@ import {
 } from '@/components/chat/VoiceMicButton'
 import { useVoiceFlow } from '@/components/chat/voice/useVoiceFlow'
 import { VoiceFlowStrip } from '@/components/chat/voice/VoiceFlowStrip'
-import { normalizeVoiceInputMode, type VoiceInputMode } from '@/lib/voice'
+import { FloatingReadAloudDock } from '@/components/ui/chatcn/read-aloud'
+import { normalizeVoiceInputMode, polishDictationChunk, type VoiceInputMode } from '@/lib/voice'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/chatcn/popover'
 import { Tooltip } from '@/components/ui/chatcn/tooltip'
 import { InlineChip } from '@/components/ui/chatcn/inline-chip'
@@ -346,6 +348,7 @@ export const PromptComposer = memo(function PromptComposer({
   drawerData,
   attachments,
   onAttachmentsChange,
+  onOpenLiveVoice,
   onNotify,
 }: {
   value: string
@@ -400,6 +403,7 @@ export const PromptComposer = memo(function PromptComposer({
   drawerData?: ComposerDrawerData
   attachments?: ComposerAttachmentItem[]
   onAttachmentsChange?: (next: ComposerAttachmentItem[]) => void
+  onOpenLiveVoice?: () => void
   onNotify?: (msg: string, tone?: 'info' | 'success' | 'error') => void
 }) {
   const [attachOpen, setAttachOpen] = useState(false)
@@ -852,12 +856,39 @@ export const PromptComposer = memo(function PromptComposer({
   const voiceMicChrome = resolveComponentChrome(chatSlot, 'prompt_voice_mic')
   const latestValueRef = useRef(value)
   latestValueRef.current = value
+  const composerRootRef = useRef<HTMLDivElement | null>(null)
   const appendSpokenWords = useCallback(
     (spoken: string) => {
-      const clean = spoken.trim()
-      if (!clean) return
       const current = latestValueRef.current
-      const next = current.trim() ? `${current.trimEnd()} ${clean}` : clean
+      const ta = composerRootRef.current?.querySelector('textarea')
+      const hasCaret =
+        ta &&
+        document.activeElement === ta &&
+        typeof ta.selectionStart === 'number' &&
+        typeof ta.selectionEnd === 'number'
+      if (hasCaret) {
+        const before = current.slice(0, ta.selectionStart)
+        const after = current.slice(ta.selectionEnd)
+        const polished = polishDictationChunk(before, spoken)
+        if (!polished) return
+        const leadSpace = before.length > 0 && !/\s$/.test(before) ? ' ' : ''
+        const trailSpace = after.length > 0 && !/^\s/.test(after) ? ' ' : ''
+        const next = `${before}${leadSpace}${polished}${trailSpace}${after}`
+        const nextCaret = before.length + leadSpace.length + polished.length
+        latestValueRef.current = next
+        onChange(next)
+        requestAnimationFrame(() => {
+          try {
+            ta.setSelectionRange(nextCaret, nextCaret)
+          } catch {
+            // ignore
+          }
+        })
+        return
+      }
+      const polished = polishDictationChunk(current, spoken)
+      if (!polished) return
+      const next = current.trim() ? `${current.trimEnd()} ${polished}` : polished
       latestValueRef.current = next
       onChange(next)
     },
@@ -881,6 +912,23 @@ export const PromptComposer = memo(function PromptComposer({
     onNotify,
   })
   const voiceInputMode: VoiceInputMode = normalizeVoiceInputMode(voiceFlow.voiceCfg.stt_input_mode)
+
+  // Wispr-style keyboard ergonomics: Alt+Space toggles Voice Flow / Recorder; Escape cancels active Voice Flow.
+  useEffect(() => {
+    if (!showVoiceMic || previewBackdrop) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.code === 'Space') {
+        e.preventDefault()
+        if (voiceInputMode === 'live_flow') voiceFlow.toggle()
+        else voiceRecorder.toggle()
+      } else if (e.key === 'Escape' && voiceFlow.isActive) {
+        e.preventDefault()
+        voiceFlow.stop(true)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [previewBackdrop, showVoiceMic, voiceFlow, voiceInputMode, voiceRecorder])
   const showVoiceDeck =
     showVoiceMic &&
     voiceInputMode === 'recorder' &&
@@ -1171,13 +1219,28 @@ export const PromptComposer = memo(function PromptComposer({
           ) : null
 
           const voiceMicNode = showVoiceMic ? (
-            <VoiceMicButton
-              variant={voiceMicVariant}
-              recorder={voiceRecorder}
-              liveFlow={voiceFlow}
-              voiceMode={voiceInputMode}
-              className={voiceMicChrome}
-            />
+            <span className="inline-flex shrink-0 items-center gap-1">
+              <VoiceMicButton
+                variant={voiceMicVariant}
+                recorder={voiceRecorder}
+                liveFlow={voiceFlow}
+                voiceMode={voiceInputMode}
+                className={voiceMicChrome}
+              />
+              {onOpenLiveVoice ? (
+                <Tooltip content="Live Voice Mode" shortcut="⇧⌥V">
+                  <button
+                    type="button"
+                    aria-label="Open Live Voice Mode"
+                    data-slot="prompt-live-voice-trigger"
+                    onClick={onOpenLiveVoice}
+                    className="grid size-8 shrink-0 cursor-pointer place-items-center rounded-full text-[var(--muted)] transition-colors hover:bg-chatcn-fill-hover hover:text-[var(--accent)]"
+                  >
+                    <AudioLines className="size-4" />
+                  </button>
+                </Tooltip>
+              ) : null}
+            </span>
           ) : null
 
           const customShellClass =
@@ -1639,7 +1702,8 @@ export const PromptComposer = memo(function PromptComposer({
                   ) : null}
                 </div>
               ) : null}
-              <div className="relative z-10 flex w-full min-w-0 flex-col">
+              <div ref={composerRootRef} className="relative z-10 flex w-full min-w-0 flex-col">
+                {!previewBackdrop ? <FloatingReadAloudDock /> : null}
                 <ComposerActionDrawer
                   data={mergedDrawerData}
                   chatSlot={chatSlot}

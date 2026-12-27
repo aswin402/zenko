@@ -86,14 +86,15 @@ export interface OnlineVoiceModelOption {
 export const DEFAULT_TTS_PROVIDERS: VoiceProviderInfo[] = [
   {
     id: 'native_rust',
-    label: 'Built-in Rust (Candle)',
+    label: 'Built-in Local (Rust · ONNX · GGUF)',
     badge: 'Offline · Zero Python',
-    description: 'In-process pure-Rust Kokoro-82M neural synthesis on CPU with zero Python, zero espeak-ng, and idle RAM unload.',
+    description:
+      'In-process Candle, ONNX Runtime & native GGUF TTS (Chotu-TTS, Kitten-TTS-2, Kokoro-82M, Phonon-31M, NeuTTS-2E, ZONOS3-Mini) with idle RAM unload.',
     needs_api_key: false,
     vault_slot: '',
     supports_english: true,
-    supports_tamil: false,
-    free_tier_note: '100% offline inside Zenko binary',
+    supports_tamil: true,
+    free_tier_note: '100% offline local Q4/INT4/INT8 models',
   },
   {
     id: 'edge_tts',
@@ -189,7 +190,7 @@ export const DEFAULT_TTS_PROVIDERS: VoiceProviderInfo[] = [
     badge: 'OpenAI /v1/audio',
     description: 'Connect to an external OpenAI-compatible /v1/audio/speech HTTP server.',
     needs_api_key: false,
-    vault_slot: 'ZENKO_VOICE_CUSTOM_KEY',
+    vault_slot: 'VOICE_CUSTOM_API_KEY',
     supports_english: true,
     supports_tamil: true,
     free_tier_note: 'Self-hosted HTTP server',
@@ -199,14 +200,15 @@ export const DEFAULT_TTS_PROVIDERS: VoiceProviderInfo[] = [
 export const DEFAULT_STT_PROVIDERS: VoiceProviderInfo[] = [
   {
     id: 'native_rust',
-    label: 'Built-in Rust (Candle)',
-    badge: 'Offline · 24–42 MB',
-    description: 'In-process pure-Rust Whisper EN (Q4/Q8 GGUF or Safetensors) on CPU with zero Python, zero FFmpeg, and idle RAM unload.',
+    label: 'Built-in Local (Rust · ONNX · GGUF)',
+    badge: 'Offline · 24–56 MB',
+    description:
+      'In-process Moonshine-Tiny Q4 ONNX & Candle Whisper EN (Q4/Q8 GGUF) on CPU with zero Python, zero FFmpeg, and idle RAM unload.',
     needs_api_key: false,
     vault_slot: '',
     supports_english: true,
     supports_tamil: false,
-    free_tier_note: '100% offline inside Zenko binary',
+    free_tier_note: '100% offline local Q4/Q8 models',
   },
   {
     id: 'browser',
@@ -269,7 +271,7 @@ export const DEFAULT_STT_PROVIDERS: VoiceProviderInfo[] = [
     badge: 'OpenAI /v1/audio',
     description: 'Connect to an external OpenAI-compatible /v1/audio/transcriptions server.',
     needs_api_key: false,
-    vault_slot: 'ZENKO_VOICE_CUSTOM_KEY',
+    vault_slot: 'VOICE_CUSTOM_API_KEY',
     supports_english: true,
     supports_tamil: true,
     free_tier_note: 'Self-hosted HTTP server',
@@ -426,8 +428,73 @@ export const ONLINE_STT_MODELS: Readonly<Record<string, ReadonlyArray<OnlineVoic
 
 export const DEFAULT_LOCAL_VOICE_MODELS: VoiceLocalModelInfo[] = [
   {
+    id: 'chotu-tts-v0.3-int8',
+    kind: 'tts',
+    engine: 'onnx_chotu',
+    quant: 'INT8',
+    label: 'Chotu-TTS v0.3 (INT8 ONNX · 1.2 MB)',
+    repo_id: 'KingNish/Chotu-TTS-v0.3',
+    hf_url: 'https://huggingface.co/KingNish/Chotu-TTS-v0.3',
+    file_count: 11,
+    can_direct_download: true,
+    size_label: '~1.2 MB',
+    ram_label: '~45 MB RAM',
+    languages: 'English (8 Voices)',
+    default_voice: 'af_heart',
+    supports_streaming: true,
+    recommended_badge: 'Fastest · 5 ms TTFA · 110× RT',
+    notes: '792K-param duplex streaming TTS (Apache 2.0) running in-process via ONNX Runtime + pure-Rust G2P.',
+    installed: false,
+    size_on_disk_bytes: 0,
+    local_path: '',
+  },
+  {
+    id: 'kitten-tts-2-mini-int4',
+    kind: 'tts',
+    engine: 'onnx_kitten',
+    quant: 'INT4 (Q4)',
+    label: 'Kitten-TTS-2 Mini (INT4 Q4 ONNX)',
+    repo_id: 'KittenML/kitten-tts-2-mini',
+    hf_url: 'https://huggingface.co/KittenML/kitten-tts-2-mini',
+    file_count: 5,
+    can_direct_download: true,
+    size_label: '~54 MB',
+    ram_label: '~160 MB RAM',
+    languages: 'English (11 Voices)',
+    default_voice: 'eleanor',
+    supports_streaming: true,
+    recommended_badge: 'Q4 · Expressive · Compact',
+    notes: '82M Kitten-TTS-2 Mini quantized to true INT4/Q4 ONNX running natively in-process at 24 kHz.',
+    installed: false,
+    size_on_disk_bytes: 0,
+    local_path: '',
+  },
+  {
+    id: 'kokoro-82m-onnx-q4',
+    kind: 'tts',
+    engine: 'onnx_kokoro',
+    quant: 'Q4F16',
+    label: 'Kokoro-82M (Q4F16 ONNX)',
+    repo_id: 'onnx-community/Kokoro-82M-v1.0-ONNX',
+    hf_url: 'https://huggingface.co/hexgrad/Kokoro-82M',
+    file_count: 11,
+    can_direct_download: true,
+    size_label: '~152 MB',
+    ram_label: '~240 MB RAM',
+    languages: 'English (8 Voices)',
+    default_voice: 'af_heart',
+    supports_streaming: true,
+    recommended_badge: 'Q4 · Crisp Natural English',
+    notes: 'Quantized Q4F16 Kokoro-82M ONNX running in-process via ONNX Runtime + pure-Rust G2P.',
+    installed: false,
+    size_on_disk_bytes: 0,
+    local_path: '',
+  },
+  {
     id: 'kokoro-82m-candle',
     kind: 'tts',
+    engine: 'candle_kokoro',
+    quant: 'F32',
     label: 'Kokoro-82M (Pure-Rust Candle)',
     repo_id: 'hexgrad/Kokoro-82M',
     hf_url: 'https://huggingface.co/hexgrad/Kokoro-82M',
@@ -436,8 +503,93 @@ export const DEFAULT_LOCAL_VOICE_MODELS: VoiceLocalModelInfo[] = [
     size_label: '~330 MB',
     ram_label: '~450 MB RAM',
     languages: 'English (8 Voices)',
-    recommended_badge: 'Recommended · Pure Rust',
-    notes: 'Apache 2.0 StyleTTS2/ISTFTNet running natively inside Zenko with pure-Rust G2P (zero espeak-ng, zero Python).',
+    default_voice: 'af_heart',
+    supports_streaming: true,
+    recommended_badge: 'Pure Rust · Zero Shared Libs',
+    notes: 'Apache 2.0 StyleTTS2/ISTFTNet running natively inside Zenko with pure-Rust G2P.',
+    installed: false,
+    size_on_disk_bytes: 0,
+    local_path: '',
+  },
+  {
+    id: 'phonon-31m-en-q4k',
+    kind: 'tts',
+    engine: 'cli_phonon',
+    quant: 'Q4K',
+    label: 'Gradium Phonon-31M EN (Q4K GGUF)',
+    repo_id: 'gradium/phonon-31m-en',
+    hf_url: 'https://huggingface.co/gradium/phonon-31m-en',
+    file_count: 5,
+    can_direct_download: true,
+    size_label: '~53 MB',
+    ram_label: '~150 MB RAM',
+    languages: 'English',
+    default_voice: 'default',
+    supports_streaming: false,
+    recommended_badge: 'Q4K · Flow-Matching Mimi',
+    notes: '31M flow-matching transformer + Mimi codec running via native Rust ptts binary on CPU.',
+    installed: false,
+    size_on_disk_bytes: 0,
+    local_path: '',
+  },
+  {
+    id: 'neutts-2e-int8',
+    kind: 'tts',
+    engine: 'onnx_neu_tts',
+    quant: 'INT8',
+    label: 'Neuphonic NeuTTS-2E (Emotional INT8 ONNX)',
+    repo_id: 'neuphonic/neutts-2e',
+    hf_url: 'https://huggingface.co/neuphonic/neutts-2e',
+    file_count: 5,
+    can_direct_download: true,
+    size_label: '~654 MB',
+    ram_label: '~780 MB RAM',
+    languages: 'English (4 Speakers · 7 Emotions)',
+    default_voice: 'emily',
+    supports_streaming: false,
+    recommended_badge: 'Emotional · 4 Speakers',
+    notes: 'Expressive on-device NeuTTS-2E LM + NeuCodec INT8 decoder running natively in-process.',
+    installed: false,
+    size_on_disk_bytes: 0,
+    local_path: '',
+  },
+  {
+    id: 'zonos3-mini-q4',
+    kind: 'tts',
+    engine: 'cli_zonos3',
+    quant: 'Q4_K_M',
+    label: 'Zyphra ZONOS3-Mini (AD-Q4_K_M GGUF)',
+    repo_id: 'AtomicChat/ZONOS3-Mini-GGUF',
+    hf_url: 'https://huggingface.co/Zyphra/ZONOS3-Mini',
+    file_count: 2,
+    can_direct_download: true,
+    size_label: '~1.55 GB',
+    ram_label: '~1.8 GB RAM',
+    languages: '43 Languages (EN, TA, HI, DE, FR, JA…)',
+    default_voice: 'Savannah_en-American_F_1',
+    supports_streaming: false,
+    recommended_badge: 'Q4_K_M · 43 Languages · 44.1 kHz',
+    notes: '100M-active MoE TTS + 44.1 kHz ZAC codec running natively via llama-tts (GGML).',
+    installed: false,
+    size_on_disk_bytes: 0,
+    local_path: '',
+  },
+  {
+    id: 'moonshine-tiny-q4',
+    kind: 'stt',
+    engine: 'onnx_moonshine',
+    quant: 'Q4',
+    label: 'Moonshine Tiny (Q4 ONNX)',
+    repo_id: 'onnx-community/moonshine-tiny-ONNX',
+    hf_url: 'https://huggingface.co/UsefulSensors/moonshine-tiny',
+    file_count: 4,
+    can_direct_download: true,
+    size_label: '~56 MB',
+    ram_label: '~130 MB RAM',
+    languages: 'English',
+    supports_streaming: true,
+    recommended_badge: 'Recommended · Q4 · Fast Live STT',
+    notes: '27M edge ASR with variable-length raw PCM encoder — ideal for snappy Wispr-style live dictation.',
     installed: false,
     size_on_disk_bytes: 0,
     local_path: '',
@@ -445,6 +597,8 @@ export const DEFAULT_LOCAL_VOICE_MODELS: VoiceLocalModelInfo[] = [
   {
     id: 'whisper-tiny-en-q8',
     kind: 'stt',
+    engine: 'candle_whisper',
+    quant: 'Q8_0',
     label: 'Whisper Tiny EN (Q8_0 GGUF)',
     repo_id: 'lmz/candle-whisper',
     hf_url: 'https://huggingface.co/lmz/candle-whisper',
@@ -453,8 +607,9 @@ export const DEFAULT_LOCAL_VOICE_MODELS: VoiceLocalModelInfo[] = [
     size_label: '~42 MB',
     ram_label: '~140 MB RAM',
     languages: 'English',
-    recommended_badge: 'Recommended · Tiny & Stable',
-    notes: '39M Q8_0 quantized English Whisper running natively in Candle with crisp accuracy and fast CPU inference.',
+    supports_streaming: true,
+    recommended_badge: 'Tiny & Stable · Pure Rust',
+    notes: '39M Q8_0 quantized English Whisper running natively in Candle.',
     installed: false,
     size_on_disk_bytes: 0,
     local_path: '',
@@ -462,6 +617,8 @@ export const DEFAULT_LOCAL_VOICE_MODELS: VoiceLocalModelInfo[] = [
   {
     id: 'whisper-tiny-en-q4',
     kind: 'stt',
+    engine: 'candle_whisper',
+    quant: 'Q4_0',
     label: 'Whisper Tiny EN (Q4_0 GGUF)',
     repo_id: 'lmz/candle-whisper',
     hf_url: 'https://huggingface.co/lmz/candle-whisper',
@@ -470,6 +627,7 @@ export const DEFAULT_LOCAL_VOICE_MODELS: VoiceLocalModelInfo[] = [
     size_label: '~24 MB',
     ram_label: '~95 MB RAM',
     languages: 'English',
+    supports_streaming: true,
     recommended_badge: 'Ultra-Tiny (24 MB)',
     notes: 'Smallest pure-Rust Candle English STT checkpoint for ultra-low RAM and disk footprint.',
     installed: false,
@@ -479,6 +637,8 @@ export const DEFAULT_LOCAL_VOICE_MODELS: VoiceLocalModelInfo[] = [
   {
     id: 'whisper-base-en',
     kind: 'stt',
+    engine: 'candle_whisper',
+    quant: 'F32',
     label: 'Whisper Base EN (Safetensors)',
     repo_id: 'openai/whisper-base.en',
     hf_url: 'https://huggingface.co/openai/whisper-base.en',
@@ -487,6 +647,7 @@ export const DEFAULT_LOCAL_VOICE_MODELS: VoiceLocalModelInfo[] = [
     size_label: '~145 MB',
     ram_label: '~310 MB RAM',
     languages: 'English',
+    supports_streaming: true,
     recommended_badge: 'Higher Accuracy EN',
     notes: '74M English Whisper for stronger accuracy on accented or technical speech, 100% pure Rust.',
     installed: false,
@@ -517,6 +678,8 @@ export interface VoiceEdgeVoiceInfo {
 export interface VoiceLocalModelInfo {
   id: string
   kind: 'tts' | 'stt'
+  engine?: string
+  quant?: string
   label: string
   repo_id: string
   hf_url: string
@@ -525,6 +688,9 @@ export interface VoiceLocalModelInfo {
   size_label: string
   ram_label: string
   languages: string
+  default_voice?: string
+  voices?: VoiceEdgeVoiceInfo[]
+  supports_streaming?: boolean
   recommended_badge: string
   notes: string
   installed: boolean
@@ -1022,6 +1188,7 @@ export function splitSpokenSentences(markdown: string, maxChars = 190): string[]
 export interface ZenkoVoiceSynthesisOptions {
   signal?: AbortSignal
   provider?: string
+  modelId?: string
   voice?: string
   rate?: number
 }
@@ -1030,9 +1197,51 @@ function buildVoiceTtsBody(text: string, opts?: ZenkoVoiceSynthesisOptions): str
   return JSON.stringify({
     text,
     ...(opts?.provider ? { provider: opts.provider } : {}),
+    ...(opts?.modelId ? { model_id: opts.modelId } : {}),
     ...(opts?.voice ? { voice: opts.voice } : {}),
     ...(opts?.rate ? { rate: opts.rate } : {}),
   })
+}
+
+/**
+ * Deterministic zero-regex Wispr-style text polish for committed dictation chunks:
+ * cleans stray space before punctuation and capitalizes sentence starts when appending
+ * into an empty or sentence-terminated prompt.
+ */
+export function polishDictationChunk(existingPrompt: string, rawChunk: string): string {
+  const collapsed = collapseSpaces(rawChunk)
+  if (!collapsed) return ''
+  let out = ''
+  for (let i = 0; i < collapsed.length; i++) {
+    const ch = collapsed[i]
+    if (
+      ch === ' ' &&
+      i + 1 < collapsed.length &&
+      (collapsed[i + 1] === ',' ||
+        collapsed[i + 1] === '.' ||
+        collapsed[i + 1] === '?' ||
+        collapsed[i + 1] === '!' ||
+        collapsed[i + 1] === ';' ||
+        collapsed[i + 1] === ':')
+    ) {
+      continue
+    }
+    out += ch
+  }
+  const prevTrim = existingPrompt.trimEnd()
+  const needsCap =
+    prevTrim.length === 0 ||
+    prevTrim.endsWith('.') ||
+    prevTrim.endsWith('!') ||
+    prevTrim.endsWith('?') ||
+    prevTrim.endsWith('\n')
+  if (needsCap && out.length > 0) {
+    const firstCode = out.charCodeAt(0)
+    if (firstCode >= 0x61 && firstCode <= 0x7a) {
+      out = out[0].toUpperCase() + out.slice(1)
+    }
+  }
+  return out
 }
 
 export async function extractVoiceHttpError(res: Response): Promise<string> {
@@ -1176,7 +1385,7 @@ function blobToBase64(blob: Blob): Promise<string> {
 
 export async function transcribeAudioBlob(
   blob: Blob,
-  opts?: { provider?: string; language?: string },
+  opts?: { provider?: string; modelId?: string; language?: string },
 ): Promise<{ text: string; provider: string; language: string; latency_ms: number }> {
   const prepared = await convertBlobTo16kWav(blob)
   const audio_base64 = await blobToBase64(prepared)
@@ -1197,6 +1406,7 @@ export async function transcribeAudioBlob(
         mime_type: mime,
         filename: `dictation.${ext}`,
         ...(opts?.provider ? { provider: opts.provider } : {}),
+        ...(opts?.modelId ? { model_id: opts.modelId } : {}),
         ...(opts?.language ? { language: opts.language } : {}),
       }),
     },

@@ -3634,6 +3634,36 @@
   }
 }
 
+/* Native top-layer Live Voice <dialog> smooth compositor entry/exit (modern-web-guidance) */
+.zenko-live-voice-dialog {
+  opacity: 0;
+  transform: scale(0.985);
+  transition:
+    opacity 0.2s ease-out,
+    transform 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+    display 0.2s allow-discrete,
+    overlay 0.2s allow-discrete;
+}
+.zenko-live-voice-dialog[open] {
+  opacity: 1;
+  transform: scale(1);
+}
+@starting-style {
+  .zenko-live-voice-dialog[open] {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .zenko-live-voice-dialog {
+    transform: none;
+    transition: opacity 0.12s ease-out, display 0.12s allow-discrete, overlay 0.12s allow-discrete;
+  }
+  .zenko-live-voice-dialog[open] {
+    transform: none;
+  }
+}
+
 /* Streaming Caret Style Variants (used by live Markdown streaming + Studio preview) */
 @keyframes zenko-caret-blink-kf {
   0%, 49% { opacity: 1; }

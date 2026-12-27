@@ -19,13 +19,15 @@ import {
   Volume2Icon,
   XIcon,
 } from "@/lib/chatcn-icons"
+import { ChevronLeft, ChevronRight } from "lucide-react"
+import { subscribeReadAloudBus, type ActiveReadAloudHandle } from "@/lib/voice-bus"
 import { cn } from "@/lib/utils"
 
 /* -------------------------------------------------------------------------------------------------
  * Helpers & Variant Table
  * -----------------------------------------------------------------------------------------------*/
 
-const DEFAULT_RATES = [1, 1.25, 1.5, 2]
+const DEFAULT_RATES = [1, 1.25, 1.5, 1.75, 2, 0.85]
 
 export type ReadAloudVariant = "icon_button" | "pill_player" | "waveform_mini" | "minimal_label"
 
@@ -84,10 +86,49 @@ const iconButton = cn(
 )
 
 /**
- * Animated 5-bar soundwave equalizer replacing the legacy static progress line.
- * Strictly inherits active global theme tokens (`var(--accent)`, `var(--muted)`).
+ * Audio-reactive 5-bar soundwave equalizer driven by real WebAudio `AnalyserNode` levels
+ * at 60fps via direct compositor `transform: scaleY(...)` (zero React re-renders per frame).
+ * Falls back cleanly to calm CSS keyframes when no live analyser is attached.
  */
-function ReadAloudWave({ status }: { status: "loading" | "playing" | "paused" }) {
+function ReadAloudWave({
+  status,
+  getAudioLevels,
+  barCount = 5,
+}: {
+  status: "loading" | "playing" | "paused"
+  getAudioLevels?: (bins?: number) => number[]
+  barCount?: number
+}) {
+  const barRefs = React.useRef<Array<HTMLSpanElement | null>>([])
+  const useLiveLevels = status === "playing" && Boolean(getAudioLevels)
+
+  React.useEffect(() => {
+    if (!useLiveLevels || !getAudioLevels) return
+    let raf = 0
+    const reduce =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+    if (reduce) return
+
+    const tick = () => {
+      const levels = getAudioLevels(barCount)
+      for (let i = 0; i < barCount; i++) {
+        const el = barRefs.current[i]
+        if (!el) continue
+        const v = Math.max(0.2, Math.min(1, levels[i] ?? 0.25))
+        el.style.transform = `scaleY(${v.toFixed(3)})`
+      }
+      raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [barCount, getAudioLevels, useLiveLevels])
+
+  const presets = EQ_BAR_PRESETS.slice(0, barCount)
+  while (presets.length < barCount) {
+    presets.push(EQ_BAR_PRESETS[presets.length % EQ_BAR_PRESETS.length])
+  }
+
   return (
     <span
       data-slot="read-aloud-wave"
@@ -95,22 +136,28 @@ function ReadAloudWave({ status }: { status: "loading" | "playing" | "paused" })
       aria-hidden="true"
       className="ms-1 inline-flex h-3.5 items-center gap-[2.5px] px-0.5"
     >
-      {EQ_BAR_PRESETS.map((bar, idx) => (
+      {presets.map((bar, idx) => (
         <span
           key={idx}
+          ref={(el) => {
+            barRefs.current[idx] = el
+          }}
           className={cn(
-            "h-full w-[2.5px] rounded-full transition-colors duration-150",
-            status === "playing" && "zenko-ra-eq-bar bg-[var(--accent)]",
+            "h-full w-[2.5px] origin-center rounded-full transition-colors duration-150 will-change-transform",
+            status === "playing" && !useLiveLevels && "zenko-ra-eq-bar bg-[var(--accent)]",
+            status === "playing" && useLiveLevels && "bg-[var(--accent)]",
             status === "loading" && "zenko-ra-prep-bar bg-[var(--accent)]/75",
             status === "paused" && "bg-[var(--muted)]/55",
           )}
           style={
             status === "paused"
               ? { transform: "scaleY(0.28)" }
-              : ({
-                  animationDelay: `${bar.delayMs}ms`,
-                  ["--ra-dur" as string]: `${bar.durMs}ms`,
-                } as React.CSSProperties)
+              : useLiveLevels
+                ? { transform: "scaleY(0.32)" }
+                : ({
+                    animationDelay: `${bar.delayMs}ms`,
+                    ["--ra-dur" as string]: `${bar.durMs}ms`,
+                  } as React.CSSProperties)
           }
         />
       ))}
@@ -136,9 +183,11 @@ interface ReadAloudPlayerProps
   /** Total speakable sentences extracted from output markdown. */
   sentenceCount?: number
   rate?: number
-  /** Speeds the speed button cycles through. Default 1, 1.25, 1.5 and 2. */
+  /** Speeds the speed button cycles through. Default 1, 1.25, 1.5, 1.75, 2, 0.85. */
   rates?: number[]
   onRateChange?: (rate: number) => void
+  onSeekSentence?: (delta: number) => void
+  getAudioLevels?: (bins?: number) => number[]
   onToggle?: () => void
   onStop?: () => void
   onRetry?: () => void
@@ -148,10 +197,16 @@ interface ReadAloudPlayerProps
   instant?: boolean
 }
 
+function nextRateInCycle(current: number, rates: number[]): number {
+  const list = rates.length > 0 ? rates : DEFAULT_RATES
+  const idx = list.findIndex((r) => Math.abs(r - current) < 0.04)
+  return list[(idx + 1) % list.length]
+}
+
 /**
- * Compact animated Read Aloud player capsule: Play/Pause, live animated soundwave equalizer
- * (no horizontal progress bar line), live sentence counter (`1/5`), elapsed timer, speed cycle,
- * and Stop button. Keeps a 28 px height so message action rows never shift.
+ * Compact audio-reactive Read Aloud player capsule: Play/Pause, real-time WebAudio spectrum
+ * bars, prev/next sentence skip, sentence counter, speaking speed cycle, and click-free Stop.
+ * Keeps a 28 px height so message action rows never shift.
  */
 function ReadAloudPlayer({
   status,
@@ -160,9 +215,11 @@ function ReadAloudPlayer({
   duration: _duration,
   sentenceIndex = -1,
   sentenceCount = 0,
-  rate: _rate,
-  rates: _rates,
-  onRateChange: _onRateChange,
+  rate = 1,
+  rates = DEFAULT_RATES,
+  onRateChange,
+  onSeekSentence,
+  getAudioLevels,
   onToggle,
   onStop,
   onRetry,
@@ -176,7 +233,7 @@ function ReadAloudPlayer({
   const showSentenceCounter = sentenceCount > 1 && sentenceIndex >= 0
 
   const surface = cn(
-    "inline-flex h-7 max-w-full min-w-0 items-center gap-1 rounded-full border bg-[var(--surface)] ps-0.5 pe-1 text-[var(--fg)] transition-colors duration-150",
+    "inline-flex h-7 max-w-full min-w-0 items-center gap-0.5 rounded-full border bg-[var(--surface)] ps-0.5 pe-1 text-[var(--fg)] transition-colors duration-150",
     playing || loading
       ? "border-[color-mix(in_srgb,var(--accent)_48%,var(--border))]"
       : "border-[var(--border)]",
@@ -261,8 +318,55 @@ function ReadAloudPlayer({
           {showSentenceCounter ? `Preparing ${sentenceIndex + 1}/${sentenceCount}` : "Preparing…"}
         </ShimmerText>
       ) : (
-        <ReadAloudWave status={status} />
+        <ReadAloudWave status={status} getAudioLevels={getAudioLevels} />
       )}
+
+      {showSentenceCounter && onSeekSentence ? (
+        <span className="ms-0.5 inline-flex items-center gap-0.5">
+          <Tooltip content="Previous sentence">
+            <button
+              type="button"
+              aria-label="Previous sentence"
+              onClick={() => onSeekSentence(-1)}
+              className={cn(
+                iconButton,
+                "size-5 text-[var(--muted)] hover:bg-[var(--card)] hover:text-[var(--fg)]",
+              )}
+            >
+              <ChevronLeft className="size-3" />
+            </button>
+          </Tooltip>
+          <span className="font-mono text-[10px] tabular-nums text-[var(--muted)] select-none">
+            {sentenceIndex + 1}/{sentenceCount}
+          </span>
+          <Tooltip content="Next sentence">
+            <button
+              type="button"
+              aria-label="Next sentence"
+              onClick={() => onSeekSentence(1)}
+              className={cn(
+                iconButton,
+                "size-5 text-[var(--muted)] hover:bg-[var(--card)] hover:text-[var(--fg)]",
+              )}
+            >
+              <ChevronRight className="size-3" />
+            </button>
+          </Tooltip>
+        </span>
+      ) : null}
+
+      {onRateChange ? (
+        <Tooltip content="Change speaking speed">
+          <button
+            type="button"
+            aria-label={`Speaking speed ${rate}x`}
+            onClick={() => onRateChange(nextRateInCycle(rate, rates))}
+            className="ms-0.5 inline-flex h-5 cursor-pointer items-center rounded-full px-1.5 font-mono text-[10px] font-medium tabular-nums text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
+          >
+            {Number.isInteger(rate) ? `${rate}×` : `${rate.toFixed(2).replace(/0$/, "")}×`}
+          </button>
+        </Tooltip>
+      ) : null}
 
       <Tooltip content="Stop reading">
         <button
@@ -384,10 +488,12 @@ function ReadAloud({
           rate={reader.rate}
           rates={rates}
           onRateChange={reader.setRate}
+          onSeekSentence={reader.seekSentence}
+          getAudioLevels={reader.getAudioLevels}
           onToggle={reader.toggle}
           onStop={() => {
             const keep = focusWithin()
-            reader.stop()
+            reader.stop(true)
             if (keep) requestAnimationFrame(() => idleRef.current?.focus())
           }}
           onRetry={reader.retry}
@@ -474,5 +580,141 @@ function ReadAloudText({ text, active = -1, lang, className, ...props }: ReadAlo
   )
 }
 
+/**
+ * Persistent compact 60/30/10 Floating Read Aloud Dock rendered smoothly above the composer
+ * while any message is reading aloud — keeps real-time waveform, live sentence snippet,
+ * prev/next skip, speed toggle, play/pause, and click-free stop always reachable.
+ */
+function FloatingReadAloudDock({ className }: { className?: string }) {
+  const [active, setActive] = React.useState<ActiveReadAloudHandle | null>(null)
+
+  React.useEffect(() => subscribeReadAloudBus(setActive), [])
+
+  if (!active || active.status === "idle" || active.status === "error") return null
+
+  const playing = active.status === "playing"
+  const loading = active.status === "loading"
+  const pct = Math.max(0, Math.min(100, Math.round(active.progress * 100)))
+
+  return (
+    <div
+      role="region"
+      aria-label="Active read aloud player"
+      data-slot="floating-read-aloud-dock"
+      className={cn(
+        "relative mx-auto mb-2 flex w-full max-w-[min(640px,100%)] items-center gap-2 overflow-hidden rounded-full border border-[color-mix(in_srgb,var(--accent)_42%,var(--border))] bg-[var(--surface)]/95 px-2 py-1 text-[var(--fg)] shadow-sm backdrop-blur-md transition-opacity duration-200",
+        className,
+      )}
+    >
+      {/* Subtle 1.5px bottom progress hair-line strictly using active accent */}
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-3 bottom-0 h-[1.5px] origin-left rounded-full bg-[var(--accent)]/75 transition-transform duration-150 will-change-transform"
+        style={{ transform: `scaleX(${(pct / 100).toFixed(3)})` }}
+      />
+
+      <Tooltip content={loading ? "Cancel" : playing ? "Pause" : "Resume"}>
+        <button
+          type="button"
+          aria-label={loading ? "Cancel" : playing ? "Pause" : "Resume"}
+          onClick={active.toggle}
+          className={cn(
+            iconButton,
+            "size-6.5 [&_svg]:size-3",
+            playing || loading
+              ? "bg-[var(--accent)] text-[var(--primary-fg)] hover:opacity-90"
+              : "bg-[var(--fg)] text-[var(--bg)] hover:opacity-90",
+          )}
+        >
+          {loading ? (
+            <Volume2Icon className="size-3 animate-pulse" />
+          ) : playing ? (
+            <PauseIcon className="fill-current" />
+          ) : (
+            <PlayIcon className="fill-current translate-x-px" />
+          )}
+        </button>
+      </Tooltip>
+
+      <ReadAloudWave
+        status={active.status}
+        getAudioLevels={active.getAudioLevels}
+        barCount={7}
+      />
+
+      <span className="min-w-0 flex-1 truncate text-[11.5px] text-[var(--fg)]/85">
+        {loading ? (
+          <ShimmerText active className="text-[11.5px]">
+            Synthesizing speech…
+          </ShimmerText>
+        ) : (
+          active.currentSentenceText || "Reading aloud…"
+        )}
+      </span>
+
+      {active.sentenceCount > 1 ? (
+        <span className="hidden shrink-0 items-center gap-0.5 sm:inline-flex">
+          <Tooltip content="Previous sentence">
+            <button
+              type="button"
+              aria-label="Previous sentence"
+              onClick={() => active.seekSentence(-1)}
+              className={cn(
+                iconButton,
+                "size-5.5 text-[var(--muted)] hover:bg-[var(--card)] hover:text-[var(--fg)]",
+              )}
+            >
+              <ChevronLeft className="size-3" />
+            </button>
+          </Tooltip>
+          <span className="font-mono text-[10px] tabular-nums text-[var(--muted)]">
+            {active.sentenceIndex + 1}/{active.sentenceCount}
+          </span>
+          <Tooltip content="Next sentence">
+            <button
+              type="button"
+              aria-label="Next sentence"
+              onClick={() => active.seekSentence(1)}
+              className={cn(
+                iconButton,
+                "size-5.5 text-[var(--muted)] hover:bg-[var(--card)] hover:text-[var(--fg)]",
+              )}
+            >
+              <ChevronRight className="size-3" />
+            </button>
+          </Tooltip>
+        </span>
+      ) : null}
+
+      <Tooltip content="Change speaking speed">
+        <button
+          type="button"
+          aria-label={`Speaking speed ${active.rate}x`}
+          onClick={() => active.setRate(nextRateInCycle(active.rate, DEFAULT_RATES))}
+          className="inline-flex h-5.5 shrink-0 cursor-pointer items-center rounded-full px-1.5 font-mono text-[10.5px] font-medium tabular-nums text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
+        >
+          {Number.isInteger(active.rate)
+            ? `${active.rate}×`
+            : `${active.rate.toFixed(2).replace(/0$/, "")}×`}
+        </button>
+      </Tooltip>
+
+      <Tooltip content="Stop reading">
+        <button
+          type="button"
+          aria-label="Stop reading"
+          onClick={() => active.stop(true)}
+          className={cn(
+            iconButton,
+            "size-6 text-[var(--muted)] hover:bg-[var(--card)] hover:text-[var(--fg)] [&_svg]:size-3",
+          )}
+        >
+          <XIcon />
+        </button>
+      </Tooltip>
+    </div>
+  )
+}
+
 export type { ReadAloudPlayerProps, ReadAloudProps, ReadAloudTextProps }
-export { ReadAloud, ReadAloudPlayer, ReadAloudText, ReadAloudWave }
+export { FloatingReadAloudDock, ReadAloud, ReadAloudPlayer, ReadAloudText, ReadAloudWave }

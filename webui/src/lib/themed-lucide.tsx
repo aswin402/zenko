@@ -26,6 +26,7 @@ import ArrowRightLeftRaw from 'lucide-react/dist/esm/icons/arrow-right-left.js'
 import ArrowUpRaw from 'lucide-react/dist/esm/icons/arrow-up.js'
 import ArrowUpRightRaw from 'lucide-react/dist/esm/icons/arrow-up-right.js'
 import AtSignRaw from 'lucide-react/dist/esm/icons/at-sign.js'
+import AudioLinesRaw from 'lucide-react/dist/esm/icons/audio-lines.js'
 import BanRaw from 'lucide-react/dist/esm/icons/ban.js'
 import BellRaw from 'lucide-react/dist/esm/icons/bell.js'
 import BellOffRaw from 'lucide-react/dist/esm/icons/bell-off.js'
@@ -479,6 +480,7 @@ function createDirectIcon(name: string, Raw: LucideIcon): LucideIcon {
   return Direct as LucideIcon
 }
 
+export const AudioLines = createDirectIcon('AudioLines', AudioLinesRaw)
 export const Cloud = createDirectIcon('Cloud', CloudRaw)
 export const CloudDrizzle = createDirectIcon('CloudDrizzle', CloudDrizzleRaw)
 export const CloudFog = createDirectIcon('CloudFog', CloudFogRaw)

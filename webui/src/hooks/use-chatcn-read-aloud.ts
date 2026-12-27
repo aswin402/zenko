@@ -3,6 +3,11 @@
 import * as React from "react"
 import { AdaptiveTtsPlayer } from "@/lib/tts-pipeline"
 import {
+  claimReadAloud,
+  releaseReadAloud,
+  updateReadAloud,
+} from "@/lib/voice-bus"
+import {
   extractSpokenMarkdown,
   getTtsPlaybackProfile,
   loadVoiceConfig,
@@ -88,9 +93,13 @@ export interface UseChatcnReadAloudResult {
   play: () => void
   pause: () => void
   toggle: () => void
-  /** Stop and go back to idle. */
-  stop: () => void
+  /** Stop and go back to idle. Pass `smoothFade = true` for click-free 40ms barge-in fade. */
+  stop: (smoothFade?: boolean) => void
   retry: () => void
+  /** Skip forward/backward by `delta` sentences/chunks. */
+  seekSentence: (delta: number) => void
+  /** Samples live WebAudio output spectrum (`0..1`) for real-time audio-reactive visualizers. */
+  getAudioLevels: (binCount?: number) => number[]
 }
 
 /* -------------------------------------------------------------------------------------------------
@@ -192,6 +201,7 @@ export function useChatcnReadAloud({
   const [sentence, setSentence] = React.useState(-1)
   const [canSpeak, setCanSpeak] = React.useState(false)
   const rate = rateProp ?? innerRate
+  const instanceId = React.useId()
 
   const sentences = React.useMemo(() => splitSentences(text, lang), [text, lang])
   const cleanedText = React.useMemo(() => extractSpokenMarkdown(text), [text])
@@ -516,29 +526,121 @@ export function useChatcnReadAloud({
     }
   }, [engine, status])
 
-  const stop = React.useCallback(() => {
-    abort.current?.abort()
-    playerRef.current?.stop()
-    speechToken.current++
-    window.clearTimeout(startTimer.current)
-    if (speechAvailable()) window.speechSynthesis.cancel()
-    if (audio.current) {
-      audio.current.pause()
-      audio.current.currentTime = 0
+  const stop = React.useCallback(
+    (smoothFade = false) => {
+      abort.current?.abort()
+      playerRef.current?.stop(smoothFade)
+      speechToken.current++
+      window.clearTimeout(startTimer.current)
+      if (speechAvailable()) window.speechSynthesis.cancel()
+      if (audio.current) {
+        audio.current.pause()
+        audio.current.currentTime = 0
+      }
+      speechPos.current = { index: 0, char: 0 }
+      setStatus("idle")
+      setProgress(0)
+      setElapsed(0)
+      setError(undefined)
+      report(-1)
+      releaseReadAloud(instanceId)
+    },
+    [instanceId, report],
+  )
+
+  const seekSentence = React.useCallback(
+    (delta: number) => {
+      if (playerRef.current) {
+        void playerRef.current.seekSentence(delta)
+        return
+      }
+      if (engine === "speech") {
+        const nextIdx = Math.max(
+          0,
+          Math.min(Math.max(0, latest.current.spokenQueue.length - 1), speechPos.current.index + delta),
+        )
+        speakFrom(nextIdx, 0)
+      }
+    },
+    [engine, speakFrom],
+  )
+
+  const getAudioLevels = React.useCallback((binCount = 5): number[] => {
+    if (playerRef.current) {
+      return playerRef.current.getOutputLevels(binCount)
     }
-    speechPos.current = { index: 0, char: 0 }
-    setStatus("idle")
-    setProgress(0)
-    setElapsed(0)
-    setError(undefined)
-    report(-1)
-  }, [report])
+    return Array.from({ length: binCount }, () => 0.22)
+  }, [])
 
   const toggle = React.useCallback(() => {
-    if (status === "loading") stop()
+    if (status === "loading") stop(false)
     else if (status === "playing") pause()
     else play()
   }, [status, pause, play, stop])
+
+  // Exclusive Read Aloud ownership + live Floating Dock bus publication.
+  const busActiveRef = React.useRef(false)
+  React.useEffect(() => {
+    const active = status === "loading" || status === "playing" || status === "paused"
+    if (active) {
+      const idx = sentence >= 0 ? sentence : 0
+      const handle = {
+        id: instanceId,
+        status,
+        sentenceIndex: idx,
+        sentenceCount: spokenQueue.length,
+        currentSentenceText: spokenQueue[idx] ?? cleanedText.slice(0, 140),
+        elapsed,
+        duration,
+        progress,
+        rate,
+        providerLabel: provider || "Voice",
+        getAudioLevels,
+        toggle,
+        stop,
+        setRate: (next: number) => {
+          if (rateProp === undefined) setInnerRate(next)
+          onRateChange?.(next)
+          latest.current.rate = next
+          playerRef.current?.setRate(next)
+          if (audio.current) audio.current.playbackRate = next
+        },
+        seekSentence,
+      }
+      if (!busActiveRef.current) {
+        busActiveRef.current = true
+        claimReadAloud(handle)
+      } else {
+        updateReadAloud(handle)
+      }
+    } else if (busActiveRef.current) {
+      busActiveRef.current = false
+      releaseReadAloud(instanceId)
+    }
+  }, [
+    cleanedText,
+    duration,
+    elapsed,
+    getAudioLevels,
+    instanceId,
+    onRateChange,
+    progress,
+    provider,
+    rate,
+    rateProp,
+    seekSentence,
+    sentence,
+    spokenQueue,
+    status,
+    stop,
+    toggle,
+  ])
+
+  React.useEffect(() => {
+    return () => {
+      releaseReadAloud(instanceId)
+    }
+  }, [instanceId])
 
   const setRate = React.useCallback(
     (next: number) => {
@@ -606,5 +708,7 @@ export function useChatcnReadAloud({
     toggle,
     stop,
     retry,
+    seekSentence,
+    getAudioLevels,
   }
 }

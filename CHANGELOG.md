@@ -4,6 +4,27 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.328] - 2026-12-27
+
+Added **7 zero-Python local quantized STT & TTS engines** (`moonshine-tiny-q4`, `chotu-tts-v0.3-int8`, `kitten-tts-2-mini-int4`, `kokoro-82m-onnx-q4`, `phonon-31m-en-q4k`, `neutts-2e-int8`, `zonos3-mini-q4`) verified end-to-end on CPU, and upgraded Zenko's **Read-Aloud & Live Voice UX** with a Gemini Live / Apple Siri conversational voice overlay, Wispr Flow live dictation polish, real-time audio-reactive visualizers, and global barge-in playback controls.
+
+### 7 Local Quantized Voice Engines — Zero Python (`crates/zenko-core/src/{constants,registry}.rs`, `crates/zenko-providers/src/{onnx_runtime,onnx_voice,cli_voice,native_voice,voice,live_stt}.rs`, `crates/zenko-webui/src/api/voice.rs`)
+- **In-Process Rust ONNX Runtime (`ort` dynamic loader):** Added `onnx_runtime.rs` & `onnx_voice.rs` loading system `libonnxruntime.so` with bounded CPU threads, automatic idle RAM eviction, zero-copy KV-cache pass-through, and pure-Rust `.bin`/`.npy`/`.npz` voice loaders:
+  - **`moonshine-tiny-q4` (57 MB Q4 STT):** Variable-length raw 16 kHz PCM encoder + KV-cached merged decoder (`77–99 ms` warm for `4–5.5 s` audio — `6x–21x` faster than Candle Whisper Q4 with zero repetition loops), wired into both clip STT and `live_stt.rs` real-time dictation.
+  - **`chotu-tts-v0.3-int8` (1.3 MB INT8 TTS):** Duplex streaming recurrent ONNX synthesis (`18 ms` warm TTFA, `234 ms` total for `5.11 s` audio — `21.8x` real-time).
+  - **`kitten-tts-2-mini-int4` (55 MB INT4/Q4 TTS):** True INT4 StyleTTS2 ONNX + 11 voices in `voices_en.npz` + `cmu_misaki_us.json` G2P lexicon (`1.88 s` warm for `4.97 s` audio).
+  - **`kokoro-82m-onnx-q4` (152 MB Q4F16 TTS):** Quantized Q4F16 Kokoro-82M (`1.66 s` warm for `5.55 s` audio — `6.6x` faster and half the disk/RAM of Candle F32).
+  - **`neutts-2e-int8` (655 MB INT8 TTS):** 28-layer KV-cached emotional LM (`4` speakers × `7` emotions via `speaker:emotion` voice syntax) + NeuCodec INT8 24 kHz decoder.
+- **Native Zero-Python GGUF CLI Runners (`cli_voice.rs`):**
+  - **`phonon-31m-en-q4k` (54 MB Q4K GGUF via pure-Rust `ptts`):** Flow-matching + Mimi codec (`782 ms` cold total for `4.08 s` audio — `5.2x` real-time).
+  - **`zonos3-mini-q4` (AD-Q4_K_M + official `ggml-org` F32 mmproj via `llama-tts`):** 43-language (incl. auto-detected Tamil) 44.1 kHz studio speech with 27 predefined voices.
+- **API & Audio Quality Fixes:** Added anti-alias box-averaging in `decode_wav_pcm_16k_mono`, fixed `kokoro-v1_0.safetensors` re-download detection, added `model_id` override on `/api/voice/tts` & `/api/voice/stt`, and exposed dynamic per-model voices, quant badges, and streaming metadata in `/api/voice/config`.
+
+### Gemini Live / Apple Siri / Wispr Flow Voice & Read-Aloud UX (`webui/src/lib/{voice-bus,tts-pipeline,voice,themed-lucide}.ts`, `webui/src/hooks/use-chatcn-read-aloud.ts`, `webui/src/components/{ui/chatcn/read-aloud,chat/voice/{LiveVoiceOverlay,useVoiceFlow,useVoiceRecorder,VoiceFlowStrip},chat/{VoiceMicButton,PromptComposer,ChatStream},views/{TtsSettingsPanel,SttSettingsPanel}}.tsx`, `webui/src/App.tsx`, `webui/src/index.css`)
+- **Global Read-Aloud Coordinator & Floating Dock (`voice-bus.ts`, `read-aloud.tsx`, `tts-pipeline.ts`):** Enforced single-speaker mutual exclusion across chat messages, instant 40 ms click-free `bargeInStopAll()` fade-out on mic activation, real-time `AnalyserNode`-driven 60 fps compositor-only waveform bars (`scaleY`), prev/next sentence skip + speed cycle controls, and a persistent 60/30/10 `FloatingReadAloudDock` so users can control narration while scrolling.
+- **Hands-Free `LiveVoiceOverlay` (`Shift+Alt+V`):** Built a native top-layer `<dialog>` conversational voice overlay (strictly inheriting global 60/30/10 theme tokens with `@starting-style` transitions) featuring a 60 fps audio-reactive multi-ring orb, automatic Listening → Thinking → Speaking turns, and instant Space/tap barge-in.
+- **Wispr Flow Dictation & Settings Upgrade:** Added `Alt+Space` global dictation toggle, `Escape` cancel, caret-aware zero-regex `polishDictationChunk` smart spacing/capitalization, anti-aliased `AudioWorklet` 48 kHz → 16 kHz capture, and 1-click model switching + inline `Test` latency badges across all 7 local TTS models and 4 local STT models.
+
 ## [0.1.327] - 2026-12-27
 
 Real-world 3-round live-agent & daemon E2E hardening (`v0.1.326` audit) fixing a `P2` authority merge-downgrade bypass, wiring `P5` MVCC cold history into live Turn-0 auto-recall, adding external `llama-server` `/slots` probing, and eliminating an $O(N^3)$ bottleneck in `skill_health_report` (`175x` faster `GET /api/memory?q=`).

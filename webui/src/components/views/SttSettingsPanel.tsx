@@ -226,6 +226,10 @@ export function SttSettingsPanel({
         try {
           const out = await transcribeAudioBlob(blob, {
             provider: cfg.stt_provider === 'browser' ? 'native_rust' : cfg.stt_provider,
+            modelId:
+              cfg.stt_provider === 'native_rust' || cfg.stt_provider === 'browser'
+                ? cfg.active_local_stt_model
+                : undefined,
             language: cfg.stt_language,
           })
           setTestResult({ text: out.text || '(silence)', ms: out.latency_ms })
@@ -427,7 +431,7 @@ export function SttSettingsPanel({
                 onChange={(next) => void patch({ stt_language: next })}
                 options={
                   isNative
-                    ? [{ value: 'en-US', label: 'English (local Whisper)', hint: 'en-US' }]
+                    ? [{ value: 'en-US', label: 'English (local ONNX / Rust)', hint: 'en-US' }]
                     : STT_LANGUAGE_OPTIONS
                 }
               />
@@ -498,7 +502,7 @@ export function SttSettingsPanel({
 
       {isNative ? (
         <SettingsGroup
-          title="Local Rust Models"
+          title="Local Models (Moonshine · Whisper)"
           action={
             <div className="w-48">
               <ZenkoSelect
@@ -527,9 +531,10 @@ export function SttSettingsPanel({
                       selected && 'bg-[color-mix(in_srgb,var(--accent)_6%,var(--card))]',
                     )}
                   >
-                    <div className="flex min-w-0 flex-col gap-0.5">
+                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-[12.5px] font-medium text-[var(--fg)]">{m.label}</span>
+                        {m.quant ? <SettingsBadge label={m.quant} tone="neutral" /> : null}
                         <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]">
                           {m.size_label} · {m.ram_label}
                         </span>

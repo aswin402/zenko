@@ -24,8 +24,9 @@ use zenko_core::{
     VOICE_KOKORO_FIRST_CHUNK_MAX_TOKENS, VOICE_KOKORO_INTER_CHUNK_PAUSE_MS,
     VOICE_KOKORO_MAX_CHUNK_TOKENS, VOICE_NATIVE_IDLE_UNLOAD_SECS,
     VOICE_TTS_STREAM_CHANNEL_CAPACITY, VOICE_TTS_STREAM_FLAG_FINAL, VOICE_TTS_STREAM_MAGIC,
-    VOICE_TTS_STREAM_VERSION, VOICE_WHISPER_MAX_DECODE_TOKENS, VOICE_WHISPER_N_FFT,
-    VOICE_WHISPER_SAMPLE_RATE, ZenkoError, find_voice_local_model,
+    VOICE_TTS_STREAM_VERSION, VOICE_WHISPER_DEFAULT_MODEL_ID, VOICE_WHISPER_MAX_DECODE_TOKENS,
+    VOICE_WHISPER_N_FFT, VOICE_WHISPER_SAMPLE_RATE, VoiceLocalEngine, ZenkoError,
+    find_voice_local_model,
 };
 
 use crate::voice::{SttResult, TtsAudio};
@@ -243,30 +244,31 @@ pub fn is_local_voice_model_installed(models_root: &Path, model_id: &str) -> boo
     })
 }
 
-/// Returns live in-process status of Zenko's native Rust Candle TTS & STT engines.
-/// Strictly non-blocking — reads the lightweight snapshot without waiting on active inference.
+/// Returns live in-process status of Zenko's native local TTS & STT engines (Candle + ONNX).
+/// Strictly non-blocking — reads lightweight snapshots without waiting on active inference.
 pub fn native_voice_status(
     models_root: &Path,
     active_tts_model: &str,
     active_stt_model: &str,
 ) -> NativeVoiceStatus {
-    let snap = status_snapshot_cell()
+    let candle_snap = status_snapshot_cell()
         .lock()
         .map(|g| g.clone())
         .unwrap_or_default();
+    let onnx_snap = crate::onnx_voice::onnx_runtime_snapshot();
     let tts_id = match active_tts_model.trim().is_empty() {
-        true => "kokoro-82m-candle",
+        true => VOICE_KOKORO_DEFAULT_MODEL_ID,
         false => active_tts_model.trim(),
     };
     let stt_id = match active_stt_model.trim().is_empty() {
-        true => "whisper-tiny-en-q8",
+        true => VOICE_WHISPER_DEFAULT_MODEL_ID,
         false => active_stt_model.trim(),
     };
     NativeVoiceStatus {
-        tts_loaded: snap.tts_loaded,
-        stt_loaded: snap.stt_loaded,
-        tts_model: snap.tts_model,
-        stt_model: snap.stt_model,
+        tts_loaded: candle_snap.tts_loaded || onnx_snap.tts_loaded,
+        stt_loaded: candle_snap.stt_loaded || onnx_snap.stt_loaded,
+        tts_model: onnx_snap.tts_model.or(candle_snap.tts_model),
+        stt_model: onnx_snap.stt_model.or(candle_snap.stt_model),
         tts_installed: is_local_voice_model_installed(models_root, tts_id),
         stt_installed: is_local_voice_model_installed(models_root, stt_id),
         idle_unload_secs: VOICE_NATIVE_IDLE_UNLOAD_SECS,
@@ -274,7 +276,7 @@ pub fn native_voice_status(
     }
 }
 
-/// Immediately drops any idle in-process Candle TTS/STT weights from memory.
+/// Immediately drops any idle in-process Candle or ONNX TTS/STT weights from memory.
 pub fn unload_native_voice_models() -> Vec<String> {
     let mut unloaded = Vec::new();
     if let Ok(mut guard) = tts_cache_cell().try_lock()
@@ -289,6 +291,7 @@ pub fn unload_native_voice_models() -> Vec<String> {
         set_stt_snapshot(None);
         unloaded.push(format!("stt:{}", stt.model_id));
     }
+    unloaded.extend(crate::onnx_voice::unload_onnx_voice_models());
     unloaded
 }
 
@@ -541,12 +544,30 @@ pub fn decode_wav_pcm_16k_mono(bytes: &[u8]) -> Result<Vec<f32>> {
     let dst_len = ((raw_mono.len() as f64) * ratio).round().max(1.0) as usize;
     let mut resampled = Vec::with_capacity(dst_len);
     let max_idx = raw_mono.len() - 1;
+    // Anti-alias box filter when downsampling (e.g. 48k -> 16k) to avoid spectral folding.
+    let step = (sample_rate as f64) / (VOICE_WHISPER_SAMPLE_RATE as f64);
+    let radius = if step > 1.25 {
+        ((step * 0.5).floor() as usize).max(1)
+    } else {
+        0
+    };
     for i in 0..dst_len {
         let src_pos = (i as f64) / ratio;
-        let idx0 = (src_pos.floor() as usize).min(max_idx);
-        let idx1 = (idx0 + 1).min(max_idx);
-        let frac = (src_pos - (idx0 as f64)) as f32;
-        resampled.push(raw_mono[idx0] * (1.0 - frac) + raw_mono[idx1] * frac);
+        if radius > 0 {
+            let center = (src_pos.round() as usize).min(max_idx);
+            let lo = center.saturating_sub(radius);
+            let hi = (center + radius).min(max_idx);
+            let mut sum = 0.0_f32;
+            for &s in &raw_mono[lo..=hi] {
+                sum += s;
+            }
+            resampled.push(sum / ((hi - lo + 1) as f32));
+        } else {
+            let idx0 = (src_pos.floor() as usize).min(max_idx);
+            let idx1 = (idx0 + 1).min(max_idx);
+            let frac = (src_pos - (idx0 as f64)) as f32;
+            resampled.push(raw_mono[idx0] * (1.0 - frac) + raw_mono[idx1] * frac);
+        }
     }
     Ok(resampled)
 }
@@ -726,7 +747,7 @@ fn load_kokoro_voice_tensor(engine: &mut CachedTtsEngine, voice: &str) -> Result
     Ok(tensor_f32)
 }
 
-fn phonemes_to_chunks_progressive(
+pub(crate) fn phonemes_to_chunks_progressive(
     phonemes: &str,
     vocab: &HashMap<String, i64>,
     first_chunk_max_tokens: usize,
@@ -1379,8 +1400,8 @@ pub struct NativeTtsStream {
     pub rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
 }
 
-/// Synthesizes English speech purely in-process using Candle Kokoro-82M and streams
-/// length-prefixed 16-bit LE PCM frames as each progressive token chunk finishes.
+/// Synthesizes local speech and streams length-prefixed 16-bit LE PCM (`ZKTS`) frames
+/// via declarative `VoiceLocalEngine` dispatch (Candle Kokoro, Chotu-TTS, Kitten-TTS-2, Kokoro Q4 ONNX, NeuTTS-2E).
 pub async fn synthesize_native_tts_stream(
     models_root: PathBuf,
     model_id: String,
@@ -1393,6 +1414,38 @@ pub async fn synthesize_native_tts_stream(
         true => VOICE_KOKORO_DEFAULT_MODEL_ID.to_string(),
         false => model_id.trim().to_string(),
     };
+    let engine = find_voice_local_model(&model_id_clean)
+        .map(|d| d.engine)
+        .unwrap_or(VoiceLocalEngine::CandleKokoro);
+    match engine {
+        VoiceLocalEngine::OnnxChotu
+        | VoiceLocalEngine::OnnxKitten
+        | VoiceLocalEngine::OnnxKokoro
+        | VoiceLocalEngine::OnnxNeuTts => {
+            return crate::onnx_voice::synthesize_onnx_tts_stream(
+                models_root,
+                model_id_clean,
+                engine,
+                text,
+                voice,
+                rate,
+                idle_unload_secs,
+            )
+            .await;
+        }
+        VoiceLocalEngine::CliPhonon | VoiceLocalEngine::CliZonos3 => {
+            return Err(ZenkoError::Provider(format!(
+                "local model `{model_id_clean}` uses buffered WAV synthesis"
+            )));
+        }
+        VoiceLocalEngine::CandleKokoro => {}
+        _ => {
+            return Err(ZenkoError::Provider(format!(
+                "model `{model_id_clean}` is not a TTS model"
+            )));
+        }
+    }
+
     let kokoro_voice = resolve_kokoro_voice(&voice);
     let speed = rate.clamp(0.5, 2.0);
     let (init_tx, init_rx) = tokio::sync::oneshot::channel::<Result<(u32, String)>>();
@@ -1483,7 +1536,8 @@ pub async fn synthesize_native_tts_stream(
     })
 }
 
-/// Synthesizes English speech purely in-process using Candle Kokoro-82M (`audio/wav`).
+/// Synthesizes local speech (`audio/wav`) via declarative `VoiceLocalEngine` dispatch
+/// across Candle, ONNX Runtime (`Chotu`, `Kitten-2-Mini`, `Kokoro-Q4`, `NeuTTS-2E`), and native CLI (`Phonon`, `ZONOS3`).
 pub async fn synthesize_native_tts(
     models_root: PathBuf,
     model_id: String,
@@ -1496,6 +1550,53 @@ pub async fn synthesize_native_tts(
         true => VOICE_KOKORO_DEFAULT_MODEL_ID.to_string(),
         false => model_id.trim().to_string(),
     };
+    let engine = find_voice_local_model(&model_id_clean)
+        .map(|d| d.engine)
+        .unwrap_or(VoiceLocalEngine::CandleKokoro);
+    match engine {
+        VoiceLocalEngine::OnnxChotu
+        | VoiceLocalEngine::OnnxKitten
+        | VoiceLocalEngine::OnnxKokoro
+        | VoiceLocalEngine::OnnxNeuTts => {
+            return crate::onnx_voice::synthesize_onnx_tts(
+                models_root,
+                model_id_clean,
+                engine,
+                text,
+                voice,
+                rate,
+                idle_unload_secs,
+            )
+            .await;
+        }
+        VoiceLocalEngine::CliPhonon => {
+            return crate::cli_voice::synthesize_phonon_cli(
+                models_root,
+                model_id_clean,
+                text,
+                voice,
+                rate,
+            )
+            .await;
+        }
+        VoiceLocalEngine::CliZonos3 => {
+            return crate::cli_voice::synthesize_zonos3_cli(
+                models_root,
+                model_id_clean,
+                text,
+                voice,
+                rate,
+            )
+            .await;
+        }
+        VoiceLocalEngine::CandleKokoro => {}
+        _ => {
+            return Err(ZenkoError::Provider(format!(
+                "model `{model_id_clean}` is not a TTS model"
+            )));
+        }
+    }
+
     let kokoro_voice = resolve_kokoro_voice(&voice);
     let speed = rate.clamp(0.5, 2.0);
 
@@ -1655,8 +1756,8 @@ fn transcribe_pcm_16k_blocking(
     ))
 }
 
-/// Transcribes pre-decoded 16 kHz mono `f32` PCM speech purely in-process using Candle Whisper
-/// with zero WAV/base64 overhead (used by Zenko's real-time Voice Flow WebSocket engine).
+/// Transcribes pre-decoded 16 kHz mono `f32` PCM speech purely in-process via declarative
+/// `VoiceLocalEngine` dispatch (`Moonshine-Tiny Q4 ONNX` or `Candle Whisper GGUF/Safetensors`).
 pub async fn transcribe_native_pcm_16k(
     models_root: PathBuf,
     model_id: String,
@@ -1665,9 +1766,22 @@ pub async fn transcribe_native_pcm_16k(
     streaming_tight_budget: bool,
 ) -> Result<SttResult> {
     let model_id_clean = match model_id.trim().is_empty() {
-        true => "whisper-tiny-en-q4".to_string(),
+        true => VOICE_WHISPER_DEFAULT_MODEL_ID.to_string(),
         false => model_id.trim().to_string(),
     };
+    let engine = find_voice_local_model(&model_id_clean)
+        .map(|d| d.engine)
+        .unwrap_or(VoiceLocalEngine::CandleWhisper);
+    if engine == VoiceLocalEngine::OnnxMoonshine {
+        return crate::onnx_voice::transcribe_moonshine_pcm_16k(
+            models_root,
+            model_id_clean,
+            pcm_16k,
+            idle_unload_secs,
+            streaming_tight_budget,
+        )
+        .await;
+    }
 
     let (result, used_at) = tokio::task::spawn_blocking(move || {
         transcribe_pcm_16k_blocking(
@@ -1685,7 +1799,7 @@ pub async fn transcribe_native_pcm_16k(
     Ok(result)
 }
 
-/// Transcribes English WAV speech purely in-process using Candle Whisper (`tiny.en` / `base.en`).
+/// Transcribes English WAV speech purely in-process (`Moonshine-Tiny Q4 ONNX` or `Candle Whisper`).
 pub async fn transcribe_native_stt(
     models_root: PathBuf,
     model_id: String,
@@ -1693,9 +1807,23 @@ pub async fn transcribe_native_stt(
     idle_unload_secs: u64,
 ) -> Result<SttResult> {
     let model_id_clean = match model_id.trim().is_empty() {
-        true => "whisper-tiny-en-q4".to_string(),
+        true => VOICE_WHISPER_DEFAULT_MODEL_ID.to_string(),
         false => model_id.trim().to_string(),
     };
+    let engine = find_voice_local_model(&model_id_clean)
+        .map(|d| d.engine)
+        .unwrap_or(VoiceLocalEngine::CandleWhisper);
+    if engine == VoiceLocalEngine::OnnxMoonshine {
+        let pcm_16k = decode_wav_pcm_16k_mono(&audio_bytes)?;
+        return crate::onnx_voice::transcribe_moonshine_pcm_16k(
+            models_root,
+            model_id_clean,
+            pcm_16k,
+            idle_unload_secs,
+            false,
+        )
+        .await;
+    }
 
     let (result, used_at) = tokio::task::spawn_blocking(move || -> Result<(SttResult, Instant)> {
         let pcm_16k = decode_wav_pcm_16k_mono(&audio_bytes)?;
@@ -1894,6 +2022,210 @@ mod tests {
             lower.contains("hello") && lower.contains("voice") && lower.contains("working"),
             "unexpected Q4_0 transcript: {:?}",
             stt_q4.text
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires all 7 local voice models in ~/.zenko/models/voice"]
+    async fn live_all_seven_local_voice_models() {
+        let home = std::env::var("HOME").expect("HOME env");
+        let root = PathBuf::from(home).join(".zenko/models/voice");
+        let sample_text = "Hello from Zenko, local speech synthesis is working smoothly.";
+
+        let tts_cases: &[(&str, &str)] = &[
+            ("chotu-tts-v0.3-int8", "af_heart"),
+            ("kitten-tts-2-mini-int4", "eleanor"),
+            ("kokoro-82m-onnx-q4", "af_heart"),
+            ("kokoro-82m-candle", "af_heart"),
+            ("phonon-31m-en-q4k", "default"),
+            ("neutts-2e-int8", "emily"),
+            ("zonos3-mini-q4", "Savannah_en-American_F_1"),
+        ];
+
+        let mut failures: Vec<String> = Vec::new();
+        let mut generated_wavs: Vec<(&str, Vec<u8>)> = Vec::new();
+
+        for &(model_id, voice) in tts_cases {
+            let installed = is_local_voice_model_installed(&root, model_id);
+            if !installed {
+                failures.push(format!("{model_id}: NOT INSTALLED"));
+                println!("TTS {:<24} | NOT INSTALLED", model_id);
+                continue;
+            }
+            let t0 = Instant::now();
+            match synthesize_native_tts(
+                root.clone(),
+                model_id.into(),
+                sample_text.into(),
+                voice.into(),
+                1.0,
+                0,
+            )
+            .await
+            {
+                Ok(audio) => {
+                    let ms = t0.elapsed().as_millis();
+                    let wav_len = audio.bytes.len();
+                    let sr = if wav_len >= 28 {
+                        u32::from_le_bytes([
+                            audio.bytes[24],
+                            audio.bytes[25],
+                            audio.bytes[26],
+                            audio.bytes[27],
+                        ])
+                    } else {
+                        0
+                    };
+                    let pcm_samples: Vec<f32> = audio
+                        .bytes
+                        .get(44..)
+                        .unwrap_or(&[])
+                        .chunks_exact(2)
+                        .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
+                        .collect();
+                    let dur_s = if sr > 0 {
+                        pcm_samples.len() as f64 / sr as f64
+                    } else {
+                        0.0
+                    };
+                    let rms = if !pcm_samples.is_empty() {
+                        (pcm_samples.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>()
+                            / pcm_samples.len() as f64)
+                            .sqrt()
+                    } else {
+                        0.0
+                    };
+                    let rtf = if dur_s > 0.0 {
+                        (ms as f64 / 1000.0) / dur_s
+                    } else {
+                        999.0
+                    };
+                    println!(
+                        "TTS {:<24} | OK | {:>6} ms | dur={:.2}s | sr={}Hz | rms={:.4} | RTF={:.3}x | bytes={}",
+                        model_id, ms, dur_s, sr, rms, rtf, wav_len
+                    );
+                    if dur_s < 0.5 || rms < 0.003 {
+                        failures.push(format!(
+                            "{model_id}: audio too short or silent (dur={dur_s:.2}s, rms={rms:.4})"
+                        ));
+                    } else {
+                        generated_wavs.push((model_id, audio.bytes));
+                    }
+                }
+                Err(e) => {
+                    println!("TTS {:<24} | ERR | {}", model_id, e);
+                    failures.push(format!("{model_id}: {e}"));
+                }
+            }
+        }
+
+        // Measure warm streaming TTFA for all 3 in-process streaming ONNX TTS engines.
+        for &(model_id, voice) in &[
+            ("chotu-tts-v0.3-int8", "af_heart"),
+            ("kitten-tts-2-mini-int4", "eleanor"),
+            ("kokoro-82m-onnx-q4", "af_heart"),
+        ] {
+            if !is_local_voice_model_installed(&root, model_id) {
+                continue;
+            }
+            // Prime once, then time warm streaming TTFA + total.
+            let _ = synthesize_native_tts(
+                root.clone(),
+                model_id.into(),
+                "Warmup.".into(),
+                voice.into(),
+                1.0,
+                60,
+            )
+            .await;
+            let t0 = Instant::now();
+            match synthesize_native_tts_stream(
+                root.clone(),
+                model_id.into(),
+                sample_text.into(),
+                voice.into(),
+                1.0,
+                0,
+            )
+            .await
+            {
+                Ok(mut stream) => {
+                    let mut ttfa_ms = None;
+                    let mut total_bytes = 0usize;
+                    let mut frames = 0usize;
+                    while let Some(chunk) = stream.rx.recv().await {
+                        if ttfa_ms.is_none() && frames > 0 {
+                            ttfa_ms = Some(t0.elapsed().as_millis());
+                        }
+                        total_bytes += chunk.len();
+                        frames += 1;
+                    }
+                    let total_ms = t0.elapsed().as_millis();
+                    println!(
+                        "STREAM {:<21} | WARM | TTFA={:>4} ms | total={:>5} ms | frames={} | bytes={}",
+                        model_id,
+                        ttfa_ms.unwrap_or(total_ms),
+                        total_ms,
+                        frames,
+                        total_bytes
+                    );
+                    if frames < 2 || total_bytes < 10_000 {
+                        failures.push(format!(
+                            "stream {model_id}: insufficient stream data (frames={frames}, bytes={total_bytes})"
+                        ));
+                    }
+                }
+                Err(e) => {
+                    failures.push(format!("stream {model_id}: {e}"));
+                }
+            }
+        }
+
+        // Now verify Moonshine Tiny Q4 STT (cold + warm) and compare with Whisper Tiny Q4 across every TTS WAV!
+        for stt_id in ["moonshine-tiny-q4", "whisper-tiny-en-q4"] {
+            if !is_local_voice_model_installed(&root, stt_id) {
+                failures.push(format!("{stt_id}: NOT INSTALLED"));
+                println!("STT {:<24} | NOT INSTALLED", stt_id);
+                continue;
+            }
+            for (idx, (src_tts, wav)) in generated_wavs.iter().enumerate() {
+                let keep_warm = if idx + 1 < generated_wavs.len() { 60 } else { 0 };
+                let t0 = Instant::now();
+                match transcribe_native_stt(root.clone(), stt_id.into(), wav.clone(), keep_warm).await {
+                    Ok(res) => {
+                        let ms = t0.elapsed().as_millis();
+                        println!(
+                            "STT {:<24} <- {:<24} | {:>5} ms ({}) | {:?}",
+                            stt_id,
+                            src_tts,
+                            ms,
+                            if idx == 0 { "cold" } else { "warm" },
+                            res.text
+                        );
+                        let lower = res.text.to_ascii_lowercase();
+                        let hits = ["hello", "speech", "working", "smooth", "local"]
+                            .iter()
+                            .filter(|&&kw| lower.contains(kw))
+                            .count();
+                        if hits < 2 {
+                            failures.push(format!(
+                                "{stt_id} <- {src_tts}: low intelligibility ({:?})",
+                                res.text
+                            ));
+                        }
+                    }
+                    Err(e) => {
+                        println!("STT {:<24} <- {:<24} | ERR | {}", stt_id, src_tts, e);
+                        failures.push(format!("{stt_id} <- {src_tts}: {e}"));
+                    }
+                }
+            }
+        }
+
+        assert!(
+            failures.is_empty(),
+            "Local voice model live smoke failures:\n{}",
+            failures.join("\n")
         );
     }
 

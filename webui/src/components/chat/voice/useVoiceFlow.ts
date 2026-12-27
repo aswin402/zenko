@@ -8,6 +8,7 @@ import {
   subscribeVoiceConfig,
   type VoiceConfigState,
 } from '@/lib/voice'
+import { bargeInStopAll } from '@/lib/voice-bus'
 import {
   STT_PROVIDER_LABELS,
   deterministicWaveArray,
@@ -24,6 +25,7 @@ export interface VoiceFlowController {
   bins: number[]
   interimText: string
   committedWordCount: number
+  utteranceEndCount: number
   latencyMs: number | null
   transport: string
   providerLabel: string
@@ -61,8 +63,8 @@ const BROWSER_LANG_MAP: Record<string, string> = {
 
 /**
  * Self-contained AudioWorkletProcessor downsampling hardware mic audio (44.1/48 kHz)
- * directly to 16 kHz mono little-endian Int16 PCM frames (1600 samples = 100 ms)
- * in the real-time audio thread with zero WAV/base64 overhead.
+ * with anti-alias box-averaging directly to 16 kHz mono little-endian Int16 PCM frames
+ * (1600 samples = 100 ms) in the real-time audio thread with zero WAV/base64 overhead.
  */
 const PCM16_WORKLET_SOURCE = `
 class ZenkoPcm16Worklet extends AudioWorkletProcessor {
@@ -72,7 +74,8 @@ class ZenkoPcm16Worklet extends AudioWorkletProcessor {
     this.targetRate = opts.targetRate || 16000;
     this.frameSamples = opts.frameSamples || 1600;
     this.ratio = sampleRate / this.targetRate;
-    this.frac = 0;
+    this.accSum = 0;
+    this.accWeight = 0;
     this.out = new Int16Array(this.frameSamples);
     this.outIdx = 0;
   }
@@ -81,23 +84,24 @@ class ZenkoPcm16Worklet extends AudioWorkletProcessor {
     if (!input || !input[0]) return true;
     const ch = input[0];
     const len = ch.length;
-    let pos = this.frac;
-    while (pos < len) {
-      const i0 = Math.floor(pos);
-      const i1 = i0 + 1 < len ? i0 + 1 : i0;
-      const t = pos - i0;
-      const s = ch[i0] * (1 - t) + ch[i1] * t;
-      const clamped = s < -1 ? -1 : s > 1 ? 1 : s;
-      this.out[this.outIdx++] = clamped < 0 ? (clamped * 32768) | 0 : (clamped * 32767) | 0;
-      if (this.outIdx >= this.frameSamples) {
-        const sendBuf = this.out;
-        this.out = new Int16Array(this.frameSamples);
-        this.outIdx = 0;
-        this.port.postMessage(sendBuf.buffer, [sendBuf.buffer]);
+    const ratio = this.ratio;
+    for (let i = 0; i < len; i++) {
+      this.accSum += ch[i];
+      this.accWeight += 1;
+      if (this.accWeight >= ratio) {
+        const s = this.accSum / this.accWeight;
+        this.accSum = 0;
+        this.accWeight -= ratio;
+        const clamped = s < -1 ? -1 : s > 1 ? 1 : s;
+        this.out[this.outIdx++] = clamped < 0 ? (clamped * 32768) | 0 : (clamped * 32767) | 0;
+        if (this.outIdx >= this.frameSamples) {
+          const sendBuf = this.out;
+          this.out = new Int16Array(this.frameSamples);
+          this.outIdx = 0;
+          this.port.postMessage(sendBuf.buffer, [sendBuf.buffer]);
+        }
       }
-      pos += this.ratio;
     }
-    this.frac = pos - len;
     return true;
   }
 }
@@ -154,6 +158,7 @@ export function useVoiceFlow({
   const [bins, setBins] = useState<number[]>(idleBars)
   const [interimText, setInterimText] = useState('')
   const [committedWordCount, setCommittedWordCount] = useState(0)
+  const [utteranceEndCount, setUtteranceEndCount] = useState(0)
   const [latencyMs, setLatencyMs] = useState<number | null>(null)
   const [transport, setTransport] = useState('')
 
@@ -384,6 +389,8 @@ export function useVoiceFlow({
 
   const start = useCallback(async () => {
     if (disabled || phase !== 'idle') return
+    // Instant Gemini/Siri-style barge-in: smoothly fade out any active Read Aloud playback.
+    bargeInStopAll()
     const cfg = await loadVoiceConfig()
     discardedRef.current = false
     committedAnyRef.current = false
@@ -391,6 +398,7 @@ export function useVoiceFlow({
     interimRef.current = ''
     setInterimText('')
     setCommittedWordCount(0)
+    setUtteranceEndCount(0)
     setLatencyMs(null)
     setSpeaking(false)
     setElapsedMs(0)
@@ -420,6 +428,7 @@ export function useVoiceFlow({
             if (!txt) continue
             if (res.isFinal) {
               commitChunk(txt)
+              setUtteranceEndCount((c) => c + 1)
             } else {
               interim = interim ? `${interim} ${txt}` : txt
             }
@@ -489,6 +498,9 @@ export function useVoiceFlow({
           throw new Error('Web Audio API unavailable in this browser.')
         }
         const ctx = new AudioCtx()
+        if (ctx.state === 'suspended') {
+          await ctx.resume().catch(() => {})
+        }
         audioCtxRef.current = ctx
         const source = ctx.createMediaStreamSource(stream)
         const analyser = ctx.createAnalyser()
@@ -592,6 +604,9 @@ export function useVoiceFlow({
             const nextInterim = typeof msg.interim === 'string' ? msg.interim : ''
             interimRef.current = nextInterim
             setInterimText(nextInterim)
+            if (msg.utterance_end === true) {
+              setUtteranceEndCount((c) => c + 1)
+            }
             break
           }
           case 'final': {
@@ -652,6 +667,7 @@ export function useVoiceFlow({
     bins,
     interimText,
     committedWordCount,
+    utteranceEndCount,
     latencyMs,
     transport,
     providerLabel,

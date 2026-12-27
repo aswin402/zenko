@@ -390,9 +390,14 @@ export function VoiceMicButton({
     )
   }
 
-  // Breeze Murmur (`@breeze/murmur`): serene acoustic murmur pill with concentric soft halo & cosine waveform
+  // Breeze Murmur (`@breeze/murmur`): serene acoustic murmur pill with concentric soft halo & live waveform
   if (normalizedVariant === 'breeze_murmur') {
-    const murmurBars = deterministicWaveArray(9, elapsedMs / 400)
+    const murmurBars = previewRecording
+      ? deterministicWaveArray(9, elapsedMs / 400)
+      : Array.from({ length: 9 }, (_, i) => {
+          const idx = Math.floor((i / 9) * activeBins.length)
+          return activeBins[idx] ?? 0.28
+        })
     return (
       <div
         className="inline-flex items-center gap-1"
@@ -442,22 +447,12 @@ export function VoiceMicButton({
                 >
                   {murmurBars.map((amp, i) => {
                     const bell = Math.sin(((i + 0.5) / murmurBars.length) * Math.PI)
-                    const hPx = Math.max(3, Math.round((4 + amp * 11) * (0.45 + bell * 0.65)))
+                    const scale = Math.max(0.22, Math.min(1, (0.25 + amp * 0.85) * (0.55 + bell * 0.55)))
                     return (
-                      <motion.span
+                      <span
                         key={i}
-                        className="w-[2px] rounded-full bg-[var(--accent)]"
-                        animate={
-                          reduce
-                            ? { height: hPx }
-                            : { height: [Math.max(3, hPx * 0.55), hPx, Math.max(3, hPx * 0.65)] }
-                        }
-                        transition={{
-                          duration: 0.72 + (i % 3) * 0.14,
-                          repeat: Infinity,
-                          ease: 'easeInOut',
-                          delay: i * 0.04,
-                        }}
+                        className="h-full w-[2px] origin-center rounded-full bg-[var(--accent)] transition-transform duration-100 will-change-transform motion-reduce:transition-none"
+                        style={{ transform: `scaleY(${scale.toFixed(3)})` }}
                       />
                     )
                   })}

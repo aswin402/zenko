@@ -489,6 +489,7 @@ pub async fn transcribe_live_pcm_window(
                 mime_type: "audio/wav".into(),
                 filename: "live_flow.wav".into(),
                 provider_override: Some(provider_id.to_string()),
+                model_override: None,
                 language_override: Some(language.to_string()),
                 models_root: Some(models_root),
             };

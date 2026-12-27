@@ -8,6 +8,7 @@ import {
   transcribeAudioBlob,
   type VoiceConfigState,
 } from '@/lib/voice'
+import { bargeInStopAll } from '@/lib/voice-bus'
 
 export type VoiceRecorderPhase =
   | 'idle'
@@ -434,6 +435,7 @@ export function useVoiceRecorder({
   const submitReview = useCallback(async () => {
     if (!review) return
     const blob = review.blob
+    bargeInStopAll()
     const cfg = await loadVoiceConfig()
     revokeReviewUrl()
     setReview(null)
@@ -443,6 +445,7 @@ export function useVoiceRecorder({
 
   const start = useCallback(async () => {
     if (disabled || phase === 'recording' || phase === 'paused' || phase === 'transcribing') return
+    bargeInStopAll()
     const cfg = await loadVoiceConfig()
     revokeReviewUrl()
     setReview(null)
@@ -544,6 +547,9 @@ export function useVoiceRecorder({
           window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
         if (AudioCtx) {
           const ctx = new AudioCtx()
+          if (ctx.state === 'suspended') {
+            await ctx.resume().catch(() => {})
+          }
           const source = ctx.createMediaStreamSource(stream)
           const analyser = ctx.createAnalyser()
           analyser.fftSize = 128

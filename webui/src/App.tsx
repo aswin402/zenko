@@ -161,6 +161,11 @@ const RightWidgetSidebar = lazy(() =>
     default: m.RightWidgetSidebar,
   })),
 )
+const LiveVoiceOverlay = lazy(() =>
+  import('@/components/chat/voice/LiveVoiceOverlay').then((m) => ({
+    default: m.LiveVoiceOverlay,
+  })),
+)
 
 const AppearanceStudio = lazy(() =>
   import('@/components/views/AppearanceStudio').then((m) => ({ default: m.AppearanceStudio })),
@@ -436,6 +441,7 @@ export default function App() {
     reason: string
   } | null>(null)
   const [toasts, setToasts] = useState<ToastItem[]>([])
+  const [liveVoiceOpen, setLiveVoiceOpen] = useState(false)
   const [personaGreeting, setPersonaGreeting] = useState<PersonaGreetingSnapshot | null>(null)
   const [isSessionLoading, setIsSessionLoading] = useState(false)
 
@@ -787,6 +793,9 @@ export default function App() {
           toast('App Zoom · 100%', 'info')
           return next
         })
+      } else if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'v') {
+        e.preventDefault()
+        setLiveVoiceOpen((o) => !o)
       } else if (e.key === 'Escape') {
         setCmdKOpen(false)
         setQuickCustomizerOpen(false)
@@ -2485,6 +2494,7 @@ export default function App() {
               drawerData={composerDrawerData}
               attachments={composerAttachments}
               onAttachmentsChange={setComposerAttachments}
+              onOpenLiveVoice={() => setLiveVoiceOpen(true)}
               onNotify={toast}
               onSend={() => sendMessage()}
               onStop={async () => {
@@ -2861,6 +2871,49 @@ export default function App() {
               >
                 {promptComposerNode}
               </div>
+            ) : null}
+
+            {liveVoiceOpen ? (
+              <Suspense fallback={null}>
+                {(() => {
+                  const lastAssistant = [...events]
+                    .reverse()
+                    .find(
+                      (ev) =>
+                        ev.role === 'assistant' &&
+                        ev.kind === 'message' &&
+                        typeof ev.content_json?.text === 'string' &&
+                        Boolean(ev.content_json.text.trim()),
+                    )
+                  const latestAssistantText = isRunning
+                    ? liveText
+                    : (typeof lastAssistant?.content_json?.text === 'string'
+                        ? lastAssistant.content_json.text
+                        : '') ||
+                      liveText ||
+                      ''
+                  const latestAssistantKey = lastAssistant?.id || (isRunning ? 'live' : '')
+                  return (
+                    <LiveVoiceOverlay
+                      open={liveVoiceOpen}
+                      onClose={() => setLiveVoiceOpen(false)}
+                      isAgentRunning={isRunning}
+                      latestAssistantText={latestAssistantText}
+                      latestAssistantKey={latestAssistantKey}
+                      onSubmitTurn={(spoken) => {
+                        void sendMessage(spoken)
+                      }}
+                      onStopAgent={() => {
+                        if (!activeSessionId) return
+                        void api(`/api/sessions/${encodeURIComponent(activeSessionId)}/stop`, {
+                          method: 'POST',
+                        }).catch(() => {})
+                      }}
+                      onNotify={toast}
+                    />
+                  )
+                })()}
+              </Suspense>
             ) : null}
           </div>
           )

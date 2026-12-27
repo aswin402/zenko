@@ -165,6 +165,8 @@ export function TtsSettingsPanel({
   const [loadError, setLoadError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
+  const [testingModelId, setTestingModelId] = useState<string | null>(null)
+  const [modelBenchMs, setModelBenchMs] = useState<Record<string, number>>({})
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
   const [unloading, setUnloading] = useState(false)
   const audioRef = useRef<HTMLAudioElement | null>(null)
@@ -254,24 +256,36 @@ export function TtsSettingsPanel({
     }
   }
 
-  const handleTest = async () => {
-    setTesting(true)
+  const handleTest = async (overrideModelId?: string) => {
+    const targetModelId = overrideModelId || (activeProviderId === 'native_rust' ? cfg.active_local_tts_model : undefined)
+    if (overrideModelId) setTestingModelId(overrideModelId)
+    else setTesting(true)
     const sample = 'Hello! Zenko speech synthesis is ready.'
+    const started = performance.now()
     try {
+      const targetModel = overrideModelId ? models.find((m) => m.id === overrideModelId) : undefined
       const url = await synthesizeWithZenkoVoice(sample, {
-        provider: sanitizeTtsProvider(cfg.tts_provider),
+        provider: overrideModelId ? 'native_rust' : sanitizeTtsProvider(cfg.tts_provider),
+        modelId: targetModelId,
+        voice: targetModel?.default_voice || undefined,
         rate: cfg.tts_rate,
       })
+      const ms = Math.round(performance.now() - started)
+      if (targetModelId) {
+        setModelBenchMs((prev) => ({ ...prev, [targetModelId]: ms }))
+      }
       if (audioRef.current) audioRef.current.pause()
       const el = new Audio(url)
       audioRef.current = el
       el.onended = () => URL.revokeObjectURL(url)
       await el.play()
+      toast(`Synthesized in ${ms} ms`, 'success')
       void refresh()
     } catch (e: any) {
       toast(e?.message || 'TTS test failed', 'error')
     } finally {
-      setTesting(false)
+      if (overrideModelId) setTestingModelId(null)
+      else setTesting(false)
     }
   }
 
@@ -335,15 +349,22 @@ export function TtsSettingsPanel({
 
   const activeProviderId = sanitizeTtsProvider(cfg.tts_provider)
   const isNative = activeProviderId === 'native_rust'
+  const activeLocalModel = models.find((m) => m.id === cfg.active_local_tts_model) || models[0]
+  const activeLocalVoices =
+    activeLocalModel?.voices && activeLocalModel.voices.length > 0
+      ? activeLocalModel.voices
+      : kokoroVoices
   const isKokoroVoice = isNative || activeProviderId === 'local_server'
   const onlineModels = ONLINE_TTS_MODELS[activeProviderId] || []
   const onlineVoices = ONLINE_TTS_VOICES[activeProviderId]
   const tamilVoices = edgeVoices.filter((v) => v.lang === 'ta')
   const voiceList: ReadonlyArray<VoiceEdgeVoiceInfo> = onlineVoices
     ? onlineVoices
-    : isKokoroVoice && kokoroVoices.length > 0
-      ? kokoroVoices
-      : edgeVoices.filter((v) => v.lang === 'en')
+    : isNative && activeLocalVoices.length > 0
+      ? activeLocalVoices
+      : isKokoroVoice && kokoroVoices.length > 0
+        ? kokoroVoices
+        : edgeVoices.filter((v) => v.lang === 'en')
   const selectedVoice = voiceList.some((v) => v.id === cfg.tts_voice_en)
     ? cfg.tts_voice_en
     : voiceList[0]?.id || cfg.tts_voice_en
@@ -507,7 +528,10 @@ export function TtsSettingsPanel({
                 step={0.05}
                 value={cfg.tts_rate || 1}
                 onChange={(e) => setCfg((c) => ({ ...c, tts_rate: Number(e.target.value) }))}
-                onMouseUp={(e) =>
+                onPointerUp={(e) =>
+                  void patch({ tts_rate: Number((e.target as HTMLInputElement).value) })
+                }
+                onKeyUp={(e) =>
                   void patch({ tts_rate: Number((e.target as HTMLInputElement).value) })
                 }
                 className="mt-1 w-full accent-[var(--accent)]"
@@ -530,7 +554,7 @@ export function TtsSettingsPanel({
 
       {isNative ? (
         <SettingsGroup
-          title="Local Rust Model"
+          title="Local Models (Rust · ONNX · GGUF)"
           action={
             <div className="w-48">
               <ZenkoSelect
@@ -550,19 +574,30 @@ export function TtsSettingsPanel({
             <div className="divide-y divide-[var(--border)]">
               {models.map((m) => {
                 const busy = downloadingId === m.id
+                const isTestingThis = testingModelId === m.id
+                const selected = cfg.active_local_tts_model === m.id
+                const benchMs = modelBenchMs[m.id]
                 return (
                   <div
                     key={m.id}
-                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                    className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3 ${
+                      selected ? 'bg-[color-mix(in_srgb,var(--accent)_6%,var(--card))]' : ''
+                    }`}
                   >
-                    <div className="flex min-w-0 flex-col gap-0.5">
+                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-[12.5px] font-medium text-[var(--fg)]">{m.label}</span>
+                        {m.quant ? <SettingsBadge label={m.quant} tone="neutral" /> : null}
                         <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]">
                           {m.size_label} · {m.ram_label}
                         </span>
                         {m.installed ? (
                           <SettingsBadge label={formatVoiceBytes(m.size_on_disk_bytes)} tone="accent" />
+                        ) : null}
+                        {benchMs !== undefined ? (
+                          <span className="font-mono text-[10.5px] tabular-nums text-[var(--accent)]">
+                            {benchMs} ms
+                          </span>
                         ) : null}
                       </div>
                       <span className="text-[11.5px] text-[var(--muted)]">{m.notes}</span>
@@ -578,13 +613,50 @@ export function TtsSettingsPanel({
                         <ExternalLink size={12} />
                       </a>
                       {m.installed ? (
-                        <button
-                          type="button"
-                          onClick={() => void handleDelete(m.id)}
-                          className="z-btn z-btn-secondary z-btn-sm"
-                        >
-                          <Trash2 size={11.5} /> Remove
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            disabled={testingModelId !== null || testing}
+                            onClick={() => void handleTest(m.id)}
+                            className="z-btn z-btn-ghost z-btn-sm"
+                            title="Synthesize a test sample with this model"
+                          >
+                            {isTestingThis ? (
+                              <Loader2 size={11.5} className="animate-spin" />
+                            ) : (
+                              <Play size={11.5} />
+                            )}
+                            <span>Test</span>
+                          </button>
+                          {selected ? (
+                            <SettingsBadge label="Active" tone="accent" />
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextVoice =
+                                  m.voices && m.voices.some((v) => v.id === cfg.tts_voice_en)
+                                    ? cfg.tts_voice_en
+                                    : m.default_voice || cfg.tts_voice_en
+                                void patch({
+                                  active_local_tts_model: m.id,
+                                  tts_voice_en: nextVoice,
+                                })
+                              }}
+                              className="z-btn z-btn-secondary z-btn-sm"
+                            >
+                              Use
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(m.id)}
+                            className="z-btn z-btn-ghost z-btn-icon h-7 w-7 text-[var(--muted)] hover:text-[var(--fg)]"
+                            title="Remove"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </>
                       ) : (
                         <button
                           type="button"

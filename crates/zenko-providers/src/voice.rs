@@ -56,6 +56,7 @@ fn secret_str(opt: &Option<Zeroizing<String>>) -> Option<&str> {
 pub struct TtsRequest {
     pub text: String,
     pub provider_override: Option<String>,
+    pub model_override: Option<String>,
     pub voice_override: Option<String>,
     pub rate_override: Option<f32>,
     pub models_root: Option<PathBuf>,
@@ -75,6 +76,7 @@ pub struct SttRequest {
     pub mime_type: String,
     pub filename: String,
     pub provider_override: Option<String>,
+    pub model_override: Option<String>,
     pub language_override: Option<String>,
     pub models_root: Option<PathBuf>,
 }
@@ -287,8 +289,15 @@ pub async fn synthesize_speech(
     match provider {
         "native_rust" => {
             let models_root = req.models_root.clone().ok_or_else(|| {
-                ZenkoError::Provider("models_root required for built-in Rust TTS".into())
+                ZenkoError::Provider("models_root required for built-in local TTS".into())
             })?;
+            let model_id = req
+                .model_override
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&cfg.active_local_tts_model)
+                .to_string();
             let voice = req
                 .voice_override
                 .as_deref()
@@ -298,7 +307,7 @@ pub async fn synthesize_speech(
                 .to_string();
             synthesize_native_tts(
                 models_root,
-                cfg.active_local_tts_model.clone(),
+                model_id,
                 clean,
                 voice,
                 rate,
@@ -1143,11 +1152,18 @@ pub async fn transcribe_audio(
     match provider {
         "native_rust" => {
             let models_root = req.models_root.clone().ok_or_else(|| {
-                ZenkoError::Provider("models_root required for built-in Rust STT".into())
+                ZenkoError::Provider("models_root required for built-in local STT".into())
             })?;
+            let model_id = req
+                .model_override
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&cfg.active_local_stt_model)
+                .to_string();
             transcribe_native_stt(
                 models_root,
-                cfg.active_local_stt_model.clone(),
+                model_id,
                 req.audio_bytes.clone(),
                 cfg.stt_idle_unload_secs,
             )

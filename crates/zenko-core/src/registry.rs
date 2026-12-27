@@ -9,15 +9,17 @@ use crate::{
     CodeMinimalismMode, ConciseMode, MINIMALISM_BLOAT_HINT_NET_LOC_FULL,
     VAULT_KEY_CARTESIA_VOICE, VAULT_KEY_DEEPGRAM_VOICE, VAULT_KEY_ELEVENLABS_VOICE,
     VAULT_KEY_GEMINI_VOICE, VAULT_KEY_GROQ_VOICE, VAULT_KEY_SARVAM_VOICE,
-    VAULT_KEY_VOICE_CUSTOM, VOICE_INPUT_MODE_LIVE_FLOW, VOICE_INPUT_MODE_RECORDER,
+    VAULT_KEY_VOICE_CUSTOM, VOICE_CHOTU_DEFAULT_VOICE, VOICE_INPUT_MODE_LIVE_FLOW,
+    VOICE_INPUT_MODE_RECORDER, VOICE_KITTEN_DEFAULT_VOICE, VOICE_KOKORO_DEFAULT_VOICE,
     VOICE_LIVE_ENDPOINT_SILENCE_MS, VOICE_LIVE_FRAME_SAMPLES, VOICE_LIVE_MAX_WINDOW_SAMPLES,
-    VOICE_LIVE_STEP_SAMPLES_CLOUD, VOICE_LIVE_STEP_SAMPLES_LOCAL, VOICE_TTS_CHUNK_CHARS_GROQ,
+    VOICE_LIVE_STEP_SAMPLES_CLOUD, VOICE_LIVE_STEP_SAMPLES_LOCAL, VOICE_NEUTTS_DEFAULT_VOICE,
+    VOICE_PHONON_DEFAULT_VOICE, VOICE_TTS_CHUNK_CHARS_GROQ,
     VOICE_TTS_CHUNK_CHARS_LOCAL_HTTP, VOICE_TTS_CHUNK_CHARS_LOCAL_STREAM,
     VOICE_TTS_CHUNK_CHARS_OPENAI, VOICE_TTS_CHUNK_CHARS_SARVAM, VOICE_TTS_CHUNK_CHARS_STANDARD,
     VOICE_TTS_CLOUD_CONCURRENCY, VOICE_TTS_CLOUD_FAST_CONCURRENCY, VOICE_TTS_CLOUD_PREFETCH,
     VOICE_TTS_FIRST_CHUNK_CHARS, VOICE_TTS_FIRST_CHUNK_CHARS_GROQ,
     VOICE_TTS_FIRST_CHUNK_CHARS_LOCAL, VOICE_TTS_LOCAL_CONCURRENCY, VOICE_TTS_LOCAL_PREFETCH,
-    VOICE_TTS_MAX_CACHE_BYTES, VOICE_TTS_PARAGRAPH_PAUSE_MS,
+    VOICE_TTS_MAX_CACHE_BYTES, VOICE_TTS_PARAGRAPH_PAUSE_MS, VOICE_ZONOS3_DEFAULT_VOICE,
     MINIMALISM_BLOAT_HINT_NET_LOC_LITE, MINIMALISM_BLOAT_HINT_NET_LOC_ULTRA,
     MINIMALISM_BLOAT_HINT_NEW_FILES_FULL, MINIMALISM_BLOAT_HINT_NEW_FILES_LITE,
     MINIMALISM_BLOAT_HINT_NEW_FILES_ULTRA, SUBAGENT_ROLE_CUSTOM, SUBAGENT_ROLE_DRAFTER,
@@ -4053,10 +4055,27 @@ pub struct VoiceLocalModelFile {
     pub url: &'static str,
 }
 
+/// Declarative inference backend for a locally installed STT/TTS model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceLocalEngine {
+    CandleKokoro,
+    CandleWhisper,
+    OnnxMoonshine,
+    OnnxChotu,
+    OnnxKitten,
+    OnnxKokoro,
+    OnnxNeuTts,
+    CliPhonon,
+    CliZonos3,
+}
+
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct VoiceLocalModelDescriptor {
     pub id: &'static str,
     pub kind: &'static str,
+    pub engine: VoiceLocalEngine,
+    pub quant: &'static str,
     pub label: &'static str,
     pub repo_id: &'static str,
     pub hf_url: &'static str,
@@ -4064,6 +4083,9 @@ pub struct VoiceLocalModelDescriptor {
     pub size_label: &'static str,
     pub ram_label: &'static str,
     pub languages: &'static str,
+    pub default_voice: &'static str,
+    pub voices: &'static [VoiceEdgeVoiceDescriptor],
+    pub supports_streaming: bool,
     pub recommended_badge: &'static str,
     pub notes: &'static str,
 }
@@ -4071,14 +4093,14 @@ pub struct VoiceLocalModelDescriptor {
 pub const VOICE_TTS_PROVIDER_REGISTRY: &[VoiceProviderDescriptor] = &[
     VoiceProviderDescriptor {
         id: "native_rust",
-        label: "Built-in Rust (Candle)",
+        label: "Built-in Local (Rust · ONNX · GGUF)",
         badge: "Offline · Zero Python",
-        description: "In-process pure-Rust Kokoro-82M neural synthesis on CPU with zero Python, zero espeak-ng, and idle RAM unload.",
+        description: "In-process pure-Rust Candle, ONNX Runtime & native GGUF TTS (Kokoro-82M, Chotu-TTS, Kitten-TTS-2, Phonon-31M, NeuTTS-2E, ZONOS3-Mini) with idle RAM unload.",
         needs_api_key: false,
         vault_slot: "",
         supports_english: true,
-        supports_tamil: false,
-        free_tier_note: "100% offline inside Zenko binary",
+        supports_tamil: true,
+        free_tier_note: "100% offline local Q4/INT4/INT8 models",
     },
     VoiceProviderDescriptor {
         id: "edge_tts",
@@ -4184,14 +4206,14 @@ pub const VOICE_TTS_PROVIDER_REGISTRY: &[VoiceProviderDescriptor] = &[
 pub const VOICE_STT_PROVIDER_REGISTRY: &[VoiceProviderDescriptor] = &[
     VoiceProviderDescriptor {
         id: "native_rust",
-        label: "Built-in Rust (Candle)",
-        badge: "Offline · 24–42 MB",
-        description: "In-process pure-Rust Whisper EN (Q8/Q4 GGUF or Safetensors) on CPU with zero Python, zero FFmpeg, and idle RAM unload.",
+        label: "Built-in Local (Rust · ONNX · GGUF)",
+        badge: "Offline · 24–56 MB",
+        description: "In-process Moonshine-Tiny Q4 ONNX & Candle Whisper EN (Q4/Q8 GGUF) on CPU with zero Python, zero FFmpeg, and idle RAM unload.",
         needs_api_key: false,
         vault_slot: "",
         supports_english: true,
         supports_tamil: false,
-        free_tier_note: "100% offline inside Zenko binary",
+        free_tier_note: "100% offline local Q4/Q8 models",
     },
     VoiceProviderDescriptor {
         id: "browser",
@@ -4402,6 +4424,60 @@ pub const VOICE_KOKORO_VOICES: &[VoiceEdgeVoiceDescriptor] = &[
     VoiceEdgeVoiceDescriptor { id: "bm_george", label: "George (UK)", lang: "en", gender: "Male" },
 ];
 
+pub const VOICE_CHOTU_VOICES: &[VoiceEdgeVoiceDescriptor] = &[
+    VoiceEdgeVoiceDescriptor { id: "af_heart", label: "Heart (US)", lang: "en", gender: "Female" },
+    VoiceEdgeVoiceDescriptor { id: "am_fenrir", label: "Fenrir (US)", lang: "en", gender: "Male" },
+    VoiceEdgeVoiceDescriptor { id: "am_michael", label: "Michael (US)", lang: "en", gender: "Male" },
+    VoiceEdgeVoiceDescriptor { id: "af_bella", label: "Bella (US)", lang: "en", gender: "Female" },
+    VoiceEdgeVoiceDescriptor { id: "am_adam", label: "Adam (US)", lang: "en", gender: "Male" },
+    VoiceEdgeVoiceDescriptor { id: "bf_emma", label: "Emma (UK)", lang: "en", gender: "Female" },
+    VoiceEdgeVoiceDescriptor { id: "bm_lewis", label: "Lewis (UK)", lang: "en", gender: "Male" },
+    VoiceEdgeVoiceDescriptor { id: "af_nicole", label: "Nicole (US)", lang: "en", gender: "Female" },
+];
+
+pub const VOICE_KITTEN_VOICES: &[VoiceEdgeVoiceDescriptor] = &[
+    VoiceEdgeVoiceDescriptor { id: "eleanor", label: "Eleanor (Historian)", lang: "en", gender: "Female" },
+    VoiceEdgeVoiceDescriptor { id: "serena", label: "Serena (Calm)", lang: "en", gender: "Female" },
+    VoiceEdgeVoiceDescriptor { id: "grace", label: "Grace (Warm)", lang: "en", gender: "Female" },
+    VoiceEdgeVoiceDescriptor { id: "iris", label: "Iris (Soft)", lang: "en", gender: "Female" },
+    VoiceEdgeVoiceDescriptor { id: "martha", label: "Martha (Radio)", lang: "en", gender: "Female" },
+    VoiceEdgeVoiceDescriptor { id: "diana", label: "Diana (Crisp)", lang: "en", gender: "Female" },
+    VoiceEdgeVoiceDescriptor { id: "edith", label: "Edith (Gentle)", lang: "en", gender: "Female" },
+    VoiceEdgeVoiceDescriptor { id: "danny", label: "Danny (Podcast)", lang: "en", gender: "Male" },
+    VoiceEdgeVoiceDescriptor { id: "max", label: "Max (Energetic)", lang: "en", gender: "Male" },
+    VoiceEdgeVoiceDescriptor { id: "vincent", label: "Vincent (Calm)", lang: "en", gender: "Male" },
+    VoiceEdgeVoiceDescriptor { id: "otis", label: "Otis (Deep)", lang: "en", gender: "Male" },
+];
+
+pub const VOICE_PHONON_VOICES: &[VoiceEdgeVoiceDescriptor] = &[
+    VoiceEdgeVoiceDescriptor { id: "default", label: "Phonon Default (EN)", lang: "en", gender: "Neutral" },
+];
+
+pub const VOICE_NEUTTS_VOICES: &[VoiceEdgeVoiceDescriptor] = &[
+    VoiceEdgeVoiceDescriptor { id: "emily", label: "Emily (Neutral)", lang: "en", gender: "Female" },
+    VoiceEdgeVoiceDescriptor { id: "emily:happy", label: "Emily (Happy)", lang: "en", gender: "Female" },
+    VoiceEdgeVoiceDescriptor { id: "emily:sad", label: "Emily (Sad)", lang: "en", gender: "Female" },
+    VoiceEdgeVoiceDescriptor { id: "emily:surprised", label: "Emily (Surprised)", lang: "en", gender: "Female" },
+    VoiceEdgeVoiceDescriptor { id: "paul", label: "Paul (Neutral)", lang: "en", gender: "Male" },
+    VoiceEdgeVoiceDescriptor { id: "paul:happy", label: "Paul (Happy)", lang: "en", gender: "Male" },
+    VoiceEdgeVoiceDescriptor { id: "paul:angry", label: "Paul (Angry)", lang: "en", gender: "Male" },
+    VoiceEdgeVoiceDescriptor { id: "sophie", label: "Sophie (Neutral)", lang: "en", gender: "Female" },
+    VoiceEdgeVoiceDescriptor { id: "sophie:happy", label: "Sophie (Happy)", lang: "en", gender: "Female" },
+    VoiceEdgeVoiceDescriptor { id: "steven", label: "Steven (Neutral)", lang: "en", gender: "Male" },
+    VoiceEdgeVoiceDescriptor { id: "steven:surprised", label: "Steven (Surprised)", lang: "en", gender: "Male" },
+];
+
+pub const VOICE_ZONOS3_VOICES: &[VoiceEdgeVoiceDescriptor] = &[
+    VoiceEdgeVoiceDescriptor { id: "Savannah_en-American_F_1", label: "Savannah (US)", lang: "en", gender: "Female" },
+    VoiceEdgeVoiceDescriptor { id: "Imogen_en-British_F_1", label: "Imogen (UK)", lang: "en", gender: "Female" },
+    VoiceEdgeVoiceDescriptor { id: "Rupert_en-British_M_1", label: "Rupert (UK)", lang: "en", gender: "Male" },
+    VoiceEdgeVoiceDescriptor { id: "Jett_en-energetic_M_1", label: "Jett (Energetic)", lang: "en", gender: "Male" },
+    VoiceEdgeVoiceDescriptor { id: "Cillian_en-Irish_M_1", label: "Cillian (Irish)", lang: "en", gender: "Male" },
+    VoiceEdgeVoiceDescriptor { id: "Willow_en-asrm_F_1", label: "Willow (Soft)", lang: "en", gender: "Female" },
+    VoiceEdgeVoiceDescriptor { id: "Thaddeus_en-announcervoice_M_1", label: "Thaddeus (Narrator)", lang: "en", gender: "Male" },
+    VoiceEdgeVoiceDescriptor { id: "Sakura_en-anime_F_1", label: "Sakura (Bright)", lang: "en", gender: "Female" },
+];
+
 const KOKORO_CANDLE_FILES: &[VoiceLocalModelFile] = &[
     VoiceLocalModelFile {
         relative_path: "config.json",
@@ -4442,6 +4518,199 @@ const KOKORO_CANDLE_FILES: &[VoiceLocalModelFile] = &[
     VoiceLocalModelFile {
         relative_path: "voices/bm_george.pt",
         url: "https://huggingface.co/hexgrad/Kokoro-82M/resolve/main/voices/bm_george.pt",
+    },
+];
+
+const KOKORO_ONNX_Q4_FILES: &[VoiceLocalModelFile] = &[
+    VoiceLocalModelFile {
+        relative_path: "config.json",
+        url: "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/config.json",
+    },
+    VoiceLocalModelFile {
+        relative_path: "tokenizer.json",
+        url: "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/tokenizer.json",
+    },
+    VoiceLocalModelFile {
+        relative_path: "model.onnx",
+        url: "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/onnx/model_q4f16.onnx",
+    },
+    VoiceLocalModelFile {
+        relative_path: "voices/af_heart.bin",
+        url: "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/voices/af_heart.bin",
+    },
+    VoiceLocalModelFile {
+        relative_path: "voices/af_bella.bin",
+        url: "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/voices/af_bella.bin",
+    },
+    VoiceLocalModelFile {
+        relative_path: "voices/af_sarah.bin",
+        url: "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/voices/af_sarah.bin",
+    },
+    VoiceLocalModelFile {
+        relative_path: "voices/af_nova.bin",
+        url: "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/voices/af_nova.bin",
+    },
+    VoiceLocalModelFile {
+        relative_path: "voices/am_michael.bin",
+        url: "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/voices/am_michael.bin",
+    },
+    VoiceLocalModelFile {
+        relative_path: "voices/am_adam.bin",
+        url: "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/voices/am_adam.bin",
+    },
+    VoiceLocalModelFile {
+        relative_path: "voices/bf_emma.bin",
+        url: "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/voices/bf_emma.bin",
+    },
+    VoiceLocalModelFile {
+        relative_path: "voices/bm_george.bin",
+        url: "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/voices/bm_george.bin",
+    },
+];
+
+const CHOTU_TTS_INT8_FILES: &[VoiceLocalModelFile] = &[
+    VoiceLocalModelFile {
+        relative_path: "config.json",
+        url: "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/main/config.json",
+    },
+    VoiceLocalModelFile {
+        relative_path: "vocab.json",
+        url: "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/main/vocab.json",
+    },
+    VoiceLocalModelFile {
+        relative_path: "model.onnx",
+        url: "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/main/chotu_tts_v0_3_int8_mm.onnx",
+    },
+    VoiceLocalModelFile {
+        relative_path: "voices/af_heart.bin",
+        url: "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/main/voices/af_heart.bin",
+    },
+    VoiceLocalModelFile {
+        relative_path: "voices/af_bella.bin",
+        url: "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/main/voices/af_bella.bin",
+    },
+    VoiceLocalModelFile {
+        relative_path: "voices/af_nicole.bin",
+        url: "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/main/voices/af_nicole.bin",
+    },
+    VoiceLocalModelFile {
+        relative_path: "voices/am_adam.bin",
+        url: "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/main/voices/am_adam.bin",
+    },
+    VoiceLocalModelFile {
+        relative_path: "voices/am_fenrir.bin",
+        url: "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/main/voices/am_fenrir.bin",
+    },
+    VoiceLocalModelFile {
+        relative_path: "voices/am_michael.bin",
+        url: "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/main/voices/am_michael.bin",
+    },
+    VoiceLocalModelFile {
+        relative_path: "voices/bf_emma.bin",
+        url: "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/main/voices/bf_emma.bin",
+    },
+    VoiceLocalModelFile {
+        relative_path: "voices/bm_lewis.bin",
+        url: "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/main/voices/bm_lewis.bin",
+    },
+];
+
+const KITTEN_TTS_2_MINI_INT4_FILES: &[VoiceLocalModelFile] = &[
+    VoiceLocalModelFile {
+        relative_path: "config.json",
+        url: "https://huggingface.co/KittenML/kitten-tts-2-mini/resolve/main/config.json",
+    },
+    VoiceLocalModelFile {
+        relative_path: "vocab.json",
+        url: "https://huggingface.co/KittenML/kitten-tts-2-mini/resolve/main/vocab.json",
+    },
+    VoiceLocalModelFile {
+        relative_path: "model.onnx",
+        url: "https://huggingface.co/KittenML/kitten-tts-2-mini/resolve/main/kitten_tts_2_mini_int4.onnx",
+    },
+    VoiceLocalModelFile {
+        relative_path: "voices_en.npz",
+        url: "https://huggingface.co/KittenML/kitten-tts-2-mini/resolve/main/voices_en.npz",
+    },
+    VoiceLocalModelFile {
+        relative_path: "g2p/cmu_misaki_us.json",
+        url: "https://huggingface.co/KittenML/kitten-tts-2-mini/resolve/main/g2p/cmu_misaki_us.json",
+    },
+];
+
+const PHONON_31M_EN_Q4K_FILES: &[VoiceLocalModelFile] = &[
+    VoiceLocalModelFile {
+        relative_path: "config.json",
+        url: "https://huggingface.co/gradium/phonon-31m-en/resolve/main/config.json",
+    },
+    VoiceLocalModelFile {
+        relative_path: "model.q4k.gguf",
+        url: "https://huggingface.co/gradium/phonon-31m-en/resolve/main/model.q4k.gguf",
+    },
+    VoiceLocalModelFile {
+        relative_path: "default-voice.safetensors",
+        url: "https://huggingface.co/gradium/phonon-31m-en/resolve/main/default-voice.safetensors",
+    },
+    VoiceLocalModelFile {
+        relative_path: "tokenizer.model",
+        url: "https://huggingface.co/gradium/phonon-31m-en/resolve/main/tokenizer.model",
+    },
+    VoiceLocalModelFile {
+        relative_path: "tokenizer.json",
+        url: "https://huggingface.co/gradium/phonon-31m-en/resolve/main/tokenizer.json",
+    },
+];
+
+const NEUTTS_2E_INT8_FILES: &[VoiceLocalModelFile] = &[
+    VoiceLocalModelFile {
+        relative_path: "config.json",
+        url: "https://huggingface.co/Danny-Dasilva/neutts-2e-onnx/resolve/main/config.json",
+    },
+    VoiceLocalModelFile {
+        relative_path: "tokenizer.json",
+        url: "https://huggingface.co/Danny-Dasilva/neutts-2e-onnx/resolve/main/tokenizer.json",
+    },
+    VoiceLocalModelFile {
+        relative_path: "neutts.json",
+        url: "https://huggingface.co/KitsuMate/neutts-2e-onnx/resolve/main/neutts.json",
+    },
+    VoiceLocalModelFile {
+        relative_path: "backbone.onnx",
+        url: "https://huggingface.co/Danny-Dasilva/neutts-2e-onnx/resolve/main/model_int8.onnx",
+    },
+    VoiceLocalModelFile {
+        relative_path: "codec_decoder.onnx",
+        url: "https://huggingface.co/aoiandroid/neuphonic-neucodec-onnx-decoder-int8-mirror/resolve/main/model.onnx",
+    },
+];
+
+const ZONOS3_MINI_Q4_FILES: &[VoiceLocalModelFile] = &[
+    VoiceLocalModelFile {
+        relative_path: "ZONOS3-Mini-AD-Q4_K_M.gguf",
+        url: "https://huggingface.co/AtomicChat/ZONOS3-Mini-GGUF/resolve/main/ZONOS3-Mini-AD-Q4_K_M.gguf",
+    },
+    VoiceLocalModelFile {
+        relative_path: "mmproj-ZONOS3-Mini-F32.gguf",
+        url: "https://huggingface.co/ggml-org/ZONOS3-Mini-GGUF/resolve/main/mmproj-ZONOS3-Mini-F32.gguf",
+    },
+];
+
+const MOONSHINE_TINY_Q4_FILES: &[VoiceLocalModelFile] = &[
+    VoiceLocalModelFile {
+        relative_path: "config.json",
+        url: "https://huggingface.co/onnx-community/moonshine-tiny-ONNX/resolve/main/config.json",
+    },
+    VoiceLocalModelFile {
+        relative_path: "tokenizer.json",
+        url: "https://huggingface.co/onnx-community/moonshine-tiny-ONNX/resolve/main/tokenizer.json",
+    },
+    VoiceLocalModelFile {
+        relative_path: "encoder_model.onnx",
+        url: "https://huggingface.co/onnx-community/moonshine-tiny-ONNX/resolve/main/onnx/encoder_model_q4.onnx",
+    },
+    VoiceLocalModelFile {
+        relative_path: "decoder_model_merged.onnx",
+        url: "https://huggingface.co/onnx-community/moonshine-tiny-ONNX/resolve/main/onnx/decoder_model_merged_q4.onnx",
     },
 ];
 
@@ -4492,8 +4761,64 @@ const WHISPER_BASE_EN_FILES: &[VoiceLocalModelFile] = &[
 
 pub const VOICE_LOCAL_MODEL_CATALOG: &[VoiceLocalModelDescriptor] = &[
     VoiceLocalModelDescriptor {
+        id: "chotu-tts-v0.3-int8",
+        kind: "tts",
+        engine: VoiceLocalEngine::OnnxChotu,
+        quant: "INT8",
+        label: "Chotu-TTS v0.3 (INT8 ONNX · 1.2 MB)",
+        repo_id: "KingNish/Chotu-TTS-v0.3",
+        hf_url: "https://huggingface.co/KingNish/Chotu-TTS-v0.3",
+        files: CHOTU_TTS_INT8_FILES,
+        size_label: "~1.2 MB",
+        ram_label: "~45 MB RAM",
+        languages: "English (8 Voices)",
+        default_voice: VOICE_CHOTU_DEFAULT_VOICE,
+        voices: VOICE_CHOTU_VOICES,
+        supports_streaming: true,
+        recommended_badge: "Fastest · 5 ms TTFA · 110× RT",
+        notes: "792K-param duplex streaming TTS (Apache 2.0) running in-process via ONNX Runtime + pure-Rust G2P.",
+    },
+    VoiceLocalModelDescriptor {
+        id: "kitten-tts-2-mini-int4",
+        kind: "tts",
+        engine: VoiceLocalEngine::OnnxKitten,
+        quant: "INT4 (Q4)",
+        label: "Kitten-TTS-2 Mini (INT4 Q4 ONNX)",
+        repo_id: "KittenML/kitten-tts-2-mini",
+        hf_url: "https://huggingface.co/KittenML/kitten-tts-2-mini",
+        files: KITTEN_TTS_2_MINI_INT4_FILES,
+        size_label: "~54 MB",
+        ram_label: "~160 MB RAM",
+        languages: "English (11 Voices)",
+        default_voice: VOICE_KITTEN_DEFAULT_VOICE,
+        voices: VOICE_KITTEN_VOICES,
+        supports_streaming: true,
+        recommended_badge: "Q4 · Expressive · Compact",
+        notes: "82M Kitten-TTS-2 Mini quantized to true INT4/Q4 ONNX running natively in-process at 24 kHz.",
+    },
+    VoiceLocalModelDescriptor {
+        id: "kokoro-82m-onnx-q4",
+        kind: "tts",
+        engine: VoiceLocalEngine::OnnxKokoro,
+        quant: "Q4F16",
+        label: "Kokoro-82M (Q4F16 ONNX)",
+        repo_id: "onnx-community/Kokoro-82M-v1.0-ONNX",
+        hf_url: "https://huggingface.co/hexgrad/Kokoro-82M",
+        files: KOKORO_ONNX_Q4_FILES,
+        size_label: "~152 MB",
+        ram_label: "~240 MB RAM",
+        languages: "English (8 Voices)",
+        default_voice: VOICE_KOKORO_DEFAULT_VOICE,
+        voices: VOICE_KOKORO_VOICES,
+        supports_streaming: true,
+        recommended_badge: "Q4 · Crisp Natural English",
+        notes: "Quantized Q4F16 Kokoro-82M ONNX running in-process via ONNX Runtime + pure-Rust G2P (half the footprint of F32).",
+    },
+    VoiceLocalModelDescriptor {
         id: "kokoro-82m-candle",
         kind: "tts",
+        engine: VoiceLocalEngine::CandleKokoro,
+        quant: "F32",
         label: "Kokoro-82M (Pure-Rust Candle)",
         repo_id: "hexgrad/Kokoro-82M",
         hf_url: "https://huggingface.co/hexgrad/Kokoro-82M",
@@ -4501,12 +4826,89 @@ pub const VOICE_LOCAL_MODEL_CATALOG: &[VoiceLocalModelDescriptor] = &[
         size_label: "~330 MB",
         ram_label: "~450 MB RAM",
         languages: "English (8 Voices)",
-        recommended_badge: "Recommended · Pure Rust",
-        notes: "Apache 2.0 StyleTTS2/ISTFTNet running natively inside Zenko with pure-Rust G2P (zero espeak-ng, zero Python).",
+        default_voice: VOICE_KOKORO_DEFAULT_VOICE,
+        voices: VOICE_KOKORO_VOICES,
+        supports_streaming: true,
+        recommended_badge: "Pure Rust · Zero Shared Libs",
+        notes: "Apache 2.0 StyleTTS2/ISTFTNet running natively inside Zenko with pure-Rust Candle + G2P.",
+    },
+    VoiceLocalModelDescriptor {
+        id: "phonon-31m-en-q4k",
+        kind: "tts",
+        engine: VoiceLocalEngine::CliPhonon,
+        quant: "Q4K",
+        label: "Gradium Phonon-31M EN (Q4K GGUF)",
+        repo_id: "gradium/phonon-31m-en",
+        hf_url: "https://huggingface.co/gradium/phonon-31m-en",
+        files: PHONON_31M_EN_Q4K_FILES,
+        size_label: "~53 MB",
+        ram_label: "~150 MB RAM",
+        languages: "English",
+        default_voice: VOICE_PHONON_DEFAULT_VOICE,
+        voices: VOICE_PHONON_VOICES,
+        supports_streaming: false,
+        recommended_badge: "Q4K · Flow-Matching Mimi",
+        notes: "31M flow-matching transformer + Mimi codec (Apache 2.0) running via native Rust `ptts` binary on CPU.",
+    },
+    VoiceLocalModelDescriptor {
+        id: "neutts-2e-int8",
+        kind: "tts",
+        engine: VoiceLocalEngine::OnnxNeuTts,
+        quant: "INT8",
+        label: "Neuphonic NeuTTS-2E (Emotional INT8 ONNX)",
+        repo_id: "neuphonic/neutts-2e",
+        hf_url: "https://huggingface.co/neuphonic/neutts-2e",
+        files: NEUTTS_2E_INT8_FILES,
+        size_label: "~654 MB",
+        ram_label: "~780 MB RAM",
+        languages: "English (4 Speakers · 7 Emotions)",
+        default_voice: VOICE_NEUTTS_DEFAULT_VOICE,
+        voices: VOICE_NEUTTS_VOICES,
+        supports_streaming: false,
+        recommended_badge: "Emotional · 4 Speakers",
+        notes: "Expressive on-device NeuTTS-2E LM + NeuCodec INT8 decoder running natively in-process via ONNX Runtime.",
+    },
+    VoiceLocalModelDescriptor {
+        id: "zonos3-mini-q4",
+        kind: "tts",
+        engine: VoiceLocalEngine::CliZonos3,
+        quant: "Q4_K_M",
+        label: "Zyphra ZONOS3-Mini (AD-Q4_K_M GGUF)",
+        repo_id: "AtomicChat/ZONOS3-Mini-GGUF",
+        hf_url: "https://huggingface.co/Zyphra/ZONOS3-Mini",
+        files: ZONOS3_MINI_Q4_FILES,
+        size_label: "~1.55 GB",
+        ram_label: "~1.8 GB RAM",
+        languages: "43 Languages (EN, TA, HI, DE, FR, JA…)",
+        default_voice: VOICE_ZONOS3_DEFAULT_VOICE,
+        voices: VOICE_ZONOS3_VOICES,
+        supports_streaming: false,
+        recommended_badge: "Q4_K_M · 43 Languages · 44.1 kHz",
+        notes: "100M-active MoE TTS + 44.1 kHz ZAC codec running natively via `llama-tts` (GGML, zero Python).",
+    },
+    VoiceLocalModelDescriptor {
+        id: "moonshine-tiny-q4",
+        kind: "stt",
+        engine: VoiceLocalEngine::OnnxMoonshine,
+        quant: "Q4",
+        label: "Moonshine Tiny (Q4 ONNX)",
+        repo_id: "onnx-community/moonshine-tiny-ONNX",
+        hf_url: "https://huggingface.co/UsefulSensors/moonshine-tiny",
+        files: MOONSHINE_TINY_Q4_FILES,
+        size_label: "~56 MB",
+        ram_label: "~130 MB RAM",
+        languages: "English",
+        default_voice: "",
+        voices: &[],
+        supports_streaming: true,
+        recommended_badge: "Recommended · Q4 · Fast Live STT",
+        notes: "27M edge ASR with variable-length raw PCM encoder (no 30s pad) — ideal for ultra-snappy Wispr-style live dictation.",
     },
     VoiceLocalModelDescriptor {
         id: "whisper-tiny-en-q8",
         kind: "stt",
+        engine: VoiceLocalEngine::CandleWhisper,
+        quant: "Q8_0",
         label: "Whisper Tiny EN (Q8_0 GGUF)",
         repo_id: "lmz/candle-whisper",
         hf_url: "https://huggingface.co/lmz/candle-whisper",
@@ -4514,12 +4916,17 @@ pub const VOICE_LOCAL_MODEL_CATALOG: &[VoiceLocalModelDescriptor] = &[
         size_label: "~42 MB",
         ram_label: "~140 MB RAM",
         languages: "English",
-        recommended_badge: "Recommended · Tiny & Stable",
+        default_voice: "",
+        voices: &[],
+        supports_streaming: true,
+        recommended_badge: "Tiny & Stable · Pure Rust",
         notes: "39M Q8_0 quantized English Whisper running natively in Candle with crisp accuracy and fast CPU inference.",
     },
     VoiceLocalModelDescriptor {
         id: "whisper-tiny-en-q4",
         kind: "stt",
+        engine: VoiceLocalEngine::CandleWhisper,
+        quant: "Q4_0",
         label: "Whisper Tiny EN (Q4_0 GGUF)",
         repo_id: "lmz/candle-whisper",
         hf_url: "https://huggingface.co/lmz/candle-whisper",
@@ -4527,12 +4934,17 @@ pub const VOICE_LOCAL_MODEL_CATALOG: &[VoiceLocalModelDescriptor] = &[
         size_label: "~24 MB",
         ram_label: "~95 MB RAM",
         languages: "English",
+        default_voice: "",
+        voices: &[],
+        supports_streaming: true,
         recommended_badge: "Ultra-Tiny (24 MB)",
         notes: "Smallest pure-Rust Candle English STT checkpoint for ultra-low RAM and disk footprint.",
     },
     VoiceLocalModelDescriptor {
         id: "whisper-base-en",
         kind: "stt",
+        engine: VoiceLocalEngine::CandleWhisper,
+        quant: "F32",
         label: "Whisper Base EN (Safetensors)",
         repo_id: "openai/whisper-base.en",
         hf_url: "https://huggingface.co/openai/whisper-base.en",
@@ -4540,6 +4952,9 @@ pub const VOICE_LOCAL_MODEL_CATALOG: &[VoiceLocalModelDescriptor] = &[
         size_label: "~145 MB",
         ram_label: "~310 MB RAM",
         languages: "English",
+        default_voice: "",
+        voices: &[],
+        supports_streaming: true,
         recommended_badge: "Higher Accuracy EN",
         notes: "74M English Whisper for stronger accuracy on accented or technical speech, 100% pure Rust.",
     },

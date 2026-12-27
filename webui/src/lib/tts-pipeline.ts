@@ -17,6 +17,16 @@ const ZKTS_FRAME_HEADER_BYTES = 8
 const ZKTS_FLAG_FINAL = 1
 const ZKTS_STREAM_CONTENT_TYPE = 'application/vnd.zenko.tts-stream'
 const SCHEDULE_LEAD_SECS = 0.02
+const FADE_OUT_SECS = 0.04
+
+/** Providers whose remote API ignores `rate` and always renders at 1.0× speed. */
+const BACKEND_IGNORES_RATE_PROVIDERS: ReadonlySet<string> = new Set([
+  'gemini',
+  'groq',
+  'cartesia',
+  'elevenlabs',
+  'deepgram',
+])
 
 /* -------------------------------------------------------------------------------------------------
  * Public types
@@ -351,8 +361,12 @@ export class AdaptiveTtsPlayer {
   private readonly totalChars: number
 
   private audioCtx: AudioContext | null = null
+  private masterGain: GainNode | null = null
+  private outputAnalyser: AnalyserNode | null = null
+  private analyserFreqBuf: Uint8Array<ArrayBuffer> | null = null
   private status: TtsPipelineStatus = 'idle'
   private readonly synthRate: number
+  private readonly backendAppliedRate: number
   private rate: number
   private runToken = 0
   private playCursor = 0
@@ -375,6 +389,8 @@ export class AdaptiveTtsPlayer {
     this.voice = config.voice
     const initialRate = Math.max(0.5, Math.min(2.0, config.rate || 1))
     this.synthRate = initialRate
+    this.backendAppliedRate =
+      config.provider && BACKEND_IGNORES_RATE_PROVIDERS.has(config.provider) ? 1 : initialRate
     this.rate = initialRate
     this.customSynthesize = config.customSynthesize
     this.callbacks = config.callbacks
@@ -383,7 +399,7 @@ export class AdaptiveTtsPlayer {
   }
 
   private get effectivePlaybackRate(): number {
-    return Math.max(0.25, Math.min(4.0, this.rate / this.synthRate))
+    return Math.max(0.25, Math.min(4.0, this.rate / this.backendAppliedRate))
   }
 
   private get resolvedTotalDuration(): number | undefined {
@@ -415,8 +431,43 @@ export class AdaptiveTtsPlayer {
     if (!Ctor) {
       throw new Error('Web Audio API is unavailable in this browser.')
     }
-    this.audioCtx = new Ctor()
-    return this.audioCtx
+    const ctx = new Ctor()
+    const gain = ctx.createGain()
+    gain.gain.value = 1
+    const analyser = ctx.createAnalyser()
+    analyser.fftSize = 64
+    analyser.smoothingTimeConstant = 0.72
+    gain.connect(analyser)
+    analyser.connect(ctx.destination)
+    this.audioCtx = ctx
+    this.masterGain = gain
+    this.outputAnalyser = analyser
+    this.analyserFreqBuf = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount))
+    return ctx
+  }
+
+  /**
+   * Samples live WebAudio FFT output amplitude (`0..1`) across `binCount` speech bands
+   * so Read Aloud equalizers and the Live Voice Orb react directly to actual audio.
+   */
+  getOutputLevels(binCount = 5): number[] {
+    const analyser = this.outputAnalyser
+    const buf = this.analyserFreqBuf
+    if (!analyser || !buf || this.status !== 'playing') {
+      return Array.from({ length: binCount }, () => 0.16)
+    }
+    analyser.getByteFrequencyData(buf)
+    const usable = Math.max(1, Math.floor(buf.length * 0.75))
+    const out: number[] = []
+    for (let i = 0; i < binCount; i++) {
+      const start = Math.floor((i / binCount) * usable)
+      const end = Math.max(start + 1, Math.floor(((i + 1) / binCount) * usable))
+      let sum = 0
+      for (let j = start; j < end; j++) sum += buf[j]
+      const norm = sum / ((end - start) * 255)
+      out.push(Math.min(1, Math.max(0.18, Math.pow(norm, 0.72) * 1.35)))
+    }
+    return out
   }
 
   private storeInCache(chunkIndex: number, entry: CachedChunkAudio) {
@@ -482,7 +533,45 @@ export class AdaptiveTtsPlayer {
     }
 
     if (token !== this.runToken) return
+    if (this.masterGain) {
+      this.masterGain.gain.cancelScheduledValues(ctx.currentTime)
+      this.masterGain.gain.setValueAtTime(1, ctx.currentTime)
+    }
     this.playbackOriginCtxTime = ctx.currentTime
+    this.nextScheduleCtxTime = ctx.currentTime + SCHEDULE_LEAD_SECS
+    this.setStatus('loading')
+    this.startProgressLoop()
+    this.pumpScheduler(token)
+  }
+
+  /** Jumps forward/backward by `delta` planned chunks (sentence-aligned skip) without audio clicks. */
+  async seekSentence(delta: number): Promise<void> {
+    if (this.chunks.length === 0) return
+    const currentIdx = Math.max(0, Math.min(this.chunks.length - 1, this.playCursor - 1))
+    let activeChunkIdx = currentIdx
+    if (this.audioCtx && this.activeSources.size > 0) {
+      const now = this.audioCtx.currentTime
+      for (const entry of this.activeSources) {
+        if (now >= entry.startCtxTime && now <= entry.startCtxTime + entry.durationSecs) {
+          activeChunkIdx = entry.chunkIndex
+          break
+        }
+      }
+    }
+    const targetIdx = Math.max(0, Math.min(this.chunks.length - 1, activeChunkIdx + delta))
+    this.abortAndClearActive(false)
+    const token = ++this.runToken
+    this.playCursor = targetIdx
+    this.completedChars = this.chunks[targetIdx]?.charOffset ?? 0
+    const ctx = this.ensureAudioContext()
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => {})
+    }
+    if (token !== this.runToken) return
+    if (this.masterGain) {
+      this.masterGain.gain.cancelScheduledValues(ctx.currentTime)
+      this.masterGain.gain.setValueAtTime(1, ctx.currentTime)
+    }
     this.nextScheduleCtxTime = ctx.currentTime + SCHEDULE_LEAD_SECS
     this.setStatus('loading')
     this.startProgressLoop()
@@ -498,9 +587,9 @@ export class AdaptiveTtsPlayer {
     this.setStatus('paused')
   }
 
-  stop() {
+  stop(smoothFade = false) {
     this.runToken++
-    this.abortAndClearActive()
+    this.abortAndClearActive(smoothFade)
     this.playCursor = 0
     this.completedChars = 0
     this.lastReportedSentence = -1
@@ -534,22 +623,51 @@ export class AdaptiveTtsPlayer {
 
   dispose() {
     this.runToken++
-    this.abortAndClearActive()
+    this.abortAndClearActive(false)
     this.clearCache()
     if (this.audioCtx && this.audioCtx.state !== 'closed') {
       void this.audioCtx.close().catch(() => {})
     }
     this.audioCtx = null
+    this.masterGain = null
+    this.outputAnalyser = null
+    this.analyserFreqBuf = null
   }
 
-  private abortAndClearActive() {
+  private abortAndClearActive(smoothFade = false) {
     this.stopProgressLoop()
     for (const ctrl of this.inFlight.values()) {
       ctrl.abort()
     }
     this.inFlight.clear()
     this.streamingChunks.clear()
-    for (const entry of this.activeSources) {
+
+    const ctx = this.audioCtx
+    const gain = this.masterGain
+    const toStop = Array.from(this.activeSources)
+    this.activeSources.clear()
+
+    if (smoothFade && ctx && gain && ctx.state === 'running' && toStop.length > 0) {
+      const now = ctx.currentTime
+      try {
+        gain.gain.cancelScheduledValues(now)
+        gain.gain.setValueAtTime(Math.max(0.001, gain.gain.value), now)
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + FADE_OUT_SECS)
+      } catch {
+        // ignore gain ramp errors
+      }
+      for (const entry of toStop) {
+        entry.node.onended = null
+        try {
+          entry.node.stop(now + FADE_OUT_SECS + 0.005)
+        } catch {
+          // ignore
+        }
+      }
+      return
+    }
+
+    for (const entry of toStop) {
       try {
         entry.node.onended = null
         entry.node.stop()
@@ -558,7 +676,6 @@ export class AdaptiveTtsPlayer {
         // ignore already stopped
       }
     }
-    this.activeSources.clear()
   }
 
   private fail(message: string) {
@@ -612,11 +729,14 @@ export class AdaptiveTtsPlayer {
       : this.completedChars
     const progress =
       this.totalChars > 0 ? Math.max(0, Math.min(1, spokenChars / this.totalChars)) : 0
-    const sentenceIndex = activeEntry
-      ? activeEntry.sentenceStart
-      : this.playCursor < this.chunks.length
-        ? this.chunks[this.playCursor].sentenceStart
-        : this.lastReportedSentence
+    let sentenceIndex = this.lastReportedSentence
+    if (activeEntry) {
+      const chunk = this.chunks[activeEntry.chunkIndex]
+      const span = chunk ? Math.max(0, chunk.sentenceEnd - chunk.sentenceStart) : 0
+      sentenceIndex = activeEntry.sentenceStart + Math.min(span, Math.floor(activeFrac * (span + 1)))
+    } else if (this.playCursor < this.chunks.length) {
+      sentenceIndex = this.chunks[this.playCursor].sentenceStart
+    }
 
     this.lastReportedSentence = sentenceIndex
     this.callbacks.onProgress({
@@ -725,7 +845,7 @@ export class AdaptiveTtsPlayer {
     const playbackRatio = this.effectivePlaybackRate
     source.buffer = buffer
     source.playbackRate.value = playbackRatio
-    source.connect(ctx.destination)
+    source.connect(this.masterGain ?? ctx.destination)
 
     const lead = pauseBeforeMs / 1000
     const startAt = Math.max(ctx.currentTime + SCHEDULE_LEAD_SECS, this.nextScheduleCtxTime + lead)
@@ -775,6 +895,7 @@ export class AdaptiveTtsPlayer {
     const frames: DecodedPcmFrame[] = []
     let totalBytes = 0
     let totalDuration = 0
+    let consumedWeight = 0
     let frameIndex = 0
 
     try {
@@ -798,18 +919,20 @@ export class AdaptiveTtsPlayer {
             totalBytes += frame.byteLength
             totalDuration += frame.buffer.duration
             const pauseAfter = frame.isFinal ? chunk.pauseAfterMs : 0
-            const approxShare = frame.isFinal
-              ? Math.max(1, chunk.charWeight / Math.max(1, frameIndex + 1))
-              : Math.max(1, Math.round(chunk.charWeight * 0.35))
+            const remaining = Math.max(1, chunk.charWeight - consumedWeight)
+            const share = frame.isFinal
+              ? remaining
+              : Math.min(remaining, Math.max(1, Math.round(chunk.charWeight * 0.28)))
             this.scheduleAudioBuffer(
               token,
               chunk,
               frame.buffer,
               frame.pauseBeforeMs,
               pauseAfter,
-              chunk.charOffset,
-              approxShare,
+              chunk.charOffset + consumedWeight,
+              share,
             )
+            consumedWeight = Math.min(chunk.charWeight, consumedWeight + share)
             frameIndex++
           },
           controller.signal,

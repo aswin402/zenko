@@ -1211,10 +1211,55 @@ pub const VOICE_EDGE_SEC_MS_GEC_VERSION: &str = "1-130.0.2849.68";
 pub const VOICE_MAX_TTS_CHARS: usize = 4_000;
 pub const VOICE_MAX_STT_AUDIO_BYTES: usize = 16 * 1024 * 1024;
 pub const VOICE_HTTP_TIMEOUT_SECS: u64 = 45;
-pub const VOICE_MAX_MODEL_DOWNLOAD_BYTES: u64 = 600 * 1024 * 1024;
-/// Native Kokoro-82M progressive token chunking & incremental binary PCM stream protocol constants.
+pub const VOICE_MAX_MODEL_DOWNLOAD_BYTES: u64 = 1_500 * 1024 * 1024;
+/// Native local STT/TTS model identifiers, runtime candidates & progressive PCM stream constants.
 pub const VOICE_KOKORO_DEFAULT_MODEL_ID: &str = "kokoro-82m-candle";
+pub const VOICE_KOKORO_ONNX_DEFAULT_MODEL_ID: &str = "kokoro-82m-onnx-q4";
+pub const VOICE_CHOTU_DEFAULT_MODEL_ID: &str = "chotu-tts-v0.3-int8";
+pub const VOICE_KITTEN_DEFAULT_MODEL_ID: &str = "kitten-tts-2-mini-int4";
+pub const VOICE_PHONON_DEFAULT_MODEL_ID: &str = "phonon-31m-en-q4k";
+pub const VOICE_NEUTTS_DEFAULT_MODEL_ID: &str = "neutts-2e-int8";
+pub const VOICE_ZONOS3_DEFAULT_MODEL_ID: &str = "zonos3-mini-q4";
+pub const VOICE_MOONSHINE_DEFAULT_MODEL_ID: &str = "moonshine-tiny-q4";
+pub const VOICE_WHISPER_DEFAULT_MODEL_ID: &str = "whisper-tiny-en-q4";
 pub const VOICE_KOKORO_DEFAULT_VOICE: &str = "af_heart";
+pub const VOICE_CHOTU_DEFAULT_VOICE: &str = "af_heart";
+pub const VOICE_KITTEN_DEFAULT_VOICE: &str = "eleanor";
+pub const VOICE_PHONON_DEFAULT_VOICE: &str = "default";
+pub const VOICE_NEUTTS_DEFAULT_VOICE: &str = "emily";
+pub const VOICE_ZONOS3_DEFAULT_VOICE: &str = "Savannah_en-American_F_1";
+pub const VOICE_CHOTU_SAMPLE_RATE: u32 = 24_000;
+pub const VOICE_KITTEN_SAMPLE_RATE: u32 = 24_000;
+pub const VOICE_KOKORO_ONNX_SAMPLE_RATE: u32 = 24_000;
+pub const VOICE_NEUTTS_SAMPLE_RATE: u32 = 24_000;
+pub const VOICE_MOONSHINE_SAMPLE_RATE: usize = 16_000;
+pub const VOICE_MOONSHINE_BOS_TOKEN_ID: i64 = 1;
+pub const VOICE_MOONSHINE_EOS_TOKEN_ID: i64 = 2;
+pub const VOICE_MOONSHINE_NUM_LAYERS: usize = 6;
+pub const VOICE_MOONSHINE_NUM_HEADS: usize = 8;
+pub const VOICE_MOONSHINE_HEAD_DIM: usize = 36;
+pub const VOICE_CHOTU_VOICE_DIM: usize = 224;
+pub const VOICE_CHOTU_FIRST_CHUNK: usize = 2;
+pub const VOICE_CHOTU_LOOKAHEAD: usize = 2;
+pub const VOICE_CHOTU_CHUNK_GROWTH: usize = 8;
+pub const VOICE_CLI_TTS_TIMEOUT_SECS: u64 = 120;
+/// Dynamic ONNX Runtime shared library search paths (zero static binary bloat, zero Python).
+pub const VOICE_ONNX_RUNTIME_LIB_CANDIDATES: &[&str] = &[
+    "/usr/lib/x86_64-linux-gnu/libonnxruntime.so.1.23.2",
+    "/usr/lib/x86_64-linux-gnu/libonnxruntime.so.1.23",
+    "/usr/lib/x86_64-linux-gnu/libonnxruntime.so.1",
+    "/usr/lib/x86_64-linux-gnu/libonnxruntime.so",
+    "/usr/local/lib/libonnxruntime.so",
+    "/opt/homebrew/lib/libonnxruntime.dylib",
+    "libonnxruntime.so",
+];
+/// Relative-to-HOME and PATH candidate locations for native Rust `ptts` and `llama-tts` binaries.
+pub const VOICE_PTTS_HOME_CANDIDATES: &[&str] = &[".local/bin/ptts", ".zenko/models/voice/_bin/ptts"];
+pub const VOICE_LLAMA_TTS_HOME_CANDIDATES: &[&str] = &[
+    ".local/bin/llama-tts",
+    "llama.cpp/build/bin/llama-tts",
+    ".zenko/models/voice/_bin/llama-tts",
+];
 pub const VOICE_KOKORO_FIRST_CHUNK_MAX_TOKENS: usize = 96;
 pub const VOICE_KOKORO_MAX_CHUNK_TOKENS: usize = 260;
 pub const VOICE_KOKORO_INTER_CHUNK_PAUSE_MS: u16 = 83;

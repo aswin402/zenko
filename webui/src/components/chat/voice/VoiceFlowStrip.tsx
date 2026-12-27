@@ -73,10 +73,10 @@ export function VoiceFlowStrip({
         <span
           key={idx}
           className={cn(
-            'w-[2px] rounded-full transition-[height,background-color] duration-100 motion-reduce:transition-none',
+            'h-full w-[2px] origin-center rounded-full transition-[transform,background-color] duration-100 will-change-transform motion-reduce:transition-none',
             flow.speaking ? 'bg-[var(--accent)]' : 'bg-[var(--muted)]/55',
           )}
-          style={{ height: `${Math.round(Math.max(22, Math.min(100, val * 100)))}%` }}
+          style={{ transform: `scaleY(${Math.max(0.22, Math.min(1, val)).toFixed(3)})` }}
         />
       ))}
     </span>
@@ -227,10 +227,10 @@ export function VoiceFlowStrip({
             <span
               key={idx}
               className={cn(
-                'w-[2.5px] shrink-0 rounded-full transition-[height,background-color] duration-100 motion-reduce:transition-none',
+                'h-full w-[2.5px] shrink-0 origin-center rounded-full transition-[transform,background-color] duration-100 will-change-transform motion-reduce:transition-none',
                 flow.speaking ? 'bg-[var(--accent)]' : 'bg-[var(--fg)]/45',
               )}
-              style={{ height: `${Math.round(Math.max(18, Math.min(100, val * 100)))}%` }}
+              style={{ transform: `scaleY(${Math.max(0.18, Math.min(1, val)).toFixed(3)})` }}
             />
           ))}
         </span>

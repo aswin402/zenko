@@ -69,6 +69,8 @@ fn build_local_models_status(cfg: &zenko_core::ZenkoConfig) -> Vec<Value> {
             json!({
                 "id": m.id,
                 "kind": m.kind,
+                "engine": m.engine,
+                "quant": m.quant,
                 "label": m.label,
                 "repo_id": m.repo_id,
                 "hf_url": m.hf_url,
@@ -77,6 +79,9 @@ fn build_local_models_status(cfg: &zenko_core::ZenkoConfig) -> Vec<Value> {
                 "size_label": m.size_label,
                 "ram_label": m.ram_label,
                 "languages": m.languages,
+                "default_voice": m.default_voice,
+                "voices": m.voices,
+                "supports_streaming": m.supports_streaming,
                 "recommended_badge": m.recommended_badge,
                 "notes": m.notes,
                 "installed": installed,
@@ -89,11 +94,12 @@ fn build_local_models_status(cfg: &zenko_core::ZenkoConfig) -> Vec<Value> {
 
 fn current_native_status(cfg: &zenko_core::ZenkoConfig) -> Value {
     let root = voice_models_root(cfg);
-    let status = native_voice_status(
+    let mut status = native_voice_status(
         &root,
         &cfg.voice.active_local_tts_model,
         &cfg.voice.active_local_stt_model,
     );
+    status.idle_unload_secs = cfg.voice.tts_idle_unload_secs;
     json!(status)
 }
 
@@ -323,6 +329,8 @@ pub struct VoiceTtsReq {
     #[serde(default)]
     pub provider: Option<String>,
     #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
     pub voice: Option<String>,
     #[serde(default)]
     pub rate: Option<f32>,
@@ -337,6 +345,7 @@ pub async fn api_voice_tts(
     let tts_req = TtsRequest {
         text: req.text,
         provider_override: req.provider,
+        model_override: req.model_id,
         voice_override: req.voice,
         rate_override: req.rate,
         models_root: Some(voice_models_root(&cfg)),
@@ -376,6 +385,19 @@ pub async fn api_voice_tts_stream(
     );
     match resolved_provider.as_str() {
         "native_rust" => {
+            let active_model_id = req
+                .model_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&cfg.voice.active_local_tts_model)
+                .to_string();
+            let supports_stream = find_voice_local_model(&active_model_id)
+                .map(|m| m.supports_streaming)
+                .unwrap_or(true);
+            if !supports_stream {
+                return api_voice_tts(State(state), Json(req)).await;
+            }
             let clean = strip_markdown_for_speech(&req.text);
             if clean.is_empty() {
                 return (
@@ -394,7 +416,7 @@ pub async fn api_voice_tts_stream(
             let rate = req.rate.unwrap_or(cfg.voice.tts_rate).clamp(0.5, 2.0);
             match synthesize_native_tts_stream(
                 voice_models_root(&cfg),
-                cfg.voice.active_local_tts_model.clone(),
+                active_model_id,
                 clean,
                 voice,
                 rate,
@@ -438,6 +460,8 @@ pub struct VoiceSttReq {
     #[serde(default)]
     pub provider: Option<String>,
     #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
     pub language: Option<String>,
 }
 
@@ -477,6 +501,7 @@ pub async fn api_voice_stt(
         mime_type: req.mime_type,
         filename: req.filename,
         provider_override: req.provider,
+        model_override: req.model_id,
         language_override: req.language,
         models_root: Some(voice_models_root(&cfg)),
     };
@@ -542,10 +567,23 @@ pub async fn api_download_voice_model(
         }
     };
 
+    let hf_token = std::env::var("HF_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
     let mut total_written = 0u64;
     for file_entry in model.files {
         let final_path = dest_dir.join(file_entry.relative_path);
         if let Ok(meta) = tokio::fs::metadata(&final_path).await
+            && meta.len() > 0
+        {
+            total_written = total_written.saturating_add(meta.len());
+            continue;
+        }
+        // Skip re-downloading Pickle `.pth` if Zenko already converted it to mmap `.safetensors`.
+        if file_entry.relative_path == "kokoro-v1_0.pth"
+            && let Ok(meta) = tokio::fs::metadata(dest_dir.join("kokoro-v1_0.safetensors")).await
             && meta.len() > 0
         {
             total_written = total_written.saturating_add(meta.len());
@@ -562,7 +600,11 @@ pub async fn api_download_voice_model(
         }
 
         let tmp_path = final_path.with_extension("part");
-        let resp = match client.get(file_entry.url).send().await {
+        let mut req_builder = client.get(file_entry.url);
+        if let Some(tok) = hf_token.as_deref() {
+            req_builder = req_builder.bearer_auth(tok);
+        }
+        let resp = match req_builder.send().await {
             Ok(r) if r.status().is_success() => r,
             Ok(r) => {
                 return (

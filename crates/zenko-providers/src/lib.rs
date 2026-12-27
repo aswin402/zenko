@@ -1,10 +1,13 @@
 pub mod anthropic;
+pub mod cli_voice;
 pub mod client;
 pub mod dialect;
 pub mod discovery;
 pub mod live_stt;
 pub mod native_voice;
 pub mod oauth;
+pub mod onnx_runtime;
+pub mod onnx_voice;
 pub mod responses;
 pub mod schema;
 pub mod sse;
