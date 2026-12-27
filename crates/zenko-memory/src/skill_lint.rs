@@ -4,13 +4,14 @@
 
 use crate::algorithms::tokenize_terms;
 use crate::snapshot::SkillDoc;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use zenko_core::{
     MEMORY_INJECTION_BLOCKED_TAGS, SKILL_LINT_MAX_DESC_CHARS, SKILL_LINT_MAX_FINDINGS_PER_SKILL,
     SKILL_LINT_MAX_TOKENS_WARN, SKILL_LINT_MIN_DESC_CHARS, SKILL_LINT_TRIGGER_JACCARD_THRESHOLD,
-    SKILL_MATCH_IGNORED_TERMS, SKILL_OVERLAP_CATALOG_WARN_THRESHOLD, SkillLintCode,
-    SkillLintFinding, SkillLintSeverity, SkillOverlapRecommendation, SkillStatus,
-    ZPOWERS_META_SKILL_SLUG, resolve_tool_name_alias,
+    SKILL_MATCH_IGNORED_TERMS, SKILL_OVERLAP_CATALOG_WARN_THRESHOLD, SkillCatalogOverlapPair,
+    SkillLintCode, SkillLintFinding, SkillLintSeverity, SkillOverlapRecommendation,
+    SkillOverlapReport, SkillSecurityReport, SkillStatus, ZPOWERS_META_SKILL_SLUG,
+    resolve_tool_name_alias,
 };
 
 fn trigger_token_set(raw: &str) -> BTreeSet<String> {
@@ -48,6 +49,15 @@ pub fn lint_skill(
     target: &SkillDoc,
     all_skills: &[SkillDoc],
     known_tools: Option<&BTreeSet<String>>,
+) -> Vec<SkillLintFinding> {
+    lint_skill_with_overlaps(target, all_skills, known_tools, None)
+}
+
+fn lint_skill_with_overlaps(
+    target: &SkillDoc,
+    all_skills: &[SkillDoc],
+    known_tools: Option<&BTreeSet<String>>,
+    precomputed_overlaps: Option<&[SkillCatalogOverlapPair]>,
 ) -> Vec<SkillLintFinding> {
     let mut findings: Vec<SkillLintFinding> = Vec::new();
     let slug = target.slug.clone();
@@ -191,15 +201,21 @@ pub fn lint_skill(
     }
 
     // 6. Tier-2 inter-skill semantic overlap detection (catches redundant body guidance even
-    // when `triggers[]` strings are disjoint).
-    for pair in crate::skill_overlap::find_overlapping_skills_for(
-        target,
-        all_skills,
-        SKILL_OVERLAP_CATALOG_WARN_THRESHOLD,
-    )
-    .into_iter()
-    .take(2)
-    {
+    // when `triggers[]` strings are disjoint). Reuses precomputed catalog pairs when available
+    // (`O(N^2)` once for the whole catalog instead of `O(N^3)` per-skill refingerprinting).
+    let computed_pairs;
+    let overlap_pairs: &[SkillCatalogOverlapPair] = match precomputed_overlaps {
+        Some(slice) => slice,
+        None => {
+            computed_pairs = crate::skill_overlap::find_overlapping_skills_for(
+                target,
+                all_skills,
+                SKILL_OVERLAP_CATALOG_WARN_THRESHOLD,
+            );
+            &computed_pairs
+        }
+    };
+    for pair in overlap_pairs.iter().take(2) {
         let shared = match pair.shared_terms.is_empty() {
             true => String::new(),
             false => format!(" (shared: {})", pair.shared_terms.join(", ")),
@@ -257,9 +273,44 @@ pub fn lint_all_skills(
     skills: &[SkillDoc],
     known_tools: Option<&BTreeSet<String>>,
 ) -> Vec<SkillLintFinding> {
+    lint_all_skills_with_overlap(skills, known_tools, None)
+}
+
+/// O(N^2) catalog linter that computes or reuses a single `SkillOverlapReport` once instead of
+/// re-fingerprinting all skills N times (`O(N^3)`).
+pub fn lint_all_skills_with_overlap(
+    skills: &[SkillDoc],
+    known_tools: Option<&BTreeSet<String>>,
+    precomputed_report: Option<&SkillOverlapReport>,
+) -> Vec<SkillLintFinding> {
+    let owned_report;
+    let report = match precomputed_report {
+        Some(r) => r,
+        None => {
+            owned_report = crate::skill_overlap::analyze_skill_catalog_overlap(skills);
+            &owned_report
+        }
+    };
+    let mut pairs_by_slug: HashMap<String, Vec<SkillCatalogOverlapPair>> = HashMap::new();
+    for pair in &report.catalog_overlaps {
+        pairs_by_slug
+            .entry(pair.slug_a.to_ascii_lowercase())
+            .or_default()
+            .push(pair.clone());
+        pairs_by_slug
+            .entry(pair.slug_b.to_ascii_lowercase())
+            .or_default()
+            .push(SkillCatalogOverlapPair {
+                slug_a: pair.slug_b.clone(),
+                slug_b: pair.slug_a.clone(),
+                ..pair.clone()
+            });
+    }
     let mut all = Vec::new();
     for sk in skills {
-        all.extend(lint_skill(sk, skills, known_tools));
+        let key = sk.slug.to_ascii_lowercase();
+        let slice = pairs_by_slug.get(&key).map(Vec::as_slice).unwrap_or(&[]);
+        all.extend(lint_skill_with_overlaps(sk, skills, known_tools, Some(slice)));
     }
     all
 }
@@ -277,6 +328,19 @@ pub fn score_skill_quality(
         target,
         target.source_dir.as_deref().map(std::path::Path::new),
     );
+    score_skill_quality_with_precomputed(target, &findings, &sec, conflict_report, min_threshold)
+}
+
+/// Evaluates `target` against `SKILL_QUALITY_RUBRIC` reusing already-computed lint findings and
+/// security scan results (eliminating duplicate O(N^2) linting and filesystem scanning in
+/// `skill_health_report`).
+pub fn score_skill_quality_with_precomputed(
+    target: &SkillDoc,
+    findings: &[SkillLintFinding],
+    sec: &SkillSecurityReport,
+    conflict_report: Option<&zenko_core::SkillConflictReport>,
+    min_threshold: u8,
+) -> zenko_core::SkillQualityReport {
     let lint_errors = findings
         .iter()
         .filter(|f| f.severity == SkillLintSeverity::Error)

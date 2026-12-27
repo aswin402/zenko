@@ -232,8 +232,17 @@ impl SqliteStore {
             }
 
             if let Some((mut prev, sim)) = best_match {
-                // 0. Immutable invariant lock: never overwrite or supersede locked entries.
-                if prev.immutable {
+                // 0. Immutable invariant lock & Kernel Authority Lock (MemKernel U > T > A):
+                // never overwrite, merge into, or downgrade locked or higher-authority memories.
+                if prev.immutable
+                    || !crate::belief::can_supersede_memory(
+                        crate::belief::SourceTrust::AgentInferred.as_str(),
+                        &norm_kind,
+                        &prev.source_trust,
+                        prev.kind.as_str(),
+                        prev.immutable,
+                    )
+                {
                     return Ok(MemoryUpsertResult {
                         entry: prev,
                         merged: true,
@@ -266,23 +275,6 @@ impl SqliteStore {
                             || (!clean_title.is_empty()
                                 && prev.title.eq_ignore_ascii_case(&clean_title)) =>
                     {
-                        // Kernel Authority Lock (MemKernel U > T > A): lower-authority writes can
-                        // never overwrite or archive a higher-authority existing memory.
-                        if !crate::belief::can_supersede_memory(
-                            crate::belief::SourceTrust::AgentInferred.as_str(),
-                            &norm_kind,
-                            &prev.source_trust,
-                            prev.kind.as_str(),
-                            prev.immutable,
-                        ) {
-                            return Ok(MemoryUpsertResult {
-                                entry: prev,
-                                merged: true,
-                                similarity: sim,
-                                verdict: zenko_core::MemoryDedupVerdict::Skip,
-                                superseded_id: None,
-                            });
-                        }
                         // Close bi-temporal interval on older preference/rule and fall through.
                         let _ = self.with_conn(|conn| {
                             conn.execute(
@@ -1060,7 +1052,7 @@ impl SqliteStore {
             tx.execute("DELETE FROM memory_fts WHERE entry_id = ?1", params![id])?;
             tx.execute("DELETE FROM memory_vectors WHERE entry_id = ?1", params![id])?;
             let changed = tx.execute(
-                "UPDATE memory_entries SET archived = 1, updated_at = ?1 WHERE id = ?2 AND archived = 0 AND immutable = 0",
+                "UPDATE memory_entries SET archived = 1, valid_until = COALESCE(valid_until, ?1), updated_at = ?1 WHERE id = ?2 AND archived = 0 AND immutable = 0",
                 params![now, id],
             )?;
             tx.commit()?;
@@ -1635,7 +1627,20 @@ impl SqliteStore {
             return Ok(hits);
         }
 
-        let q_terms = crate::algorithms::filter_query_terms(trimmed);
+        let raw_q_terms = crate::algorithms::filter_query_terms(trimmed);
+        let topic_terms: Vec<String> = raw_q_terms
+            .iter()
+            .filter(|t| {
+                !zenko_core::MEMORY_HISTORY_QUERY_CUES
+                    .iter()
+                    .any(|cue| cue.split_ascii_whitespace().any(|w| w == t.as_str()))
+            })
+            .cloned()
+            .collect();
+        let q_terms = match topic_terms.is_empty() {
+            true => raw_q_terms,
+            false => topic_terms,
+        };
         if q_terms.is_empty() {
             return Ok(hits);
         }

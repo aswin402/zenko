@@ -119,17 +119,28 @@ pub async fn api_get_memory(
         true => Some(ws.as_path()),
         false => None,
     };
-    let hits = state
-        .runtime
-        .store
-        .search_memory_hybrid(
-            q.q.as_deref().unwrap_or(""),
+    let raw_q = q.q.as_deref().unwrap_or("");
+    let raw_q_low = raw_q.to_ascii_lowercase();
+    let wants_mvcc_history = zenko_core::MEMORY_HISTORY_QUERY_CUES
+        .iter()
+        .any(|cue| raw_q_low.contains(cue));
+    let hits = match wants_mvcc_history {
+        true => state.runtime.store.search_memory_with_mvcc_history(
+            raw_q,
             scope_opt,
             include_global,
             ws_check,
             60,
-        )
-        .unwrap_or_default();
+        ),
+        false => state.runtime.store.search_memory_hybrid(
+            raw_q,
+            scope_opt,
+            include_global,
+            ws_check,
+            60,
+        ),
+    }
+    .unwrap_or_default();
     let entries: Vec<_> = hits.iter().map(|h| h.entry.clone()).collect();
     let dream = state.runtime.dream_status();
     let history = state

@@ -2354,13 +2354,27 @@ pub fn hierarchical_retrieve_for_session(
                     "global" => (None, false),
                     _ => (Some(proj_scope.as_str()), true),
                 };
-                if let Ok(hits) = store.search_memory_hybrid(
-                    trimmed_query,
-                    proj_opt,
-                    include_global,
-                    Some(&ws),
-                    per_store_cap,
-                ) {
+                let q_low = trimmed_query.to_ascii_lowercase();
+                let wants_mvcc_history = zenko_core::MEMORY_HISTORY_QUERY_CUES
+                    .iter()
+                    .any(|cue| q_low.contains(cue));
+                let mem_res = match wants_mvcc_history {
+                    true => store.search_memory_with_mvcc_history(
+                        trimmed_query,
+                        proj_opt,
+                        include_global,
+                        Some(&ws),
+                        per_store_cap,
+                    ),
+                    false => store.search_memory_hybrid(
+                        trimmed_query,
+                        proj_opt,
+                        include_global,
+                        Some(&ws),
+                        per_store_cap,
+                    ),
+                };
+                if let Ok(hits) = mem_res {
                     for hit in hits {
                         if sub_lower == "cases"
                             && MemoryKind::from_str_loose(&hit.entry.kind) != MemoryKind::Case

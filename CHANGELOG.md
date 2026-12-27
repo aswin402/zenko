@@ -4,6 +4,19 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.327] - 2026-12-27
+
+Real-world 3-round live-agent & daemon E2E hardening (`v0.1.326` audit) fixing a `P2` authority merge-downgrade bypass, wiring `P5` MVCC cold history into live Turn-0 auto-recall, adding external `llama-server` `/slots` probing, and eliminating an $O(N^3)$ bottleneck in `skill_health_report` (`175x` faster `GET /api/memory?q=`).
+
+### `175x` Faster Memory Search & `9.3x` Faster Cold Skill Health Audit (`crates/zenko-memory/src/{skill_lint,lib,sqlite/mod}.rs`, `crates/zenko-runtime/src/runtime/mod.rs`)
+- **Eliminated $O(N^3)$ Skill Lint & Duplicate Security Scans:** Added `lint_all_skills_with_overlap` and `score_skill_quality_with_precomputed` so `skill_health_report()` computes catalog overlap and security reports ONCE instead of re-fingerprinting all skills per skill twice (`GET /api/memory` cold load `10,123 ms` → `1,085 ms`).
+- **Cached `SkillHealthReport` Immune to Memory/Log Writes:** Added `skill_health_cache` in `AgentRuntime` keyed by `(workspace_dir, skill_fs_fingerprint, skill_health_db_fingerprint)`, dropping post-write `GET /api/memory?q=` latency across 200+ memories from `7,964.62 ms` p50 to `45.52 ms` p50 (`175x` faster, `20/20` fresh rank-#1 incremental `TurboQuantSlab` hits).
+
+### P2 Authority Lock Hardening, Live Turn-0 MVCC Auto-Recall & External `llama-server` `/slots` (`crates/zenko-memory/src/{sqlite/{memories,tests},context_fs}.rs`, `crates/zenko-runtime/src/local_runtime.rs`, `crates/zenko-webui/src/api/memory_skills_automation.rs`)
+- **Closed `Merge`-Path Authority Downgrade Bypass:** Moved `can_supersede_memory` before `match policy.merge_strategy` in `upsert_memory_dedup_with_secrets` so lower-authority `project` writes can never merge into or downgrade an existing `user` rule's `kind`.
+- **Live Turn-0 MVCC Cold History Recall:** Wired `MEMORY_HISTORY_QUERY_CUES` → `search_memory_with_mvcc_history` into `hierarchical_retrieve_for_session` and `GET /api/memory?q=`, stripped history cue words before topic-overlap scoring, and populated `valid_until = COALESCE(valid_until, ?1)` in `archive_memory` (verified live with `gpt-6.2-sol`: accurate historical + current answer in `6.6 s` with `0` extra tool calls).
+- **External `llama-server` `/slots` Probing:** Probed `GET /slots` once per loopback `base_url` in `LocalRuntimeSupervisor::ensure_for_provider_model` even without a saved launcher entry so external `llama-server --parallel N` instances receive multi-slot `id_slot` affinity automatically.
+
 ## [0.1.326] - 2026-12-27
 
 Shipped **Wave 7 (`MemKernel` + `StrideKV` Synthesis, P1–P7)** — pure-Rust, zero-regex, zero-hardcoding upgrades spanning native `llama.cpp` KV protocol, memory authority isolation, hard-literal provenance guards, periodic strided working-set reuse, Rank-1 Woodbury Log-Det diversity, MVCC cold history, batched Cholesky semantic leverage, and synchronized multi-subagent epoch barriers.

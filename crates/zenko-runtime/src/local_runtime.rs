@@ -505,6 +505,29 @@ impl LocalRuntimeSupervisor {
             return Ok(snap.resolved_model_id);
         }
 
+        // External `llama_cpp` server without a configured launcher entry: still probe `/slots`
+        // once per base_url so multi-slot `id_slot` affinity works seamlessly out of the box.
+        if desc.id == PROVIDER_ID_LLAMA_CPP && is_loopback_http_url(&cfg.provider.base_url) {
+            let already_probed = self.inner.read().ok().is_some_and(|g| {
+                g.active_base_url
+                    .as_deref()
+                    .is_some_and(|u| normalize_origin(u) == normalize_origin(&cfg.provider.base_url))
+                    && g.active_slot_count > 0
+            });
+            if !already_probed
+                && let Some(slots) = zenko_providers::discovery::probe_llama_cpp_slot_count(
+                    &self.http,
+                    &cfg.provider.base_url,
+                )
+                .await
+                && let Ok(mut g) = self.inner.write()
+            {
+                g.active_base_url = Some(cfg.provider.base_url.clone());
+                g.active_slot_count =
+                    slots.clamp(LLAMA_CPP_SLOTS_DEFAULT_COUNT, LLAMA_CPP_SLOTS_MAX_COUNT);
+            }
+        }
+
         // Switching to a cloud provider (or a different non-managed model on a local provider):
         // stop any previously Zenko-managed local model cleanly so RAM/VRAM isn't held unnecessarily.
         let has_managed = self.managed_child.lock().await.is_some();

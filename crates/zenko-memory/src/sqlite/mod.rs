@@ -197,6 +197,34 @@ impl SqliteStore {
         h
     }
 
+    /// Lightweight `<0.1ms` SQLite fingerprint scoped strictly to skill health tables
+    /// (`skill_telemetry`, `skill_patch_proposals`, `skill_opt_rejected_edits`, `skill_lift_baselines`)
+    /// so unrelated `memory_entries` or `logs` writes never invalidate `skill_health_cache`.
+    pub fn skill_health_db_fingerprint(&self) -> u64 {
+        self.with_conn(|conn| {
+            let mut h = 0xcbf2_9ce4_8422_2325u64;
+            let mut mix = |v: u64| {
+                h ^= v;
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            };
+            let queries = [
+                "SELECT COUNT(*), COALESCE(SUM(activations + matches + successes + failures), 0) FROM skill_telemetry",
+                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END), 0) FROM skill_patch_proposals",
+                "SELECT COUNT(*), 0 FROM skill_opt_rejected_edits",
+                "SELECT COUNT(*), COALESCE(SUM(runs), 0) FROM skill_lift_baselines",
+            ];
+            for sql in queries {
+                let (c1, c2): (i64, i64) = conn
+                    .query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .unwrap_or((0, 0));
+                mix(c1.max(0) as u64);
+                mix(c2.max(0) as u64);
+            }
+            Ok(h)
+        })
+        .unwrap_or(0)
+    }
+
     pub fn clear_memory_caches(&self) {
         if let Ok(mut qc) = self.query_cache.lock() {
             qc.clear();

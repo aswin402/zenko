@@ -1125,3 +1125,96 @@
 
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn p2_authority_lock_prevents_merge_downgrade_and_p5_mvcc_recalls_superseded() {
+        let dir = std::env::temp_dir().join(format!("zenko_p2_p5_{}", new_id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let store = SqliteStore::open(dir.join("zenko.db")).expect("open");
+
+        // 1. P2 Authority Lock: lower-authority `project` write must NEVER merge into or downgrade a `user` rule
+        let u = store
+            .upsert_memory_dedup_with_secrets(
+                "global",
+                "user",
+                "API Bind Port Rule",
+                "Always bind the internal API on port 8080.",
+                1.0,
+                None,
+                None,
+                true,
+                &[],
+            )
+            .expect("insert user rule");
+        let low = store
+            .upsert_memory_dedup_with_secrets(
+                "global",
+                "project",
+                "API Bind Port Rule",
+                "Actually changed to port 9999 instead of 8080.",
+                1.0,
+                None,
+                None,
+                true,
+                &[],
+            )
+            .expect("attempted lower-authority write");
+        assert_eq!(low.verdict, zenko_core::MemoryDedupVerdict::Skip);
+        assert_eq!(low.entry.id, u.entry.id);
+        assert_eq!(low.entry.kind, "user");
+        assert!(!low.entry.content.contains("9999"));
+
+        // 2. P5 MVCC Cold History: user rule superseding user rule keeps old value searchable on history queries
+        let v1 = store
+            .upsert_memory_dedup_with_secrets(
+                "global",
+                "user",
+                "Database pool max_connections",
+                "Production database connection pool max_connections is set to 16.",
+                1.0,
+                None,
+                None,
+                true,
+                &[],
+            )
+            .expect("v1");
+        let v2 = store
+            .upsert_memory_dedup_with_secrets(
+                "global",
+                "user",
+                "Database pool max_connections",
+                "Updated: production database connection pool max_connections raised to 64 instead of 16.",
+                1.0,
+                None,
+                None,
+                true,
+                &[],
+            )
+            .expect("v2");
+        assert_eq!(v2.verdict, zenko_core::MemoryDedupVerdict::Supersede);
+        assert_eq!(v2.superseded_id.as_deref(), Some(v1.entry.id.as_str()));
+
+        let hist_hits = store
+            .search_memory_with_mvcc_history(
+                "what was database pool max_connections previously",
+                None,
+                true,
+                None,
+                6,
+            )
+            .expect("mvcc history");
+        assert!(
+            hist_hits.iter().any(|h| h.entry.id == v2.entry.id),
+            "active v2 must appear: {:?}",
+            hist_hits.iter().map(|h| &h.entry.title).collect::<Vec<_>>()
+        );
+        assert!(
+            hist_hits
+                .iter()
+                .any(|h| h.entry.id == v1.entry.id && h.entry.title.starts_with(zenko_core::MVCC_SUPERSEDED_TAG_PREFIX)),
+            "superseded v1 must appear with [SUPERSEDED on ...] tag: {:?}",
+            hist_hits.iter().map(|h| &h.entry.title).collect::<Vec<_>>()
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }

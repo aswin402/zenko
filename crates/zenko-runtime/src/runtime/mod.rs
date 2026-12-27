@@ -629,6 +629,65 @@ struct CachedKnowledgeGraph {
     search_index: Arc<std::sync::OnceLock<zenko_memory::KnowledgeGraphSearchIndex>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SkillHealthCacheKey {
+    workspace_dir: PathBuf,
+    skill_fs_fingerprint: u64,
+    skill_db_fingerprint: u64,
+    quality_min_score: u8,
+    auto_split_threshold: usize,
+    allow_workspace_overrides: bool,
+    workspace_policy: zenko_core::WorkspaceSkillPolicy,
+}
+
+#[derive(Clone)]
+struct CachedSkillHealth {
+    key: SkillHealthCacheKey,
+    report: Arc<zenko_core::SkillHealthReport>,
+}
+
+fn compute_skill_fs_fingerprint(data_dir: &Path, workspace_dir: &Path) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut mix = |v: u64| {
+        h ^= v;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    let dirs = [
+        data_dir.join("skills"),
+        workspace_dir.join(".zenko").join("skills"),
+        workspace_dir.join(".git"),
+    ];
+    for dir in dirs {
+        if let Ok(meta) = std::fs::metadata(&dir) {
+            mix(1);
+            if let Ok(mt) = meta.modified()
+                && let Ok(dur) = mt.duration_since(std::time::UNIX_EPOCH)
+            {
+                mix(dur.as_secs());
+                mix(u64::from(dur.subsec_nanos()));
+            }
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                let mut count = 0u64;
+                for entry in rd.flatten().take(128) {
+                    count = count.saturating_add(1);
+                    if let Ok(em) = entry.metadata() {
+                        mix(em.len());
+                        if let Ok(emt) = em.modified()
+                            && let Ok(ed) = emt.duration_since(std::time::UNIX_EPOCH)
+                        {
+                            mix(ed.as_secs());
+                        }
+                    }
+                }
+                mix(count);
+            }
+        } else {
+            mix(0);
+        }
+    }
+    h
+}
+
 /// Fast deterministic filesystem metadata fingerprint (entry counts + mtimes) over disk-backed
 /// graph roots so external edits to skills, workflows, Brain, Hub Wiki, or OKF invalidate the
 /// in-memory Knowledge Graph cache automatically in < 0.2ms.
@@ -744,6 +803,9 @@ pub struct AgentRuntime {
     /// Incremental epoch + filesystem-fingerprint Knowledge Graph + ZCSR cache (avoids full
     /// graph/Louvain/TurboQuant rebuilds across `/api/graph`, `explain`, `path`, and `query`).
     kg_cache: Mutex<Option<CachedKnowledgeGraph>>,
+    /// Incremental skill-filesystem + skill-DB fingerprint cache eliminating redundant `O(N^2)`
+    /// overlap/lint/security scans on `/api/memory?q=` and `/api/skills/health`.
+    skill_health_cache: Mutex<Option<CachedSkillHealth>>,
     cron_notify: Arc<Notify>,
     pub dream_notify: Arc<Notify>,
     pub goal_notify: Arc<Notify>,
@@ -1019,6 +1081,7 @@ impl AgentRuntime {
             frozen_tool_demotions: Mutex::new(HashMap::new()),
             memory_deltas: Mutex::new(HashMap::new()),
             kg_cache: Mutex::new(None),
+            skill_health_cache: Mutex::new(None),
             cron_notify,
             dream_notify: Arc::new(Notify::new()),
             goal_notify: Arc::new(Notify::new()),
@@ -2541,6 +2604,24 @@ impl AgentRuntime {
     /// zero-regex security reports, trigger replays, rejected-edit buffer, and pending proposals.
     pub fn skill_health_report(&self) -> Result<zenko_core::SkillHealthReport> {
         let cfg = self.config();
+        let ws = self.snapshots.workspace_dir();
+        let data_dir = cfg.resolved_data_dir();
+        let cache_key = SkillHealthCacheKey {
+            workspace_dir: ws.clone(),
+            skill_fs_fingerprint: compute_skill_fs_fingerprint(&data_dir, &ws),
+            skill_db_fingerprint: self.store.skill_health_db_fingerprint(),
+            quality_min_score: cfg.skills.opt.quality_min_score,
+            auto_split_threshold: cfg.skills.opt.auto_split_threshold_tokens,
+            allow_workspace_overrides: cfg.skills.allow_workspace_overrides,
+            workspace_policy: cfg.skills.workspace_policy,
+        };
+        if let Ok(guard) = self.skill_health_cache.lock()
+            && let Some(ref cached) = *guard
+            && cached.key == cache_key
+        {
+            return Ok((*cached.report).clone());
+        }
+
         let skills = self.snapshots.list_skills_with_config(&cfg.skills)?;
         let known_tools: BTreeSet<String> = self
             .tools
@@ -2548,13 +2629,24 @@ impl AgentRuntime {
             .into_iter()
             .map(|s| s.name)
             .collect();
-        let lint = zenko_memory::lint_all_skills(&skills, Some(&known_tools));
+        let overlap_report = zenko_memory::analyze_skill_catalog_overlap(&skills);
+        let lint = zenko_memory::lint_all_skills_with_overlap(
+            &skills,
+            Some(&known_tools),
+            Some(&overlap_report),
+        );
+        let mut lint_by_slug: HashMap<&str, Vec<zenko_core::SkillLintFinding>> = HashMap::new();
+        for f in &lint {
+            lint_by_slug
+                .entry(f.slug.as_str())
+                .or_default()
+                .push(f.clone());
+        }
         let telemetry = self.store.list_skill_telemetry().unwrap_or_default();
         let patch_proposals = self
             .store
             .list_skill_patch_proposals(true, 40)
             .unwrap_or_default();
-        let ws = self.snapshots.workspace_dir();
         let scope = zenko_memory::project_scope_for_workspace(&ws);
         let domain_baseline = self.store.get_skill_lift_baseline(&scope).ok().flatten();
         let lift_summaries = crate::skill_lift::compute_skill_lift_summaries(
@@ -2562,7 +2654,6 @@ impl AgentRuntime {
             &skills,
             domain_baseline.as_ref(),
         );
-        let overlap = Some(zenko_memory::analyze_skill_catalog_overlap(&skills));
         let drift_audit =
             crate::skill_opt::audit_skill_freshness_and_drift(&self.snapshots, &cfg.skills, &ws);
         let conflict_map: HashMap<&str, &zenko_core::SkillConflictReport> = drift_audit
@@ -2570,20 +2661,7 @@ impl AgentRuntime {
             .iter()
             .map(|r| (r.slug.as_str(), r))
             .collect();
-        let quality_reports = skills
-            .iter()
-            .map(|sk| {
-                zenko_memory::score_skill_quality(
-                    sk,
-                    &skills,
-                    Some(&known_tools),
-                    conflict_map.get(sk.slug.as_str()).copied(),
-                    cfg.skills.opt.quality_min_score,
-                )
-            })
-            .collect();
-        let trigger_replays = crate::skill_lift::evaluate_all_skill_trigger_contracts(&skills);
-        let security_reports = skills
+        let security_reports: Vec<zenko_core::SkillSecurityReport> = skills
             .iter()
             .map(|sk| {
                 zenko_memory::scan_skill_security(
@@ -2592,22 +2670,47 @@ impl AgentRuntime {
                 )
             })
             .collect();
+        let quality_reports = skills
+            .iter()
+            .zip(security_reports.iter())
+            .map(|(sk, sec)| {
+                let findings = lint_by_slug
+                    .get(sk.slug.as_str())
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                zenko_memory::score_skill_quality_with_precomputed(
+                    sk,
+                    findings,
+                    sec,
+                    conflict_map.get(sk.slug.as_str()).copied(),
+                    cfg.skills.opt.quality_min_score,
+                )
+            })
+            .collect();
+        let trigger_replays = crate::skill_lift::evaluate_all_skill_trigger_contracts(&skills);
         let rejected_edits = self
             .store
             .list_rejected_skill_edits(None, zenko_core::SKILL_OPT_REJECTED_BUFFER_LIMIT)
             .unwrap_or_default();
-        Ok(zenko_core::SkillHealthReport {
+        let report = zenko_core::SkillHealthReport {
             telemetry,
             lint,
             patch_proposals,
             lift_summaries,
-            overlap,
+            overlap: Some(overlap_report),
             quality_reports,
             conflict_reports: drift_audit.conflict_reports,
             rejected_edits,
             trigger_replays,
             security_reports,
-        })
+        };
+        if let Ok(mut guard) = self.skill_health_cache.lock() {
+            *guard = Some(CachedSkillHealth {
+                key: cache_key,
+                report: Arc::new(report.clone()),
+            });
+        }
+        Ok(report)
     }
 
     /// Resolves any unified `zenko://` context URI at progressive L0/L1/L2 tier.

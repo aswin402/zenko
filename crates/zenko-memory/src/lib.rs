@@ -119,7 +119,10 @@ pub use resources::{commit_session_window, mount_resource_tree, sanitize_resourc
 pub use skill_conflict::{
     CodeSymbolDef, detect_skill_code_conflicts, extract_workspace_code_symbols,
 };
-pub use skill_lint::{lint_all_skills, lint_skill, score_skill_quality};
+pub use skill_lint::{
+    lint_all_skills, lint_all_skills_with_overlap, lint_skill, score_skill_quality,
+    score_skill_quality_with_precomputed,
+};
 pub use skill_overlap::{
     analyze_skill_catalog_overlap, are_skills_semantically_redundant, detect_intra_skill_redundancy,
     find_overlapping_skills_for,
