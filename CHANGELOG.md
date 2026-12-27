@@ -4,6 +4,18 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.330] - 2026-12-27
+
+Fixed **"The request is not allowed by the user agent or the platform in the current context"** (`NotAllowedError`) when using local STT microphones or testing TTS models in **Zenko Desktop (WebKitGTK)** and web browsers, and eliminated Linux WebKitGTK `MediaRecorder` codec failures by moving clip capture to pure Web Audio 16 kHz PCM WAV.
+
+### Desktop WebKitGTK Microphone & Media Playback Permissions (`crates/zenko-desktop/src/main.rs`)
+- **Same-Origin Microphone Permission Handler:** Wired Tauri's `.on_permission_request(...)` on `WebviewWindowBuilder` so `PermissionKind::Microphone` and WebKitGTK `DeviceInfoPermissionRequest` are granted strictly for Zenko's own loopback origin (never external sites), preventing WebKitGTK's default auto-deny `NotAllowedError` on `getUserMedia`.
+- **WebKitGTK Media Stream & Autoplay Settings:** Explicitly enabled `enable-media`, `enable-media-stream`, `enable-webaudio`, `media-playback-allows-inline`, and disabled `media-playback-requires-user-gesture` on Linux WebKitGTK so mic capture and post-synthesis TTS playback never get blocked.
+
+### Gesture-Safe Audio Playback & Pure Web Audio PCM WAV Capture (`webui/src/lib/{voice,tts-pipeline}.ts`, `webui/src/hooks/use-chatcn-read-aloud.ts`, `webui/src/components/{views/{SttSettingsPanel,TtsSettingsPanel},chat/voice/useVoiceRecorder}.tsx`)
+- **Gesture-Unlocked Web Audio Playback (`unlockVoiceAudioContext`, `playVoiceAudioBytes`):** Synchronously unlocks `AudioContext` inside click handlers before awaiting `/api/voice/tts` or `/api/voice/config` in `TtsSettingsPanel` (`Test` / `Test voice`) and `use-chatcn-read-aloud` (`AdaptiveTtsPlayer`), preventing `NotAllowedError` when cold local TTS synthesis takes more than a second.
+- **Zero-`MediaRecorder` 16 kHz PCM WAV Recorder (`createPcmWavRecorder`):** Replaced `MediaRecorder` in `SttSettingsPanel` (`Test mic`) and `useVoiceRecorder` with a shared pure Web Audio `AudioWorkletNode` (+ `ScriptProcessorNode` fallback) recorder featuring anti-aliased decimation straight to 16 kHz mono PCM16 WAV — eliminating WebKitGTK GStreamer/WebM failures and improving local STT accuracy.
+
 ## [0.1.329] - 2026-12-27
 
 Added **4 zero-Python local quantized multilingual STT engines** covering **English, Tamil, and Tamil-English (Tanglish) code-switching** (`parakeet-tamil-kili-int8`, `koyal-ta-120m-int8`, `tamil-asr-qwen3-q4`, `moonshine-base-q4`), fixed AVX2 non-VNNI INT8 quantization saturation across all ONNX audio models (`session.x64quantprecision = "1"`), and added Indian speaker presets for Zonos3-Mini.

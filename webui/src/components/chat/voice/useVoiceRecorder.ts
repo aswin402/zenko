@@ -2,10 +2,12 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  createPcmWavRecorder,
   getCachedVoiceConfig,
   loadVoiceConfig,
   subscribeVoiceConfig,
   transcribeAudioBlob,
+  type PcmWavRecorder,
   type VoiceConfigState,
 } from '@/lib/voice'
 import { bargeInStopAll } from '@/lib/voice-bus'
@@ -172,11 +174,10 @@ export function useVoiceRecorder({
   const [canPause, setCanPause] = useState(false)
 
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null)
-  const mediaRecRef = useRef<MediaRecorder | null>(null)
+  const pcmRecRef = useRef<PcmWavRecorder | null>(null)
+  const activeCfgRef = useRef<VoiceConfigState>(voiceCfg)
   const mediaStreamRef = useRef<MediaStream | null>(null)
-  const audioCtxRef = useRef<AudioContext | null>(null)
   const analyserRef = useRef<AnalyserNode | null>(null)
-  const chunksRef = useRef<Blob[]>([])
   const collectedLevelsRef = useRef<number[]>([])
   const finalBrowserTranscriptRef = useRef('')
   const interimBrowserTranscriptRef = useRef('')
@@ -213,25 +214,22 @@ export function useVoiceRecorder({
       sampleTimerRef.current = undefined
     }
     analyserRef.current = null
-    if (audioCtxRef.current) {
-      try {
-        void audioCtxRef.current.close()
-      } catch {
-        // ignore
-      }
-      audioCtxRef.current = null
-    }
   }, [])
 
   const cleanupMedia = useCallback(() => {
     stopAudioMeter()
+    try {
+      pcmRecRef.current?.dispose()
+    } catch {
+      // ignore
+    }
+    pcmRecRef.current = null
     try {
       mediaStreamRef.current?.getTracks().forEach((t) => t.stop())
     } catch {
       // ignore
     }
     mediaStreamRef.current = null
-    mediaRecRef.current = null
     setCanPause(false)
   }, [stopAudioMeter])
 
@@ -356,12 +354,9 @@ export function useVoiceRecorder({
       }
       recognitionRef.current = null
     }
-    if (mediaRecRef.current && mediaRecRef.current.state !== 'inactive') {
-      try {
-        mediaRecRef.current.stop()
-      } catch {
-        // ignore
-      }
+    if (pcmRecRef.current) {
+      pcmRecRef.current.dispose()
+      pcmRecRef.current = null
     }
     cleanupMedia()
     revokeReviewUrl()
@@ -390,46 +385,53 @@ export function useVoiceRecorder({
         }
         return
       }
-      if (mediaRecRef.current && mediaRecRef.current.state !== 'inactive') {
-        try {
-          if (mediaRecRef.current.state === 'paused') {
-            mediaRecRef.current.resume()
-          }
-          mediaRecRef.current.stop()
-        } catch {
-          cleanupMedia()
+      if (pcmRecRef.current) {
+        const rec = pcmRecRef.current
+        pcmRecRef.current = null
+        const totalDurationMs =
+          baseElapsedMsRef.current + (segStartMsRef.current ? Date.now() - segStartMsRef.current : 0)
+        const blob = rec.stop()
+        const peaks = downsamplePeaks(collectedLevelsRef.current)
+        collectedLevelsRef.current = []
+        cleanupMedia()
+
+        if (blob.size < 256) {
           setPhase('idle')
+          return
         }
+
+        const activeCfg = activeCfgRef.current
+        if (enableReviewRef.current && !activeCfg.auto_send_after_dictation) {
+          const url = typeof URL !== 'undefined' ? URL.createObjectURL(blob) : null
+          reviewUrlRef.current = url
+          setReview({ blob, url, durationMs: Math.max(1000, totalDurationMs), peaks })
+          setPhase('review')
+          return
+        }
+
+        void runTranscribe(blob, activeCfg)
         return
       }
       setPhase('idle')
     },
-    [cleanupMedia, discard],
+    [cleanupMedia, discard, runTranscribe],
   )
 
   const pause = useCallback(() => {
-    const rec = mediaRecRef.current
+    const rec = pcmRecRef.current
     if (!rec || rec.state !== 'recording') return
-    try {
-      rec.pause()
-      baseElapsedMsRef.current += Date.now() - segStartMsRef.current
-      setElapsedMs(baseElapsedMsRef.current)
-      setPhase('paused')
-    } catch {
-      // ignore
-    }
+    rec.pause()
+    baseElapsedMsRef.current += Date.now() - segStartMsRef.current
+    setElapsedMs(baseElapsedMsRef.current)
+    setPhase('paused')
   }, [])
 
   const resume = useCallback(() => {
-    const rec = mediaRecRef.current
+    const rec = pcmRecRef.current
     if (!rec || rec.state !== 'paused') return
-    try {
-      rec.resume()
-      segStartMsRef.current = Date.now()
-      setPhase('recording')
-    } catch {
-      // ignore
-    }
+    rec.resume()
+    segStartMsRef.current = Date.now()
+    setPhase('recording')
   }, [])
 
   const submitReview = useCallback(async () => {
@@ -531,7 +533,7 @@ export function useVoiceRecorder({
       return
     }
 
-    // Mode 2: Real Microphone Audio -> AnalyserNode + MediaRecorder -> Zenko Rust `/api/voice/stt`
+    // Mode 2: Real Microphone Audio -> Pure Web Audio 16 kHz PCM WAV Recorder -> Zenko Rust `/api/voice/stt`
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       onNotify?.('Microphone access is unavailable in this browser context.', 'error')
       return
@@ -539,77 +541,19 @@ export function useVoiceRecorder({
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
       mediaStreamRef.current = stream
-      chunksRef.current = []
-
-      // Attach live Web Audio AnalyserNode for reactive frequency bars
-      try {
-        const AudioCtx =
-          window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-        if (AudioCtx) {
-          const ctx = new AudioCtx()
-          if (ctx.state === 'suspended') {
-            await ctx.resume().catch(() => {})
-          }
-          const source = ctx.createMediaStreamSource(stream)
-          const analyser = ctx.createAnalyser()
-          analyser.fftSize = 128
-          analyser.smoothingTimeConstant = 0.72
-          source.connect(analyser)
-          audioCtxRef.current = ctx
-          analyserRef.current = analyser
-        }
-      } catch {
-        // Fallback to smooth animated wave if AudioContext is blocked
-      }
-
-      const mimeType =
-        typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-          ? 'audio/webm;codecs=opus'
-          : typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('audio/webm')
-            ? 'audio/webm'
-            : ''
-      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream)
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data)
-      }
-      recorder.onstop = async () => {
-        const wasCancelled = cancelRef.current
-        const totalDurationMs =
-          baseElapsedMsRef.current + (segStartMsRef.current ? Date.now() - segStartMsRef.current : 0)
-        const recordedMime = recorder.mimeType || 'audio/webm'
-        const blob = new Blob(chunksRef.current, { type: recordedMime })
-        const peaks = downsamplePeaks(collectedLevelsRef.current)
-        chunksRef.current = []
-        collectedLevelsRef.current = []
-        cleanupMedia()
-
-        if (wasCancelled || blob.size < 256) {
-          setPhase('idle')
-          return
-        }
-
-        if (enableReviewRef.current && !cfg.auto_send_after_dictation) {
-          const url = typeof URL !== 'undefined' ? URL.createObjectURL(blob) : null
-          reviewUrlRef.current = url
-          setReview({ blob, url, durationMs: Math.max(1000, totalDurationMs), peaks })
-          setPhase('review')
-          return
-        }
-
-        await runTranscribe(blob, cfg)
-      }
-
-      mediaRecRef.current = recorder
-      setCanPause(typeof recorder.pause === 'function')
+      activeCfgRef.current = cfg
+      const recorder = await createPcmWavRecorder(stream)
+      pcmRecRef.current = recorder
+      analyserRef.current = recorder.analyser
+      setCanPause(true)
       segStartMsRef.current = Date.now()
       setPhase('recording')
-      recorder.start()
     } catch (e: any) {
       cleanupMedia()
       onNotify?.(e?.message || 'Microphone permission denied', 'error')
       setPhase('idle')
     }
-  }, [cleanupMedia, disabled, flashSent, onNotify, onTranscript, phase, revokeReviewUrl, runTranscribe])
+  }, [cleanupMedia, disabled, flashSent, onNotify, onTranscript, phase, revokeReviewUrl])
 
   const toggle = useCallback(() => {
     if (phase === 'recording' || phase === 'paused') {

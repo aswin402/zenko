@@ -1392,6 +1392,293 @@ export async function synthesizeWithZenkoVoice(
   return URL.createObjectURL(blob)
 }
 
+function resolveAudioContextCtor(): typeof AudioContext | null {
+  if (typeof window === 'undefined') return null
+  return (
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext ||
+    null
+  )
+}
+
+/**
+ * Synchronously creates and resumes an `AudioContext` inside a user gesture handler before any
+ * async synthesis fetch, preventing WebKit/Safari/WebKitGTK `NotAllowedError` after slow TTS loads.
+ */
+export function unlockVoiceAudioContext(): AudioContext | null {
+  const Ctor = resolveAudioContextCtor()
+  if (!Ctor) return null
+  try {
+    const ctx = new Ctor()
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {})
+    }
+    return ctx
+  } catch {
+    return null
+  }
+}
+
+export interface VoiceAudioPlaybackHandle {
+  stop: () => void
+}
+
+/**
+ * Plays synthesized WAV/MP3 audio bytes through a gesture-unlocked `AudioContext` (immune to
+ * WebKit/Safari autoplay expiry after multi-second local inference), falling back to `<audio>`.
+ */
+export async function playVoiceAudioBytes(
+  buffer: ArrayBuffer,
+  contentType: string,
+  unlockedCtx?: AudioContext | null,
+): Promise<VoiceAudioPlaybackHandle> {
+  const ctx = unlockedCtx && unlockedCtx.state !== 'closed' ? unlockedCtx : unlockVoiceAudioContext()
+  if (ctx) {
+    try {
+      if (ctx.state === 'suspended') {
+        await ctx.resume()
+      }
+      const decoded = await ctx.decodeAudioData(buffer.slice(0))
+      const source = ctx.createBufferSource()
+      source.buffer = decoded
+      source.connect(ctx.destination)
+      let stopped = false
+      const cleanup = () => {
+        if (stopped) return
+        stopped = true
+        try {
+          source.onended = null
+          source.stop()
+        } catch {
+          // already ended
+        }
+        try {
+          source.disconnect()
+        } catch {
+          // ignore
+        }
+        void ctx.close().catch(() => {})
+      }
+      source.onended = cleanup
+      source.start(0)
+      return { stop: cleanup }
+    } catch {
+      void ctx.close().catch(() => {})
+    }
+  }
+
+  const url = URL.createObjectURL(new Blob([buffer], { type: contentType }))
+  const el = new Audio(url)
+  let stopped = false
+  const cleanup = () => {
+    if (stopped) return
+    stopped = true
+    try {
+      el.pause()
+      el.src = ''
+    } catch {
+      // ignore
+    }
+    URL.revokeObjectURL(url)
+  }
+  el.onended = cleanup
+  try {
+    await el.play()
+  } catch (err) {
+    cleanup()
+    throw err
+  }
+  return { stop: cleanup }
+}
+
+const PCM_WAV_WORKLET_SOURCE = `
+class ZenkoPcmWavTap extends AudioWorkletProcessor {
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (ch && ch.length > 0) {
+      const copy = new Float32Array(ch.length);
+      copy.set(ch);
+      this.port.postMessage(copy.buffer, [copy.buffer]);
+    }
+    return true;
+  }
+}
+registerProcessor('zenko-pcm-wav-tap', ZenkoPcmWavTap);
+`
+
+function resampleMonoFloat32(
+  chunks: Float32Array[],
+  totalSamples: number,
+  inputRate: number,
+  targetRate: number,
+): Float32Array {
+  if (totalSamples === 0) return new Float32Array(0)
+  const merged = new Float32Array(totalSamples)
+  let offset = 0
+  for (const c of chunks) {
+    merged.set(c, offset)
+    offset += c.length
+  }
+  if (inputRate === targetRate || inputRate <= 0) return merged
+  const ratio = inputRate / targetRate
+  const outLen = Math.max(1, Math.floor(totalSamples / ratio))
+  const out = new Float32Array(outLen)
+  if (ratio >= 1) {
+    // Anti-alias box-average decimation (prevents high-frequency foldover into 16 kHz STT).
+    for (let i = 0; i < outLen; i++) {
+      const start = Math.floor(i * ratio)
+      const end = Math.min(totalSamples, Math.max(start + 1, Math.floor((i + 1) * ratio)))
+      let sum = 0
+      for (let j = start; j < end; j++) sum += merged[j]
+      out[i] = sum / (end - start)
+    }
+    return out
+  }
+  for (let i = 0; i < outLen; i++) {
+    const srcPos = i * ratio
+    const idx = Math.floor(srcPos)
+    const frac = srcPos - idx
+    const a = merged[idx] ?? 0
+    const b = merged[Math.min(totalSamples - 1, idx + 1)] ?? a
+    out[i] = a + (b - a) * frac
+  }
+  return out
+}
+
+export interface PcmWavRecorder {
+  readonly analyser: AnalyserNode
+  readonly state: 'recording' | 'paused' | 'inactive'
+  pause: () => void
+  resume: () => void
+  stop: () => Blob
+  dispose: () => void
+}
+
+/**
+ * Pure Web Audio 16 kHz mono PCM WAV recorder (`AudioWorkletNode` with `ScriptProcessorNode`
+ * fallback). Works natively in WebKitGTK/Tauri, Safari, Chrome, and Firefox with zero
+ * `MediaRecorder` codec failures or WebM/Opus re-decoding overhead.
+ */
+export async function createPcmWavRecorder(
+  stream: MediaStream,
+  targetSampleRate = 16000,
+): Promise<PcmWavRecorder> {
+  const Ctor = resolveAudioContextCtor()
+  if (!Ctor) {
+    throw new Error('Web Audio API unavailable in this browser.')
+  }
+  const ctx = new Ctor()
+  if (ctx.state === 'suspended') {
+    await ctx.resume().catch(() => {})
+  }
+
+  const source = ctx.createMediaStreamSource(stream)
+  const analyser = ctx.createAnalyser()
+  analyser.fftSize = 128
+  analyser.smoothingTimeConstant = 0.72
+  const silentGain = ctx.createGain()
+  silentGain.gain.value = 0
+
+  const chunks: Float32Array[] = []
+  let totalSamples = 0
+  let state: 'recording' | 'paused' | 'inactive' = 'recording'
+  let workletNode: AudioWorkletNode | null = null
+  let scriptNode: ScriptProcessorNode | null = null
+
+  const pushChunk = (samples: Float32Array) => {
+    if (state !== 'recording' || samples.length === 0) return
+    chunks.push(samples)
+    totalSamples += samples.length
+  }
+
+  source.connect(analyser)
+  let workletAttached = false
+  if (ctx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+    const modUrl = URL.createObjectURL(
+      new Blob([PCM_WAV_WORKLET_SOURCE], { type: 'application/javascript' }),
+    )
+    try {
+      await ctx.audioWorklet.addModule(modUrl)
+      workletNode = new AudioWorkletNode(ctx, 'zenko-pcm-wav-tap')
+      workletNode.port.onmessage = (ev: MessageEvent<ArrayBuffer>) => {
+        if (ev.data instanceof ArrayBuffer) {
+          pushChunk(new Float32Array(ev.data))
+        }
+      }
+      analyser.connect(workletNode)
+      workletNode.connect(silentGain)
+      silentGain.connect(ctx.destination)
+      workletAttached = true
+    } catch {
+      workletAttached = false
+    } finally {
+      URL.revokeObjectURL(modUrl)
+    }
+  }
+
+  if (!workletAttached) {
+    scriptNode = ctx.createScriptProcessor(4096, 1, 1)
+    scriptNode.onaudioprocess = (ev) => {
+      const input = ev.inputBuffer.getChannelData(0)
+      if (input.length > 0) {
+        const copy = new Float32Array(input.length)
+        copy.set(input)
+        pushChunk(copy)
+      }
+    }
+    analyser.connect(scriptNode)
+    scriptNode.connect(silentGain)
+    silentGain.connect(ctx.destination)
+  }
+
+  const teardown = () => {
+    if (state === 'inactive') return
+    state = 'inactive'
+    try {
+      if (workletNode) {
+        workletNode.port.onmessage = null
+        workletNode.disconnect()
+      }
+      if (scriptNode) {
+        scriptNode.onaudioprocess = null
+        scriptNode.disconnect()
+      }
+      analyser.disconnect()
+      source.disconnect()
+      silentGain.disconnect()
+    } catch {
+      // ignore disconnect errors
+    }
+    void ctx.close().catch(() => {})
+  }
+
+  return {
+    analyser,
+    get state() {
+      return state
+    },
+    pause() {
+      if (state === 'recording') state = 'paused'
+    },
+    resume() {
+      if (state === 'paused') state = 'recording'
+    },
+    stop() {
+      const sampleRate = ctx.sampleRate || targetSampleRate
+      teardown()
+      const pcm = resampleMonoFloat32(chunks, totalSamples, sampleRate, targetSampleRate)
+      chunks.length = 0
+      totalSamples = 0
+      return encodePcm16MonoWav(pcm, targetSampleRate)
+    },
+    dispose() {
+      teardown()
+      chunks.length = 0
+      totalSamples = 0
+    },
+  }
+}
+
 function encodePcm16MonoWav(samples: Float32Array, sampleRate: number): Blob {
   const dataLen = samples.length * 2
   const buf = new ArrayBuffer(44 + dataLen)

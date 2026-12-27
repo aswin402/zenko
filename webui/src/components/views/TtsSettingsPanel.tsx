@@ -18,9 +18,12 @@ import {
   ONLINE_TTS_VOICES,
   VOICE_RAM_POLICY_OPTIONS,
   formatVoiceBytes,
+  playVoiceAudioBytes,
   publishVoiceConfig,
   publishVoicePlaybackProfiles,
-  synthesizeWithZenkoVoice,
+  synthesizeWithZenkoVoiceBytes,
+  unlockVoiceAudioContext,
+  type VoiceAudioPlaybackHandle,
   type VoiceBootstrapPayload,
   type VoiceConfigState,
   type VoiceEdgeVoiceInfo,
@@ -169,7 +172,7 @@ export function TtsSettingsPanel({
   const [modelBenchMs, setModelBenchMs] = useState<Record<string, number>>({})
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
   const [unloading, setUnloading] = useState(false)
-  const audioRef = useRef<HTMLAudioElement | null>(null)
+  const playbackRef = useRef<VoiceAudioPlaybackHandle | null>(null)
 
   const refresh = async () => {
     try {
@@ -207,10 +210,8 @@ export function TtsSettingsPanel({
   useEffect(() => {
     void refresh()
     return () => {
-      if (audioRef.current) {
-        audioRef.current.pause()
-        audioRef.current = null
-      }
+      playbackRef.current?.stop()
+      playbackRef.current = null
     }
   }, [])
 
@@ -258,13 +259,15 @@ export function TtsSettingsPanel({
 
   const handleTest = async (overrideModelId?: string) => {
     const targetModelId = overrideModelId || (activeProviderId === 'native_rust' ? cfg.active_local_tts_model : undefined)
+    // Unlock Web Audio synchronously inside the click gesture before awaiting synthesis.
+    const unlockedCtx = unlockVoiceAudioContext()
     if (overrideModelId) setTestingModelId(overrideModelId)
     else setTesting(true)
     const sample = 'Hello! Zenko speech synthesis is ready.'
     const started = performance.now()
     try {
       const targetModel = overrideModelId ? models.find((m) => m.id === overrideModelId) : undefined
-      const url = await synthesizeWithZenkoVoice(sample, {
+      const { buffer, contentType } = await synthesizeWithZenkoVoiceBytes(sample, {
         provider: overrideModelId ? 'native_rust' : sanitizeTtsProvider(cfg.tts_provider),
         modelId: targetModelId,
         voice: targetModel?.default_voice || undefined,
@@ -274,14 +277,14 @@ export function TtsSettingsPanel({
       if (targetModelId) {
         setModelBenchMs((prev) => ({ ...prev, [targetModelId]: ms }))
       }
-      if (audioRef.current) audioRef.current.pause()
-      const el = new Audio(url)
-      audioRef.current = el
-      el.onended = () => URL.revokeObjectURL(url)
-      await el.play()
+      playbackRef.current?.stop()
+      playbackRef.current = await playVoiceAudioBytes(buffer, contentType, unlockedCtx)
       toast(`Synthesized in ${ms} ms`, 'success')
       void refresh()
     } catch (e: any) {
+      if (unlockedCtx && unlockedCtx.state !== 'closed') {
+        void unlockedCtx.close().catch(() => {})
+      }
       toast(e?.message || 'TTS test failed', 'error')
     } finally {
       if (overrideModelId) setTestingModelId(null)

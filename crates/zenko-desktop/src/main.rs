@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::image::Image;
-use tauri::webview::NewWindowResponse;
+use tauri::webview::{NewWindowResponse, PermissionKind, PermissionResponse};
 use tauri::window::Color;
 use tauri::{RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use zenko_core::ZenkoConfig;
@@ -162,6 +162,7 @@ fn main() -> Result<()> {
 
             let nav_origin = setup_url.clone();
             let popup_origin = setup_url.clone();
+            let perm_origin = setup_url.clone();
 
             let window = WebviewWindowBuilder::new(
                 app,
@@ -194,6 +195,19 @@ fn main() -> Result<()> {
                 }
                 NewWindowResponse::Deny
             })
+            .on_permission_request(move |webview, kind| {
+                let same_origin = webview
+                    .url()
+                    .ok()
+                    .is_some_and(|u| is_same_origin(&u, &perm_origin));
+                match (same_origin, kind) {
+                    // Allow microphone & WebKitGTK DeviceInfo queries strictly on Zenko's loopback UI.
+                    (true, PermissionKind::Microphone | PermissionKind::Other) => {
+                        PermissionResponse::Allow
+                    }
+                    _ => PermissionResponse::Deny,
+                }
+            })
             .build()?;
 
             #[cfg(target_os = "linux")]
@@ -209,6 +223,11 @@ fn main() -> Result<()> {
                             HardwareAccelerationPolicy::Always,
                         );
                         settings.set_enable_webgl(true);
+                        settings.set_enable_media(true);
+                        settings.set_enable_media_stream(true);
+                        settings.set_enable_webaudio(true);
+                        settings.set_media_playback_allows_inline(true);
+                        settings.set_media_playback_requires_user_gesture(false);
                         // Zenko is an SPA — disabling back/forward page cache saves ~60-150 MB RAM.
                         settings.set_enable_page_cache(false);
                         settings.set_enable_smooth_scrolling(true);

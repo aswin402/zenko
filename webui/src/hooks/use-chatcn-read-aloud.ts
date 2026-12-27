@@ -13,6 +13,7 @@ import {
   loadVoiceConfig,
   splitParagraphSentences,
   splitSpokenSentences,
+  unlockVoiceAudioContext,
 } from "@/lib/voice"
 
 /* -------------------------------------------------------------------------------------------------
@@ -330,6 +331,8 @@ export function useChatcnReadAloud({
       return
     }
 
+    // Unlock Web Audio synchronously inside the user gesture before awaiting config/synthesis.
+    const preUnlockedCtx = unlockVoiceAudioContext()
     setStatus("loading")
     // Ensure backend declarative playback profiles are loaded before planning chunks.
     await loadVoiceConfig()
@@ -340,6 +343,7 @@ export function useChatcnReadAloud({
       provider: latest.current.provider,
       voice: latest.current.voice,
       rate: latest.current.rate,
+      audioContext: preUnlockedCtx,
       customSynthesize: latest.current.useAdaptivePipeline ? undefined : latest.current.onSynthesize,
       callbacks: {
         onStatusChange: (next) => setStatus(next),

@@ -73,6 +73,8 @@ export interface AdaptiveTtsPlayerConfig {
   provider?: string
   voice?: string
   rate: number
+  /** Optional gesture-unlocked AudioContext created synchronously inside the user click handler. */
+  audioContext?: AudioContext | null
   customSynthesize?: TtsCustomSynthesizer
   callbacks: TtsPipelineCallbacks
 }
@@ -394,6 +396,9 @@ export class AdaptiveTtsPlayer {
     this.rate = initialRate
     this.customSynthesize = config.customSynthesize
     this.callbacks = config.callbacks
+    if (config.audioContext && config.audioContext.state !== 'closed') {
+      this.attachAudioContext(config.audioContext)
+    }
     this.chunks = planReadAloudChunks(config.markdown, config.profile)
     this.totalChars = this.chunks.reduce((sum, c) => sum + c.charWeight, 0)
   }
@@ -423,15 +428,7 @@ export class AdaptiveTtsPlayer {
     this.callbacks.onStatusChange(next)
   }
 
-  private ensureAudioContext(): AudioContext {
-    if (this.audioCtx && this.audioCtx.state !== 'closed') {
-      return this.audioCtx
-    }
-    const Ctor = getAudioContextCtor()
-    if (!Ctor) {
-      throw new Error('Web Audio API is unavailable in this browser.')
-    }
-    const ctx = new Ctor()
+  private attachAudioContext(ctx: AudioContext): AudioContext {
     const gain = ctx.createGain()
     gain.gain.value = 1
     const analyser = ctx.createAnalyser()
@@ -444,6 +441,17 @@ export class AdaptiveTtsPlayer {
     this.outputAnalyser = analyser
     this.analyserFreqBuf = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount))
     return ctx
+  }
+
+  private ensureAudioContext(): AudioContext {
+    if (this.audioCtx && this.audioCtx.state !== 'closed') {
+      return this.audioCtx
+    }
+    const Ctor = getAudioContextCtor()
+    if (!Ctor) {
+      throw new Error('Web Audio API is unavailable in this browser.')
+    }
+    return this.attachAudioContext(new Ctor())
   }
 
   /**

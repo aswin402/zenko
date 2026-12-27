@@ -16,10 +16,12 @@ import {
   DEFAULT_VOICE_INPUT_MODES,
   ONLINE_STT_MODELS,
   VOICE_RAM_POLICY_OPTIONS,
+  createPcmWavRecorder,
   formatVoiceBytes,
   normalizeVoiceInputMode,
   publishVoiceConfig,
   transcribeAudioBlob,
+  type PcmWavRecorder,
   type VoiceBootstrapPayload,
   type VoiceConfigState,
   type VoiceInputMode,
@@ -130,8 +132,8 @@ export function SttSettingsPanel({
   const [recording, setRecording] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
   const [testResult, setTestResult] = useState<{ text: string; ms: number } | null>(null)
-  const recorderRef = useRef<MediaRecorder | null>(null)
-  const chunksRef = useRef<Blob[]>([])
+  const recorderRef = useRef<PcmWavRecorder | null>(null)
+  const streamRef = useRef<MediaStream | null>(null)
 
   const refresh = async () => {
     try {
@@ -161,9 +163,10 @@ export function SttSettingsPanel({
   useEffect(() => {
     void refresh()
     return () => {
-      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-        recorderRef.current.stop()
-      }
+      recorderRef.current?.dispose()
+      recorderRef.current = null
+      streamRef.current?.getTracks().forEach((t) => t.stop())
+      streamRef.current = null
     }
   }, [])
 
@@ -204,8 +207,33 @@ export function SttSettingsPanel({
 
   const toggleMicTest = async () => {
     if (recording && recorderRef.current) {
-      recorderRef.current.stop()
+      const rec = recorderRef.current
+      recorderRef.current = null
+      const blob = rec.stop()
+      streamRef.current?.getTracks().forEach((t) => t.stop())
+      streamRef.current = null
       setRecording(false)
+      if (blob.size <= 44) {
+        toast('No audio captured', 'info')
+        return
+      }
+      setTranscribing(true)
+      try {
+        const out = await transcribeAudioBlob(blob, {
+          provider: cfg.stt_provider === 'browser' ? 'native_rust' : cfg.stt_provider,
+          modelId:
+            cfg.stt_provider === 'native_rust' || cfg.stt_provider === 'browser'
+              ? cfg.active_local_stt_model
+              : undefined,
+          language: cfg.stt_language,
+        })
+        setTestResult({ text: out.text || '(silence)', ms: out.latency_ms })
+        void refresh()
+      } catch (e: any) {
+        toast(e?.message || 'Transcription failed', 'error')
+      } finally {
+        setTranscribing(false)
+      }
       return
     }
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
@@ -214,37 +242,14 @@ export function SttSettingsPanel({
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      const rec = new MediaRecorder(stream)
-      chunksRef.current = []
-      rec.ondataavailable = (ev) => {
-        if (ev.data.size > 0) chunksRef.current.push(ev.data)
-      }
-      rec.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop())
-        const blob = new Blob(chunksRef.current, { type: rec.mimeType || 'audio/webm' })
-        setTranscribing(true)
-        try {
-          const out = await transcribeAudioBlob(blob, {
-            provider: cfg.stt_provider === 'browser' ? 'native_rust' : cfg.stt_provider,
-            modelId:
-              cfg.stt_provider === 'native_rust' || cfg.stt_provider === 'browser'
-                ? cfg.active_local_stt_model
-                : undefined,
-            language: cfg.stt_language,
-          })
-          setTestResult({ text: out.text || '(silence)', ms: out.latency_ms })
-          void refresh()
-        } catch (e: any) {
-          toast(e?.message || 'Transcription failed', 'error')
-        } finally {
-          setTranscribing(false)
-        }
-      }
+      streamRef.current = stream
+      const rec = await createPcmWavRecorder(stream)
       recorderRef.current = rec
-      rec.start()
       setTestResult(null)
       setRecording(true)
     } catch (e: any) {
+      streamRef.current?.getTracks().forEach((t) => t.stop())
+      streamRef.current = null
       toast(e?.message || 'Mic permission denied', 'error')
     }
   }
