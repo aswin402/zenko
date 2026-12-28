@@ -5,6 +5,7 @@ use crate::anime_motion::{
     Camera2D, CurveEasing, KeyframeStop, StaggerSpec, eval_curve_easing, eval_keyframes,
     eval_stagger_delay_sec, sample_audio_lipsync_at,
 };
+use crate::audio::{MultiBandEnvelope, extract_multiband_at};
 use crate::audio_dsp::{
     DecodedMonoAudio, SfxEvent, SfxKind, decode_wav_mono_f32, extract_frame_spectrum,
     extract_frame_waveform,
@@ -753,6 +754,9 @@ impl CompiledMotionTimeline {
                 eval_responsive_time_sec(local_sec, active.duration_sec, rt)
             });
             let audio_lipsync = audio_ref.map_or(0.0, |a| sample_audio_lipsync_at(a, clamped_sec));
+            let audio_bands = audio_ref.map_or_else(MultiBandEnvelope::default, |a| {
+                extract_multiband_at(a, clamped_sec)
+            });
             let mut combined_ops: Vec<CinemaFxOp> =
                 Vec::with_capacity(active.post_fx.len() + self.post_fx.len());
             combined_ops.extend(active.post_fx.iter().cloned());
@@ -764,6 +768,7 @@ impl CompiledMotionTimeline {
                 eff_local,
                 self.seed,
                 audio_lipsync,
+                audio_bands,
             );
             base_pm = apply_cinema_fx_stack_pixmap(&base_pm, &combined_ops, theme, clamped_sec)?;
         }
@@ -913,12 +918,25 @@ fn evaluate_single_scene(
         eval_responsive_time_sec(local_sec, entry.duration_sec, rt)
     });
     let audio_lipsync = audio.map_or(0.0, |a| sample_audio_lipsync_at(a, global_sec));
+    let audio_bands = audio.map_or_else(MultiBandEnvelope::default, |a| {
+        extract_multiband_at(a, global_sec)
+    });
 
     // 1. Apply explicit motion tracks onto virtual 2D camera & SceneNode trees
     if !entry.tracks.is_empty() {
-        apply_camera_tracks(&mut canvas, &entry.tracks, eff_local, seed, audio_lipsync);
+        apply_camera_tracks(&mut canvas, &entry.tracks, eff_local, seed, audio_lipsync, audio_bands);
         if let Some(root) = canvas.root.as_mut() {
-            apply_tracks_to_node(root, &entry.tracks, eff_local, 0, 1, seed, theme, audio_lipsync);
+            apply_tracks_to_node(
+                root,
+                &entry.tracks,
+                eff_local,
+                0,
+                1,
+                seed,
+                theme,
+                audio_lipsync,
+                audio_bands,
+            );
         }
         let layer_count = canvas.layers.len().max(1);
         for (idx, layer) in canvas.layers.iter_mut().enumerate() {
@@ -931,6 +949,7 @@ fn evaluate_single_scene(
                 seed,
                 theme,
                 audio_lipsync,
+                audio_bands,
             );
         }
     }
@@ -1162,6 +1181,7 @@ fn eval_motion_track_value(
     sibling_total: usize,
     seed: u64,
     audio_lipsync: f32,
+    audio_bands: MultiBandEnvelope,
 ) -> (f64, f64, f32) {
     let stag_offset = if let Some(ref stag) = track.stagger {
         f64::from(eval_stagger_delay_sec(stag, sibling_idx, sibling_total.max(1)))
@@ -1202,7 +1222,15 @@ fn eval_motion_track_value(
     };
 
     let expr_delta = track.expression.as_ref().map_or(0.0, |e| {
-        eval_motion_expression_with_audio(e, eff_sec, start, seed, sibling_idx, audio_lipsync)
+        eval_motion_expression_with_audio(
+            e,
+            eff_sec,
+            start,
+            seed,
+            sibling_idx,
+            audio_lipsync,
+            audio_bands,
+        )
     });
     (start, eff_sec, base_val + expr_delta)
 }
@@ -1213,6 +1241,7 @@ fn apply_camera_tracks(
     local_sec: f64,
     seed: u64,
     audio_lipsync: f32,
+    audio_bands: MultiBandEnvelope,
 ) {
     for track in tracks {
         if !matches!(
@@ -1224,7 +1253,8 @@ fn apply_camera_tracks(
         ) {
             continue;
         }
-        let (_, _, val) = eval_motion_track_value(track, local_sec, 0, 1, seed, audio_lipsync);
+        let (_, _, val) =
+            eval_motion_track_value(track, local_sec, 0, 1, seed, audio_lipsync, audio_bands);
         let cam = canvas.camera.get_or_insert_with(Camera2D::default);
         match track.property {
             MotionProperty::CameraZoom => cam.zoom = val.clamp(0.1, 16.0),
@@ -1246,6 +1276,7 @@ fn apply_tracks_to_node(
     seed: u64,
     theme: &DocumentTheme,
     audio_lipsync: f32,
+    audio_bands: MultiBandEnvelope,
 ) {
     let node_id = node_style_ref(node).and_then(|s| s.id.as_deref()).map(ToOwned::to_owned);
 
@@ -1271,6 +1302,7 @@ fn apply_tracks_to_node(
             sibling_total,
             seed,
             audio_lipsync,
+            audio_bands,
         );
         match track.property {
             MotionProperty::Opacity => {
@@ -1527,16 +1559,46 @@ fn apply_tracks_to_node(
         | SceneNode::PerspectiveCard { children, .. } => {
             let total = children.len().max(1);
             for (ci, ch) in children.iter_mut().enumerate() {
-                apply_tracks_to_node(ch, tracks, local_sec, ci, total, seed, theme, audio_lipsync);
+                apply_tracks_to_node(
+                    ch,
+                    tracks,
+                    local_sec,
+                    ci,
+                    total,
+                    seed,
+                    theme,
+                    audio_lipsync,
+                    audio_bands,
+                );
             }
         }
         SceneNode::TrackMatteGroup {
             matte, children, ..
         } => {
-            apply_tracks_to_node(matte, tracks, local_sec, 0, 1, seed, theme, audio_lipsync);
+            apply_tracks_to_node(
+                matte,
+                tracks,
+                local_sec,
+                0,
+                1,
+                seed,
+                theme,
+                audio_lipsync,
+                audio_bands,
+            );
             let total = children.len().max(1);
             for (ci, ch) in children.iter_mut().enumerate() {
-                apply_tracks_to_node(ch, tracks, local_sec, ci, total, seed, theme, audio_lipsync);
+                apply_tracks_to_node(
+                    ch,
+                    tracks,
+                    local_sec,
+                    ci,
+                    total,
+                    seed,
+                    theme,
+                    audio_lipsync,
+                    audio_bands,
+                );
             }
         }
         SceneNode::Repeater { child, .. } => {
@@ -1549,6 +1611,7 @@ fn apply_tracks_to_node(
                 seed,
                 theme,
                 audio_lipsync,
+                audio_bands,
             );
         }
         _ => {}
@@ -1907,6 +1970,7 @@ fn apply_fx_tracks_to_ops(
     local_sec: f64,
     seed: u64,
     audio_lipsync: f32,
+    audio_bands: MultiBandEnvelope,
 ) {
     for track in tracks {
         if !matches!(
@@ -1932,7 +1996,8 @@ fn apply_fx_tracks_to_ops(
         } else {
             continue;
         };
-        let (_, _, val) = eval_motion_track_value(track, local_sec, 0, 1, seed, audio_lipsync);
+        let (_, _, val) =
+            eval_motion_track_value(track, local_sec, 0, 1, seed, audio_lipsync, audio_bands);
         apply_fx_param_to_ops(ops, track.property, val, op_idx);
     }
 }

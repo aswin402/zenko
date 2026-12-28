@@ -25,49 +25,52 @@ use tokio_util::sync::CancellationToken;
 use zenko_core::{
     BrowserDisplayMode, BrowserEmulateSpec, HUB_SUBDIR_ZSTUDIO, Result, RiskLevel, TOOL_ZSTUDIO,
     Tool, ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet, ToolSpec,
-    VOICE_KOKORO_DEFAULT_MODEL_ID, VOICE_KOKORO_DEFAULT_VOICE, ZCRAFT_VISION_MAX_IMAGE_BYTES,
-    ZSTUDIO_ACTIONS, ZStudioAction, ZenkoError, is_zstudio_args_mutating,
+    VOICE_KOKORO_DEFAULT_MODEL_ID, VOICE_KOKORO_DEFAULT_VOICE, VOICE_MOONSHINE_DEFAULT_MODEL_ID,
+    VOICE_WHISPER_DEFAULT_MODEL_ID, ZCRAFT_VISION_MAX_IMAGE_BYTES, ZSTUDIO_ACTIONS, ZStudioAction,
+    ZenkoError, is_zstudio_args_mutating,
 };
 use zenko_providers::{
     is_local_voice_model_installed, strip_markdown_for_speech, synthesize_native_tts,
+    transcribe_native_stt,
 };
 use zenko_zcraft::constants::{
     DEFAULT_DECK_THEME_ID, DOCUMENT_THEMES, MAX_DOC_FILE_BYTES, resolve_theme,
 };
 use zenko_zstudio::{
-    AudioEnvelopeCurve, Axis3D, BLEND_MODE_NAMES, BlendMode, BrandKitSpec, CANVAS_PRESETS,
-    CaptionStyle, CinemaFxOp, DEFAULT_STUDIO_AUDIO_RATE, DIAGRAM_KIND_NAMES, DeckToVideoOptions,
-    DiagramSpec, Export3DFormat, HtmlCompileOptions, HtmlRenderEngineMode, ImageTraceOptions,
-    LinearImageF32, MAX_ANIM_FRAMES, MaskSpec, NleClip,
+    AudioEnvelopeCurve, AudioFadeCurve, AudioFxOp, AudioMixBus, AudioMixClip, AudioMixSpec,
+    AudioMixTrack, AudioTrackRole, Axis3D, BLEND_MODE_NAMES, BROADCAST_SAMPLE_RATE, BlendMode,
+    BrandKitSpec, CANVAS_PRESETS, CaptionStyle, CinemaFxOp, DEFAULT_STUDIO_AUDIO_RATE,
+    DIAGRAM_KIND_NAMES, DeckToVideoOptions, DiagramSpec, Export3DFormat, HtmlCompileOptions,
+    HtmlRenderEngineMode, ImageTraceOptions, LinearImageF32, MAX_ANIM_FRAMES, MaskSpec, NleClip,
     NleColorGrade, NleEditSpec, NleOverlay, PHOTO_LUT_PRESETS, PhotoOp, ProjectPatchOp,
     SOUNDTRACK_KINDS, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS, STUDIO_RECIPES, STUDIO_TEMPLATES,
     STUDIO_VIDEO_FORMATS, SafeZoneProfile, Scene3DSessionStore, Scene3DSpec, Scene3DTxOp,
     SceneTransitionKind, SfxEvent, SfxKind, SoundtrackKind, StudioAnimFormat, StudioCanvasSpec,
     StudioImageFormat, StudioMotionSpec, StudioPhotoSpec, StudioProjectFile, StudioProjectPayload,
-    StudioVideoFormat, SvgOptimizeOptions, VideoEncoderMode, ZStudioError, analyze_part_features,
-    analyze_reference_gif_bytes, analyze_reference_rgba_sequence, analyze_wav_audio,
-    apply_brand_kit_to_motion, apply_photo_pipeline_f32, apply_project_patches, audit_3d_print_dfm,
-    compare_png_renders,
+    StudioVideoFormat, SvgOptimizeOptions, VideoEncoderMode, ZStudioError,
+    align_transcript_to_forced_words, analyze_part_features, analyze_reference_gif_bytes,
+    analyze_reference_rgba_sequence, analyze_wav_audio, apply_brand_kit_to_motion,
+    apply_photo_pipeline_f32, apply_project_patches, audit_3d_print_dfm, compare_png_renders,
     compile_html_to_canvas, compile_html_to_motion, compile_markdown_to_motion_spec,
     compile_pdf_to_motion_spec, compile_pptx_to_motion_spec, compile_studio_recipe,
     compile_studio_template, compile_website_to_motion_spec, compile_zstudio_dsl,
     compose_pixmaps_contact_sheet_png, compute_part_clearance, concat_scene_wav_tracks,
-    decode_image_rgba, decode_png_to_rgba8, decode_wav_mono_f32, detect_browser_required_features,
-    encode_pixmaps_to_animated_webp, encode_pixmaps_to_apng, encode_pixmaps_to_gif,
-    encode_pixmaps_to_video, encode_rgba8_to_webp, export_animated_scene3d_to_glb,
-    export_motion_to_otio_json, export_nle_to_otio_json, export_scene3d_to_3mf,
-    export_scene3d_to_blueprint_svg, export_scene3d_to_glb, export_scene3d_to_obj,
-    export_scene3d_to_step, export_scene3d_to_stl, extract_brand_from_html_or_css,
-    extract_color_match_stats, ffmpeg_is_available, flatten_scene3d_public, html_has_scene_blocks, inspect_project,
-    lint_assembly, list_studio_recipes, list_studio_templates, mix_voice_bgm_and_sfx,
-    optimize_svg, parse_srt,
-    parse_vtt, reflow_motion_spec_for_preset, render_motion_storyboard_with_safe_zone,
-    render_nle_edit, render_scene3d_to_pixmap, render_scene3d_to_png, render_scene3d_to_rgba8,
-    render_scopes_rgba, render_snapshot_frames, render_studio_animation, render_studio_diagram,
-    render_studio_scene,
-    render_studio_template, render_studio_video, resolve_canvas_preset, rgba8_to_premul_pixmap,
-    sanitize_slug, section_slice_mesh, serialize_srt, split_text_to_caption_cues,
-    synthesize_soundtrack_wav, trace_image_to_svg, wav_duration_sec,
+    decode_image_rgba, decode_png_to_rgba8, decode_wav_mono_f32, decode_wav_stereo_f32,
+    detect_browser_required_features, encode_pixmaps_to_animated_webp, encode_pixmaps_to_apng,
+    encode_pixmaps_to_gif, encode_pixmaps_to_video, encode_rgba8_to_webp,
+    export_animated_scene3d_to_glb, export_motion_to_otio_json, export_nle_to_otio_json,
+    export_scene3d_to_3mf, export_scene3d_to_blueprint_svg, export_scene3d_to_glb,
+    export_scene3d_to_obj, export_scene3d_to_step, export_scene3d_to_stl,
+    extract_brand_from_html_or_css, extract_color_match_stats, ffmpeg_is_available,
+    flatten_scene3d_public, html_has_scene_blocks, inspect_project, lint_assembly,
+    list_studio_recipes, list_studio_templates, mix_voice_bgm_and_sfx, optimize_svg, parse_srt,
+    parse_vtt, reflow_motion_spec_for_preset, render_audio_mix,
+    render_motion_storyboard_with_safe_zone, render_nle_edit, render_scene3d_to_pixmap,
+    render_scene3d_to_png, render_scene3d_to_rgba8, render_scopes_rgba, render_snapshot_frames,
+    render_studio_animation, render_studio_diagram, render_studio_scene, render_studio_template,
+    render_studio_video, resolve_canvas_preset, rgba8_to_premul_pixmap, sanitize_slug,
+    section_slice_mesh, serialize_srt, split_text_to_caption_cues, sync_audio_gcc_phat,
+    synthesize_soundtrack_wav, trace_image_to_svg, wav_duration_sec, words_to_caption_cues,
     wrap_html_for_browser_capture,
 };
 
@@ -118,7 +121,7 @@ impl Tool for ZStudioTool {
         let templates: Vec<&str> = STUDIO_TEMPLATES.iter().map(|t| t.id).collect();
         let themes: Vec<&str> = DOCUMENT_THEMES.iter().map(|t| t.id).collect();
         let props: serde_json::Map<String, Value> = [
-            ("action", json!({ "type": "string", "enum": ZSTUDIO_ACTIONS, "description": "Studio action: `list_templates`, `list_presets`, `list_recipes`, `render_template`, `render_recipe`, `render_html`, `create_diagram`, `create_svg`, `create_image`, `create_3d`, `edit_image`, `patch_project`, `render_storyboard`, `snapshot_frames`, `compare_renders`, `create_animation`, `create_video`, `edit_video`, `deck_to_video`, `website_to_video`, `brand_kit`, `synthesize_voice`, `analyze_audio`, or `analyze_reference`." })),
+            ("action", json!({ "type": "string", "enum": ZSTUDIO_ACTIONS, "description": "Studio action: `list_templates`, `list_presets`, `list_recipes`, `render_template`, `render_recipe`, `render_html`, `create_diagram`, `create_svg`, `create_image`, `create_3d`, `edit_image`, `patch_project`, `render_storyboard`, `snapshot_frames`, `compare_renders`, `create_animation`, `create_video`, `edit_video`, `deck_to_video`, `website_to_video`, `brand_kit`, `synthesize_voice`, `analyze_audio`, `mix_audio`, or `analyze_reference`." })),
             ("scene_3d", json!({ "type": "object", "description": "Pure-Rust multi-core tiled 3D PBR + SAH-BVH hybrid raytracing engine spec for `create_3d` (`objects`, `camera` [incl. `spline` Catmull-Rom flythrough], `view`: `iso|front|back|left|right|top|quad|custom`, `shading`: `pbr|path_trace|cel_toon|clay|normal|wireframe`, `environment`: `{preset: studio|daylight|sunset|overcast|night_neon|clean_white|void, intensity, rotation_deg, rotation_xyz_deg, sun_elevation_deg, visible_background, background_blurriness, background_intensity}`, `fog`, `lights` [incl. analytical LTC `rect_area`, `directional`, `point`, `spot`, `hemisphere`, `ambient`], `ground_grid`, `shadow_catcher_ground`, `transparent_bg`, `post`: `{ssaa, shadows, pcss_shadows, raytraced_shadows, raytraced_reflections, raytraced_ao, path_trace_spp, denoise, ssao, bloom_strength, outline_width, tone_mapping: aces_filmic|agx|pbr_neutral|reinhard|linear, chromatic_aberration, film_grain, fxaa, color_grade, dof}`). Physical materials support Fdez-Agüera multi-scattering GGX, `metallic`, `roughness`, `clearcoat`+`clearcoat_roughness`, `anisotropy`, `dispersion`, `specular_intensity`/`specular_color`, `transmission`/`ior`/`thickness`/`attenuation_color`, `sheen`, `iridescence`, `subsurface`, `alpha_cutoff`, `shadow_catcher`, `unlit`, `bump_strength`, `triplanar`, and procedural `fbm_noise`/`voronoi`/`brick`/`fabric`." })),
             ("objects", json!({ "type": "array", "items": { "type": "object" }, "description": "Top-level 3D `Object3D` array shorthand for `create_3d` (`geometry`, `material`, `position`, `pivot`, `rotation_deg`, `scale`, `spin_deg_per_sec`, `bob_amp`, `sway_deg`, `keyframes`, `loop_mode`, `pattern_linear`, `pattern_radial`, `children`)." })),
             ("script", json!({ "type": "string", "description": "Compact `ZStudio-Pipe` parametric 3D DSL for `create_3d` (5x-15x fewer tokens than JSON! Supports `def` macros, `[expr for i in range(n)]`, `loft`/`sweep`/`nurbs`/`thread`, `mirror(\"x\")`, relational `on(base)`/`align(axis,min|center|max,val)`, BVH4 exact CSG `union`/`cut`/`intersect`, CAD ops `bevel`/`shell`/`solidify`/`subsurf`/`extrude_faces`/`inset`/`deform`/`decimate`/`simplify`/`unwrap_uv`, `mat(...)`, `pivot`/`sway`/`kf`/`anim_part`, `env(...)`, `camera(...)`)." })),
@@ -204,6 +207,17 @@ impl Tool for ZStudioTool {
             ("soundtrack", json!({ "type": "string", "enum": SOUNDTRACK_KINDS, "description": "Built-in 100% pure-Rust procedural soundtrack / ambient audio bed (`warm_ambient`, `lofi_pad`, `purr_lullaby`, `pulse_synth`, `cinematic_swell`, `soft_rain`) muxed directly into MP4/WebM with zero external plugins." })),
             ("bgm_base_db", json!({ "type": "number", "description": "Base BGM gain in dB under voiceover (default `-16.0`; standalone soundtracks normalize cleanly to `-16 LUFS`)." })),
             ("bgm_duck_db", json!({ "type": "number", "description": "Sidechain BGM duck amount under speech in dB (default `-12.0`)." })),
+            ("transcribe", json!({ "type": "boolean", "description": "For `analyze_audio`: run local STT transcription + acoustic VAD forced word alignment (`words[]` & `cues[]`, plus optional sibling `.srt` when `export_srt: true`)." })),
+            ("tracks", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered 48 kHz stereo audio tracks for `mix_audio` (`id`, `bus`, `role`: `voice|music|sfx|ambience`, `gain_db`, `pan` [-1..1], `mute`, `solo`, `duck_under_voice_db`, `duck_sensitivity`, `duck_fade_sec`, `fx`, `clips`: `[{ path|soundtrack, start_sec, source_in_sec, duration_sec, gain_db, pan, speed, maintain_pitch, fade_in_sec, fade_out_sec, fade_curve: constant_gain|constant_power|exponential, loop_clip, fx }]`)." })),
+            ("buses", json!({ "type": "array", "items": { "type": "object" }, "description": "Submix audio buses for `mix_audio` (`id`, `gain_db`, `pan`, `fx`)." })),
+            ("fx", json!({ "type": "array", "items": { "type": "object" }, "description": "Broadcast DSP strip ops for single-file `mix_audio` (`parametric_eq`, `compressor`, `gate`, `true_peak_limiter`, `speech_enhance`, `de_esser`, `de_hum`, `de_noise`, `de_reverb`, `stereo_width`)." })),
+            ("master_fx", json!({ "type": "array", "items": { "type": "object" }, "description": "Master bus DSP ops for `mix_audio` applied before broadcast BS.1770-4 loudness normalization & brick-wall true-peak limiting." })),
+            ("sync_to_path", json!({ "type": "string", "description": "Second `.wav` audio file for `mix_audio` two-stage GCC-PHAT-beta waveform sync against `path` (returns exact `offset_sec`, `offset_samples`, `confidence`, `distinctness`, and `polarity_inverted`)." })),
+            ("target_lufs", json!({ "type": "number", "description": "Broadcast integrated BS.1770-4 loudness target in LUFS for `mix_audio` (e.g. `-16.0` web/podcast, `-14.0` streaming, `-23.0` EBU R128; set `null` to skip normalization)." })),
+            ("true_peak_ceiling_dbtp", json!({ "type": "number", "description": "Brick-wall 4x oversampled True-Peak limiter ceiling in dBTP for `mix_audio` (default `-1.0`)." })),
+            ("sample_rate", json!({ "type": "integer", "description": "Output sample rate in Hz for `mix_audio` (default `48000`)." })),
+            ("speed", json!({ "type": "number", "description": "Playback speed multiplier (`0.25..=4.0`) for single-file `mix_audio`." })),
+            ("maintain_pitch", json!({ "type": "boolean", "description": "Use WSOLA pitch-preserving stereo time-stretch when `speed != 1.0` in `mix_audio` (default true)." })),
             ("auto_sfx", json!({ "type": "boolean", "description": "Synthesize subtle procedural transition `whoosh` and `pop` SFX automatically (default false)." })),
             ("sfx_events", json!({ "type": "array", "items": { "type": "object" }, "description": "Explicit procedural SFX cues (`kind`: `whoosh|pop|click|chime|sub_drop|riser`, `time_sec`, `gain_db`)." })),
             ("snap_to_beats", json!({ "type": "boolean", "description": "When `bgm_path` is provided, snap scene cuts gently to the detected beat grid." })),
@@ -238,7 +252,7 @@ impl Tool for ZStudioTool {
         .collect();
         ToolSpec {
             name: TOOL_ZSTUDIO.into(),
-            description: "Pure-Rust 2D/3D visual media, CAD/PBR 3D studio (`create_3d` -> PNG/WebP/Quad/MP4/GIF/GLB/OBJ/STL/3MF+DFM/STEP-BRep/Blueprint-SVG), HTML/CSS/Tailwind renderer, photo/video editor, Anime.js v4 motion engine (`keyframes`, `spring`/`cubic_bezier`, 2D grid `stagger`, `split_text`, `transform_group`, `camera`, `audio_envelope` lip-sync), and standalone `synthesize_voice` WAV+SRT+lip-sync generator.".into(),
+            description: "Pure-Rust 2D/3D visual media, CAD/PBR 3D studio (`create_3d` -> PNG/WebP/Quad/MP4/GIF/GLB/OBJ/STL/3MF+DFM/STEP-BRep/Blueprint-SVG), HTML/CSS/Tailwind renderer, photo/video editor, Anime.js v4 motion & Cinema VFX compositor (Lottie v5.9.6 export), 48 kHz broadcast stereo audio DSP & multi-bus mixer (`mix_audio`, BS.1770-4 LUFS, WSOLA stretch, GCC-PHAT-beta sync, local STT forced alignment), and standalone `synthesize_voice` WAV+SRT+lip-sync generator.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": props,
@@ -293,6 +307,7 @@ impl Tool for ZStudioTool {
             ZStudioAction::BrandKit => handle_brand_kit(ctx, &args).await,
             ZStudioAction::SynthesizeVoice => handle_synthesize_voice(ctx, &args).await,
             ZStudioAction::AnalyzeAudio => handle_analyze_audio(ctx, &args).await,
+            ZStudioAction::MixAudio => handle_mix_audio(ctx, &args).await,
             ZStudioAction::AnalyzeReference => handle_analyze_reference(ctx, &args).await,
         };
 
@@ -677,6 +692,17 @@ fn parse_motion_spec(args: &Value) -> std::result::Result<StudioMotionSpec, ZStu
             "ambient_sound",
             "bgm_base_db",
             "bgm_duck_db",
+            "transcribe",
+            "tracks",
+            "buses",
+            "fx",
+            "master_fx",
+            "sync_to_path",
+            "target_lufs",
+            "true_peak_ceiling_dbtp",
+            "sample_rate",
+            "speed",
+            "maintain_pitch",
             "sfx_events",
             "srt_path",
             "export_srt",
@@ -946,19 +972,503 @@ async fn handle_analyze_audio(
             )
         })?;
     let (resolved, bytes) = read_jailed_media_bytes(ctx, raw_path).await?;
-    let report = tokio::task::spawn_blocking(move || analyze_wav_audio(&bytes))
+    let bytes_for_analysis = bytes.clone();
+    let report = tokio::task::spawn_blocking(move || analyze_wav_audio(&bytes_for_analysis))
         .await
         .map_err(|e| ZStudioError::render(format!("audio analyzer worker failed: {e}")))??;
     let display = format_display_rel_path(&resolved, &ctx.workspace_dir, &ctx.hub_dir, raw_path);
-    Ok(ToolOutput::ok(
+
+    let want_transcribe = args
+        .get("transcribe")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut response = json!({
+        "success": true,
+        "action": "analyze_audio",
+        "path": display,
+        "analysis": report,
+    });
+
+    if want_transcribe {
+        let models_root = ctx.data_dir.join("models").join("voice");
+        let chosen_model = args
+            .get("model_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                [
+                    VOICE_MOONSHINE_DEFAULT_MODEL_ID,
+                    VOICE_WHISPER_DEFAULT_MODEL_ID,
+                ]
+                .into_iter()
+                .find(|id| is_local_voice_model_installed(&models_root, id))
+                .map(ToOwned::to_owned)
+            });
+
+        match chosen_model {
+            Some(model_id) if is_local_voice_model_installed(&models_root, &model_id) => {
+                let bytes_for_stt = bytes.clone();
+                match transcribe_native_stt(models_root, model_id.clone(), bytes_for_stt, 120).await
+                {
+                    Ok(stt) => {
+                        let transcript = stt.text.trim().to_string();
+                        let decoded_mono = tokio::task::spawn_blocking(move || {
+                            decode_wav_mono_f32(&bytes)
+                        })
+                        .await
+                        .map_err(|e| {
+                            ZStudioError::render(format!("audio decode worker failed: {e}"))
+                        })??;
+                        let words = align_transcript_to_forced_words(
+                            &transcript,
+                            &decoded_mono,
+                            0.0,
+                            decoded_mono.duration_sec(),
+                        );
+                        let cues = words_to_caption_cues(&words, 6);
+                        let export_srt = args
+                            .get("export_srt")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let srt_output = if export_srt && !cues.is_empty() {
+                            let srt = serialize_srt(&cues);
+                            let srt_path = resolved.with_extension("srt");
+                            let _ =
+                                write_output_with_vault(ctx, args, &srt_path, srt.as_bytes()).await;
+                            Some(format_display_rel_path(
+                                &srt_path,
+                                &ctx.workspace_dir,
+                                &ctx.hub_dir,
+                                &srt_path.display().to_string(),
+                            ))
+                        } else {
+                            None
+                        };
+                        if let Some(obj) = response.as_object_mut() {
+                            obj.insert("transcription_status".into(), json!("ok"));
+                            obj.insert("stt_model".into(), json!(model_id));
+                            obj.insert("transcript".into(), json!(transcript));
+                            obj.insert("word_count".into(), json!(words.len()));
+                            obj.insert("words".into(), json!(words));
+                            obj.insert("cues".into(), json!(cues));
+                            if let Some(srt_out) = srt_output {
+                                obj.insert("srt_output".into(), json!(srt_out));
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        if let Some(obj) = response.as_object_mut() {
+                            obj.insert("transcription_status".into(), json!("error"));
+                            obj.insert("transcription_error".into(), json!(err.to_string()));
+                        }
+                    }
+                }
+            }
+            _ => {
+                if let Some(obj) = response.as_object_mut() {
+                    obj.insert(
+                        "transcription_status".into(),
+                        json!("no_local_stt_installed"),
+                    );
+                    obj.insert(
+                        "transcription_note".into(),
+                        json!(format!(
+                            "No local STT model (`{VOICE_MOONSHINE_DEFAULT_MODEL_ID}` or `{VOICE_WHISPER_DEFAULT_MODEL_ID}`) is installed under `{}`.",
+                            models_root.display()
+                        )),
+                    );
+                }
+            }
+        }
+    }
+
+    Ok(ToolOutput::ok(response.to_string()))
+}
+
+/// Pure-Rust 48 kHz broadcast stereo audio DSP rack, multi-track & submix bus mixer,
+/// WSOLA pitch-preserving time-stretch, BS.1770-4 loudness mastering, and GCC-PHAT-beta sync.
+async fn handle_mix_audio(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    // Mode A: Two-stage GCC-PHAT-beta waveform sync (`path` + `sync_to_path`, no render requested)
+    if let Some(sync_raw) = args
+        .get("sync_to_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && args.get("tracks").is_none()
+        && args.get("fx").is_none()
+        && args.get("master_fx").is_none()
+    {
+        let ref_raw = args
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ZStudioError::invalid_arg(
+                    "missing required reference `path` alongside `sync_to_path`",
+                    "Pass both `path` (reference `.wav`) and `sync_to_path` (target `.wav`).",
+                )
+            })?;
+        let (ref_resolved, ref_bytes) = read_jailed_media_bytes(ctx, ref_raw).await?;
+        let (tgt_resolved, tgt_bytes) = read_jailed_media_bytes(ctx, sync_raw).await?;
+        let sync = tokio::task::spawn_blocking(move || -> std::result::Result<_, ZStudioError> {
+            let (reference, _ref_ch) = decode_wav_stereo_f32(&ref_bytes)?;
+            let (target, _tgt_ch) = decode_wav_stereo_f32(&tgt_bytes)?;
+            Ok(sync_audio_gcc_phat(&reference, &target))
+        })
+        .await
+        .map_err(|e| ZStudioError::render(format!("audio sync worker failed: {e}")))??;
+
+        return Ok(ToolOutput::ok(
+            json!({
+                "success": true,
+                "action": "mix_audio",
+                "mode": "waveform_sync",
+                "reference_path": format_display_rel_path(&ref_resolved, &ctx.workspace_dir, &ctx.hub_dir, ref_raw),
+                "target_path": format_display_rel_path(&tgt_resolved, &ctx.workspace_dir, &ctx.hub_dir, sync_raw),
+                "sync": sync,
+            })
+            .to_string(),
+        ));
+    }
+
+    let sample_rate = args
+        .get("sample_rate")
+        .and_then(Value::as_u64)
+        .map(|v| v as u32)
+        .unwrap_or(BROADCAST_SAMPLE_RATE);
+    let duration_sec = args.get("duration_sec").and_then(Value::as_f64);
+    let target_lufs = match args.get("target_lufs") {
+        Some(Value::Null) => None,
+        Some(v) => v.as_f64(),
+        None => Some(-16.0),
+    };
+    let true_peak_ceiling_dbtp = args
+        .get("true_peak_ceiling_dbtp")
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .unwrap_or(-1.0);
+    let master_fx: Vec<AudioFxOp> = args
+        .get("master_fx")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| {
+            ZStudioError::invalid_arg(
+                format!("invalid `master_fx` array: {e}"),
+                "Each op must be a tagged `AudioFxOp` (`parametric_eq`, `compressor`, `gate`, `true_peak_limiter`, `speech_enhance`, `de_esser`, `de_hum`, `de_noise`, `de_reverb`, `stereo_width`).",
+            )
+        })?
+        .unwrap_or_default();
+    let buses: Vec<AudioMixBus> = args
+        .get("buses")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| {
+            ZStudioError::invalid_arg(
+                format!("invalid `buses` array: {e}"),
+                "Provide `buses: [{ id, gain_db, pan, fx }]`.",
+            )
+        })?
+        .unwrap_or_default();
+
+    let mut tracks: Vec<AudioMixTrack> = Vec::new();
+    let mut stem = args
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("audio-mix")
+        .to_string();
+
+    if let Some(raw_tracks) = args.get("tracks").and_then(Value::as_array) {
+        for (t_idx, raw_t) in raw_tracks.iter().enumerate() {
+            let id = raw_t
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| format!("track_{}", t_idx + 1));
+            let bus = raw_t
+                .get("bus")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let role: AudioTrackRole = raw_t
+                .get("role")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|e| {
+                    ZStudioError::invalid_arg(
+                        format!("invalid track `{id}` role: {e}"),
+                        "Valid track roles: `voice`, `music`, `sfx`, `ambience`.",
+                    )
+                })?
+                .unwrap_or_default();
+            let track_fx: Vec<AudioFxOp> = raw_t
+                .get("fx")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|e| {
+                    ZStudioError::invalid_arg(
+                        format!("invalid `fx` on track `{id}`: {e}"),
+                        "Use valid `AudioFxOp` entries.",
+                    )
+                })?
+                .unwrap_or_default();
+
+            let raw_clips = raw_t
+                .get("clips")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    ZStudioError::invalid_arg(
+                        format!("track `{id}` is missing `clips` array"),
+                        "Each track requires `clips: [{ path | soundtrack, start_sec, ... }]`.",
+                    )
+                })?;
+
+            let mut clips = Vec::with_capacity(raw_clips.len());
+            for (c_idx, raw_c) in raw_clips.iter().enumerate() {
+                let clip_duration = raw_c.get("duration_sec").and_then(Value::as_f64);
+                let wav_bytes = if let Some(clip_path) = raw_c
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let (_resolved, bytes) = read_jailed_media_bytes(ctx, clip_path).await?;
+                    bytes
+                } else if let Some(st_name) = raw_c
+                    .get("soundtrack")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let kind = SoundtrackKind::parse(st_name).ok_or_else(|| {
+                        ZStudioError::invalid_arg(
+                            format!("unknown soundtrack `{st_name}` on track `{id}` clip {c_idx}"),
+                            format!("Valid soundtracks: {}", SOUNDTRACK_KINDS.join(", ")),
+                        )
+                    })?;
+                    let dur = clip_duration.or(duration_sec).unwrap_or(6.0).clamp(0.5, 180.0);
+                    let seed = (t_idx as u64)
+                        .wrapping_mul(31)
+                        .wrapping_add(c_idx as u64)
+                        .wrapping_add(1);
+                    tokio::task::spawn_blocking(move || {
+                        synthesize_soundtrack_wav(kind, dur, sample_rate, seed)
+                    })
+                    .await
+                    .map_err(|e| ZStudioError::render(format!("soundtrack synth failed: {e}")))?
+                } else {
+                    return Err(ZStudioError::invalid_arg(
+                        format!("track `{id}` clip {c_idx} requires `path` or `soundtrack`"),
+                        "Provide a workspace/`hub:` `.wav` `path` or procedural `soundtrack`.",
+                    ));
+                };
+
+                let fade_curve: AudioFadeCurve = raw_c
+                    .get("fade_curve")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(|e| {
+                        ZStudioError::invalid_arg(
+                            format!("invalid `fade_curve` on track `{id}` clip {c_idx}: {e}"),
+                            "Valid fade curves: `constant_gain`, `constant_power`, `exponential`.",
+                        )
+                    })?
+                    .unwrap_or_default();
+                let clip_fx: Vec<AudioFxOp> = raw_c
+                    .get("fx")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(|e| {
+                        ZStudioError::invalid_arg(
+                            format!("invalid clip `fx` on track `{id}` clip {c_idx}: {e}"),
+                            "Use valid `AudioFxOp` entries.",
+                        )
+                    })?
+                    .unwrap_or_default();
+
+                clips.push(AudioMixClip {
+                    wav_bytes,
+                    start_sec: raw_c.get("start_sec").and_then(Value::as_f64).unwrap_or(0.0),
+                    source_in_sec: raw_c
+                        .get("source_in_sec")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0),
+                    duration_sec: clip_duration,
+                    gain_db: raw_c.get("gain_db").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                    pan: raw_c.get("pan").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                    speed: raw_c.get("speed").and_then(Value::as_f64).unwrap_or(1.0),
+                    maintain_pitch: raw_c
+                        .get("maintain_pitch")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
+                    fade_in_sec: raw_c
+                        .get("fade_in_sec")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0) as f32,
+                    fade_out_sec: raw_c
+                        .get("fade_out_sec")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0) as f32,
+                    fade_curve,
+                    loop_clip: raw_c
+                        .get("loop_clip")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    fx: clip_fx,
+                });
+            }
+
+            tracks.push(AudioMixTrack {
+                id,
+                bus,
+                role,
+                gain_db: raw_t.get("gain_db").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                pan: raw_t.get("pan").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                mute: raw_t.get("mute").and_then(Value::as_bool).unwrap_or(false),
+                solo: raw_t.get("solo").and_then(Value::as_bool).unwrap_or(false),
+                duck_under_voice_db: raw_t
+                    .get("duck_under_voice_db")
+                    .and_then(Value::as_f64)
+                    .map(|v| v as f32),
+                duck_sensitivity: raw_t
+                    .get("duck_sensitivity")
+                    .and_then(Value::as_f64)
+                    .map(|v| v as f32)
+                    .unwrap_or(0.5),
+                duck_fade_sec: raw_t
+                    .get("duck_fade_sec")
+                    .and_then(Value::as_f64)
+                    .map(|v| v as f32)
+                    .unwrap_or(0.25),
+                fx: track_fx,
+                clips,
+            });
+        }
+    } else if let Some(single_path) = args
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let (resolved, bytes) = read_jailed_media_bytes(ctx, single_path).await?;
+        if args.get("title").is_none()
+            && let Some(s) = resolved.file_stem().and_then(|s| s.to_str())
+        {
+            stem = format!("{s}-mastered");
+        }
+        let strip_fx: Vec<AudioFxOp> = args
+            .get("fx")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|e| {
+                ZStudioError::invalid_arg(
+                    format!("invalid `fx` array: {e}"),
+                    "Provide valid `AudioFxOp` items.",
+                )
+            })?
+            .unwrap_or_default();
+        tracks.push(AudioMixTrack {
+            id: "main".into(),
+            role: AudioTrackRole::Voice,
+            gain_db: args.get("gain_db").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+            pan: args.get("pan").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+            fx: strip_fx,
+            clips: vec![AudioMixClip {
+                wav_bytes: bytes,
+                start_sec: 0.0,
+                source_in_sec: args
+                    .get("source_in_sec")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0),
+                duration_sec,
+                gain_db: 0.0,
+                pan: 0.0,
+                speed: args.get("speed").and_then(Value::as_f64).unwrap_or(1.0),
+                maintain_pitch: args
+                    .get("maintain_pitch")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
+                fade_in_sec: args
+                    .get("fade_in_sec")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0) as f32,
+                fade_out_sec: args
+                    .get("fade_out_sec")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0) as f32,
+                fade_curve: AudioFadeCurve::ConstantPower,
+                loop_clip: false,
+                fx: Vec::new(),
+            }],
+            ..Default::default()
+        });
+    } else {
+        return Err(ZStudioError::invalid_arg(
+            "missing `tracks` array or single-file `path` for `mix_audio`",
+            "Pass `tracks: [{ id, role, clips: [{ path }] }]`, or single-file `path` + `fx`/`speed`/`target_lufs`, or `path` + `sync_to_path` for waveform sync.",
+        ));
+    }
+
+    let mix_spec = AudioMixSpec {
+        sample_rate,
+        duration_sec,
+        target_lufs,
+        true_peak_ceiling_dbtp,
+        master_fx,
+        buses,
+        tracks,
+    };
+
+    let (wav_bytes, receipt) =
+        tokio::task::spawn_blocking(move || render_audio_mix(&mix_spec))
+            .await
+            .map_err(|e| ZStudioError::render(format!("audio mix worker failed: {e}")))??;
+
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| default_vault_output(&stem, "wav"));
+    let out_path = resolve_output_path(ctx, &raw_out)?;
+    let vault_ref = write_output_with_vault(ctx, args, &out_path, &wav_bytes).await?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+
+    let mut output = ToolOutput::ok(
         json!({
             "success": true,
-            "action": "analyze_audio",
-            "path": display,
-            "analysis": report,
+            "action": "mix_audio",
+            "output": display_out,
+            "vault_path": vault_ref,
+            "format": "wav",
+            "mime_type": "audio/wav",
+            "receipt": receipt,
         })
         .to_string(),
-    ))
+    );
+    output.metadata = Some(json!({
+        "path": out_path.display().to_string(),
+        "hub_path": vault_ref,
+        "bytes": wav_bytes.len(),
+        "vision_attached": false,
+    }));
+    Ok(output)
 }
 
 async fn prepare_audio_and_subtitles(

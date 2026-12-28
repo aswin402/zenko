@@ -10803,6 +10803,7 @@ pub const ZSTUDIO_ACTIONS: &[&str] = &[
     "brand_kit",
     "synthesize_voice",
     "analyze_audio",
+    "mix_audio",
     "analyze_reference",
 ];
 
@@ -10832,6 +10833,7 @@ pub enum ZStudioAction {
     BrandKit,
     SynthesizeVoice,
     AnalyzeAudio,
+    MixAudio,
     AnalyzeReference,
 }
 
@@ -10877,6 +10879,9 @@ impl ZStudioAction {
                 Some(Self::SynthesizeVoice)
             }
             "analyze_audio" | "audio_analyze" | "beats" => Some(Self::AnalyzeAudio),
+            "mix_audio" | "audio_mix" | "master_audio" | "sync_audio" | "audio_dsp" => {
+                Some(Self::MixAudio)
+            }
             "analyze_reference" | "reference_pacing" | "extract_pacing" => {
                 Some(Self::AnalyzeReference)
             }
@@ -10909,6 +10914,7 @@ impl ZStudioAction {
             Self::BrandKit => "brand_kit",
             Self::SynthesizeVoice => "synthesize_voice",
             Self::AnalyzeAudio => "analyze_audio",
+            Self::MixAudio => "mix_audio",
             Self::AnalyzeReference => "analyze_reference",
         }
     }
@@ -10938,7 +10944,8 @@ impl ZStudioAction {
             | Self::DeckToVideo
             | Self::WebsiteToVideo
             | Self::BrandKit
-            | Self::SynthesizeVoice => true,
+            | Self::SynthesizeVoice
+            | Self::MixAudio => true,
         }
     }
 }

@@ -6,6 +6,7 @@
 //! - Zero-Regex Procedural Motion Expressions & Loop Modes (`LoopMode`: `clamp`, `cycle`, `pingpong`,
 //!   `continue`; `MotionExpression`: `wiggle`, `sine`, `bounce`, `beat_pulse`, `linear_rate`)
 
+use crate::audio::{AudioBandKind, MultiBandEnvelope};
 use crate::constants::Rgba8;
 use crate::layout::DrawCmd;
 use crate::motion::{EasingKind, StudioRng, fbm_2d};
@@ -134,7 +135,7 @@ pub enum MotionExpression {
     },
     /// Continuous linear rate (`per_sec * elapsed_sec`, ideal for steady spins & pans).
     LinearRate { per_sec: f32 },
-    /// Audio-reactive lip-sync / vocal energy curve (`offset + scale * rms_mouth.powf(power)`).
+    /// Audio-reactive lip-sync / multi-band FFT energy curve (`offset + scale * band_energy.powf(power)`).
     AudioEnvelope {
         #[serde(default = "default_audio_scale")]
         scale: f32,
@@ -142,6 +143,9 @@ pub enum MotionExpression {
         offset: f32,
         #[serde(default = "default_audio_scale")]
         power: f32,
+        /// Frequency band (`full` wideband/lip-sync, `sub_bass`, `bass`, `mid`, `treble`).
+        #[serde(default)]
+        band: AudioBandKind,
     },
 }
 
@@ -235,10 +239,18 @@ pub fn eval_motion_expression(
     base_seed: u64,
     sibling_idx: usize,
 ) -> f32 {
-    eval_motion_expression_with_audio(expr, t_sec, start_sec, base_seed, sibling_idx, 0.0)
+    eval_motion_expression_with_audio(
+        expr,
+        t_sec,
+        start_sec,
+        base_seed,
+        sibling_idx,
+        0.0,
+        MultiBandEnvelope::default(),
+    )
 }
 
-/// Evaluates a declarative `MotionExpression` with an optional audio lip-sync sample (`0.0..=1.0`).
+/// Evaluates a declarative `MotionExpression` with lip-sync + multi-band FFT audio reactivity.
 pub fn eval_motion_expression_with_audio(
     expr: &MotionExpression,
     t_sec: f64,
@@ -246,6 +258,7 @@ pub fn eval_motion_expression_with_audio(
     base_seed: u64,
     sibling_idx: usize,
     audio_lipsync: f32,
+    bands: MultiBandEnvelope,
 ) -> f32 {
     let local = (t_sec - start_sec).max(0.0);
     match expr {
@@ -307,7 +320,17 @@ pub fn eval_motion_expression_with_audio(
             scale,
             offset,
             power,
-        } => *offset + (*scale) * audio_lipsync.clamp(0.0, 1.0).powf(power.clamp(0.2, 4.0)),
+            band,
+        } => {
+            let energy = match band {
+                AudioBandKind::Full => audio_lipsync.max(bands.full),
+                AudioBandKind::SubBass => bands.sub_bass,
+                AudioBandKind::Bass => bands.bass,
+                AudioBandKind::Mid => bands.mid,
+                AudioBandKind::Treble => bands.treble,
+            };
+            *offset + (*scale) * energy.clamp(0.0, 1.0).powf(power.clamp(0.2, 4.0))
+        }
     }
 }
 

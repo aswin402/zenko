@@ -11,6 +11,7 @@
 //! - 8 declarative 60/30/10 studio templates (`templates`)
 
 pub mod anime_motion;
+pub mod audio;
 pub mod audio_dsp;
 pub mod brand_recipes;
 pub mod captions;
@@ -48,6 +49,16 @@ pub use anime_motion::{
     eval_scramble_text, eval_split_unit_transform, eval_stagger_delay_sec, sample_audio_lipsync_at,
     split_text_units,
 };
+pub use audio::{
+    AudioBandKind, AudioFadeCurve, AudioFxOp, AudioMixBus, AudioMixClip, AudioMixReceipt,
+    AudioMixSpec, AudioMixTrack, AudioTrackRole, BROADCAST_SAMPLE_RATE, BiquadF64, BiquadKind,
+    EqBandSpec, LoudnessReport, MultiBandEnvelope, RationalFrameRate, StereoAudio,
+    TICKS_PER_SECOND, Tick, TimeRange, WaveformSyncResult, apply_audio_fx_op, apply_audio_fx_stack,
+    compute_smart_duck_envelope, constant_power_pan_gains, decode_wav_stereo_f32,
+    extract_multiband_at, measure_bs1770_loudness, measure_true_peak_linear,
+    normalize_stereo_bs1770, render_audio_mix, resample_kaiser_sinc, sample_audio_band_at,
+    sync_audio_gcc_phat, wsola_time_stretch_stereo,
+};
 pub use audio_dsp::{
     AudioAnalysisReport, DEFAULT_STUDIO_AUDIO_RATE, DecodedMonoAudio, SOUNDTRACK_KINDS, SfxEvent,
     SfxKind, SilenceWindow, SoundtrackKind, analyze_wav_audio, decode_wav_mono_f32,
@@ -62,8 +73,8 @@ pub use brand_recipes::{
     sanitize_slug,
 };
 pub use captions::{
-    CaptionPage, CaptionStyle, CaptionWord, align_cue_to_words, create_tiktok_caption_pages,
-    parse_srt, parse_vtt, serialize_srt,
+    CaptionPage, CaptionStyle, CaptionWord, align_cue_to_words, align_transcript_to_forced_words,
+    create_tiktok_caption_pages, parse_srt, parse_vtt, serialize_srt, words_to_caption_cues,
 };
 pub use compositor::{
     CinemaFxOp, ColorMatchStats, EchoOperator, EchoSpec, Perspective25DSpec, ResponsiveTimeSpec,
@@ -4409,5 +4420,353 @@ LUT_3D_SIZE 2
         assert_eq!(parsed["w"], 320);
         assert_eq!(parsed["h"], 180);
         assert!(parsed["layers"].as_array().is_some_and(|l| !l.is_empty()));
+    }
+
+    #[test]
+    fn phase2_rational_tick_bs1770_loudness_and_dsp_rack() {
+        // 1. Exact rational integer Tick divisibility across broadcast FPS & audio rates
+        for fps in [
+            RationalFrameRate::FPS_23_976,
+            RationalFrameRate::FPS_24,
+            RationalFrameRate::FPS_25,
+            RationalFrameRate::FPS_29_97,
+            RationalFrameRate::FPS_30,
+            RationalFrameRate::FPS_50,
+            RationalFrameRate::FPS_59_94,
+            RationalFrameRate::FPS_60,
+            RationalFrameRate::FPS_120,
+        ] {
+            let num = i128::from(TICKS_PER_SECOND) * i128::from(fps.den);
+            assert_eq!(num % i128::from(fps.num), 0, "FPS {fps:?} must divide TICKS_PER_SECOND exactly");
+            let t100 = fps.tick_of(100);
+            assert_eq!(fps.frame_at(t100), 100);
+        }
+        for sr in [8_000u32, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000, 88_200, 96_000, 192_000] {
+            assert_eq!(TICKS_PER_SECOND % i64::from(sr), 0, "sample rate {sr} must divide TICKS_PER_SECOND");
+            let t = Tick::from_samples(i64::from(sr), sr);
+            assert_eq!(t.0, TICKS_PER_SECOND);
+            assert_eq!(t.to_samples_round(sr), i64::from(sr));
+        }
+        assert_eq!(
+            RationalFrameRate::FPS_29_97.format_smpte(RationalFrameRate::FPS_29_97.tick_of(1800), true),
+            "00:01:00;02"
+        );
+        assert_eq!(
+            RationalFrameRate::FPS_24.format_smpte(RationalFrameRate::FPS_24.tick_of(24), false),
+            "00:00:01:00"
+        );
+
+        // 2. Stereo WAV encode/decode round-trip + Kaiser-sinc resample + BS.1770-4 loudness
+        let sr = BROADCAST_SAMPLE_RATE;
+        let n = (sr * 2) as usize; // 2.0s 1 kHz stereo sine at 0.25 amplitude (-12 dBFS peak -> ~-12 LUFS stereo)
+        let mut left = Vec::with_capacity(n);
+        let mut right = Vec::with_capacity(n);
+        for i in 0..n {
+            let t = (i as f64) / f64::from(sr);
+            left.push(((t * std::f64::consts::TAU * 1000.0).sin() * 0.25) as f32);
+            right.push(((t * std::f64::consts::TAU * 1000.0).sin() * 0.25) as f32);
+        }
+        let st = StereoAudio {
+            sample_rate: sr,
+            left,
+            right,
+        };
+        let wav_bytes = st.encode_wav_pcm16();
+        let (decoded, ch) = decode_wav_stereo_f32(&wav_bytes).expect("decode stereo wav");
+        assert_eq!(ch, 2);
+        assert_eq!(decoded.sample_rate, sr);
+        assert_eq!(decoded.len(), n);
+
+        let loud = measure_bs1770_loudness(&decoded);
+        assert!(
+            (loud.integrated_lufs - (-12.7)).abs() < 1.5,
+            "BS.1770-4 stereo 1kHz -12 dBFS peak should read ~-12.7 LUFS, got {}",
+            loud.integrated_lufs
+        );
+
+        // 3. RBJ Biquad analytic check + DeHum 60 Hz suppression + Look-Ahead True-Peak Limiter ceiling
+        let notch = BiquadF64::design(BiquadKind::Notch, sr, 60.0, 12.0, 0.0);
+        assert!(notch.magnitude_db(sr, 60.0) < -30.0, "60 Hz notch must deeply attenuate 60 Hz");
+        assert!(notch.magnitude_db(sr, 1000.0).abs() < 0.2, "60 Hz notch must preserve 1 kHz");
+
+        let mut hum_sig = StereoAudio::silence(sr as usize, sr);
+        for i in 0..sr as usize {
+            let t = (i as f64) / f64::from(sr);
+            let s = ((t * std::f64::consts::TAU * 60.0).sin() * 0.5) as f32;
+            hum_sig.left[i] = s;
+            hum_sig.right[i] = s;
+        }
+        let rms_before: f32 =
+            (hum_sig.left.iter().map(|v| v * v).sum::<f32>() / (hum_sig.len() as f32)).sqrt();
+        apply_audio_fx_op(
+            &mut hum_sig,
+            &AudioFxOp::DeHum {
+                base_hz: 60.0,
+                harmonics: 4,
+                q: 14.0,
+            },
+        );
+        let rms_after: f32 =
+            (hum_sig.left[8000..].iter().map(|v| v * v).sum::<f32>() / ((hum_sig.len() - 8000) as f32))
+                .sqrt();
+        assert!(
+            rms_after < rms_before * 0.15,
+            "DeHum must crush 60 Hz mains hum ({rms_before} -> {rms_after})"
+        );
+
+        // Hot signal (+6 dB peak = 2.0) must be brick-wall limited <= -0.9 dBTP
+        let mut hot = decoded.clone();
+        for i in 0..hot.len() {
+            hot.left[i] *= 7.5;
+            hot.right[i] *= 7.5;
+        }
+        apply_audio_fx_stack(
+            &mut hot,
+            &[
+                AudioFxOp::SpeechEnhance {
+                    amount: 0.8,
+                    clarity: 0.5,
+                    warmth: 0.2,
+                    noise_gate_db: -50.0,
+                },
+                AudioFxOp::DeEsser {
+                    freq_hz: 6000.0,
+                    threshold_db: -22.0,
+                    max_reduction_db: 6.0,
+                    bandwidth_q: 1.4,
+                },
+                AudioFxOp::DeNoise {
+                    amount: 0.3,
+                    floor_db: -18.0,
+                },
+                AudioFxOp::DeReverb {
+                    amount: 0.3,
+                    rt60_sec: 0.7,
+                    early_delay_ms: 45.0,
+                },
+                AudioFxOp::StereoWidth {
+                    width: 1.15,
+                    balance_pan: 0.0,
+                },
+                AudioFxOp::TruePeakLimiter {
+                    ceiling_dbtp: -1.0,
+                    lookahead_ms: 5.0,
+                    release_ms: 60.0,
+                },
+            ],
+        );
+        let hot_report = measure_bs1770_loudness(&hot);
+        assert!(
+            hot_report.true_peak_dbtp <= -0.8,
+            "TruePeakLimiter must strictly cap true peak near -1.0 dBTP, got {}",
+            hot_report.true_peak_dbtp
+        );
+    }
+
+    #[test]
+    fn phase2_wsola_stretch_gcc_phat_sync_multiband_forced_align_and_multitrack_mix() {
+        let sr = BROADCAST_SAMPLE_RATE;
+
+        // 1. WSOLA pitch-preserving 1.5x speed-up keeps 220 Hz fundamental intact while cutting duration
+        let len_1s = sr as usize;
+        let mut tone = StereoAudio::silence(len_1s, sr);
+        for i in 0..len_1s {
+            let t = (i as f64) / f64::from(sr);
+            let s = ((t * std::f64::consts::TAU * 220.0).sin() * 0.4) as f32;
+            tone.left[i] = s;
+            tone.right[i] = s;
+        }
+        let stretched = wsola_time_stretch_stereo(&tone, 1.5);
+        assert!(
+            ((stretched.len() as f64) - (len_1s as f64) / 1.5).abs() < 64.0,
+            "WSOLA 1.5x must shorten length cleanly"
+        );
+        let fft_slice = &stretched.left[4096..8192];
+        let mags = fft_radix2_magnitudes(fft_slice);
+        let peak_bin = mags
+            .iter()
+            .enumerate()
+            .skip(1)
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .map_or(0, |(i, _)| i);
+        let peak_hz = (peak_bin as f64) * f64::from(sr) / 4096.0;
+        assert!(
+            (peak_hz - 220.0).abs() < 25.0,
+            "WSOLA must preserve 220 Hz pitch instead of shifting to 330 Hz; got {peak_hz:.1} Hz"
+        );
+
+        // 2. Two-stage GCC-PHAT-β Sync-by-Waveform detects exact +125 ms delay & polarity inversion
+        let mut rng = StudioRng::new(0x5359_4E43);
+        let mut sig_ref = StereoAudio::silence(sr as usize, sr);
+        let mut sig_del = StereoAudio::silence(sr as usize, sr);
+        let delay_samples = (sr as usize) / 8; // exactly +125.0 ms (6000 samples @ 48 kHz)
+        let burst: Vec<f32> = (0..(sr as usize / 2))
+            .map(|_| (rng.next_f32() * 2.0 - 1.0) * 0.5)
+            .collect();
+        for (i, &s) in burst.iter().enumerate() {
+            sig_ref.left[delay_samples + i] = s;
+            sig_ref.right[delay_samples + i] = s;
+            // Place burst at t=0 in target (inverted polarity!) -> target must shift +0.125s to align with ref
+            sig_del.left[i] = -s;
+            sig_del.right[i] = -s;
+        }
+        let sync = sync_audio_gcc_phat(&sig_ref, &sig_del);
+        assert!(
+            (sync.offset_sec - 0.125).abs() < 0.002,
+            "GCC-PHAT-β must detect +0.125s offset accurately, got {sync:?}"
+        );
+        assert!(sync.polarity_inverted, "GCC-PHAT-β must detect inverted polarity");
+        assert!(sync.confidence > 6.0, "GCC-PHAT-β confidence should be strong, got {}", sync.confidence);
+
+        // 3. Multi-band FFT audio reactivity cleanly separates Bass (110 Hz) vs Treble (6000 Hz)
+        let mut bass_pcm = vec![0.0_f32; sr as usize];
+        let mut treb_pcm = vec![0.0_f32; sr as usize];
+        for i in 0..sr as usize {
+            let t = (i as f64) / f64::from(sr);
+            bass_pcm[i] = ((t * std::f64::consts::TAU * 110.0).sin() * 0.6) as f32;
+            treb_pcm[i] = ((t * std::f64::consts::TAU * 6000.0).sin() * 0.6) as f32;
+        }
+        let bass_env = extract_multiband_at(
+            &DecodedMonoAudio {
+                sample_rate: sr,
+                samples: bass_pcm,
+            },
+            0.5,
+        );
+        let treb_env = extract_multiband_at(
+            &DecodedMonoAudio {
+                sample_rate: sr,
+                samples: treb_pcm,
+            },
+            0.5,
+        );
+        assert!(bass_env.bass > treb_env.bass * 3.0 && bass_env.bass > 0.3);
+        assert!(treb_env.treble > bass_env.treble * 3.0 && treb_env.treble > 0.3);
+
+        // 4. Acoustic forced alignment maps words cleanly onto voiced islands separated by silence
+        let mut speech_pcm = vec![0.0_f32; (sr * 2) as usize];
+        // Island 1: [0.2s .. 0.6s], silence [0.6s .. 1.3s], Island 2: [1.3s .. 1.7s]
+        for i in ((sr as f64 * 0.2) as usize)..((sr as f64 * 0.6) as usize) {
+            speech_pcm[i] = ((i as f64 / f64::from(sr) * std::f64::consts::TAU * 300.0).sin() * 0.4) as f32;
+        }
+        for i in ((sr as f64 * 1.3) as usize)..((sr as f64 * 1.7) as usize) {
+            speech_pcm[i] = ((i as f64 / f64::from(sr) * std::f64::consts::TAU * 300.0).sin() * 0.4) as f32;
+        }
+        let words = align_transcript_to_forced_words(
+            "Hello Zenko",
+            &DecodedMonoAudio {
+                sample_rate: sr,
+                samples: speech_pcm,
+            },
+            0.0,
+            2.0,
+        );
+        assert_eq!(words.len(), 2);
+        assert!(words[0].start_sec >= 0.15 && words[0].end_sec <= 0.65);
+        assert!(words[1].start_sec >= 1.25 && words[1].end_sec <= 1.75);
+
+        // 5. Full 48 kHz stereo multi-track & submix bus mix with Smart Voice Auto-Ducking
+        let voice_wav = tone.encode_wav_pcm16();
+        let bgm_wav = synthesize_soundtrack_wav(SoundtrackKind::WarmAmbient, 1.5, 24_000, 12);
+        let spec = AudioMixSpec {
+            sample_rate: BROADCAST_SAMPLE_RATE,
+            duration_sec: Some(1.5),
+            target_lufs: Some(-16.0),
+            true_peak_ceiling_dbtp: -1.0,
+            master_fx: vec![AudioFxOp::StereoWidth {
+                width: 1.1,
+                balance_pan: 0.0,
+            }],
+            buses: vec![AudioMixBus {
+                id: "music_bus".into(),
+                gain_db: -3.0,
+                pan: 0.0,
+                fx: vec![AudioFxOp::ParametricEq {
+                    bands: vec![EqBandSpec {
+                        kind: BiquadKind::LowShelf,
+                        freq_hz: 120.0,
+                        gain_db: 1.5,
+                        q: 0.707,
+                    }],
+                }],
+            }],
+            tracks: vec![
+                AudioMixTrack {
+                    id: "vo".into(),
+                    bus: None,
+                    role: AudioTrackRole::Voice,
+                    gain_db: 0.0,
+                    pan: 0.0,
+                    mute: false,
+                    solo: false,
+                    duck_under_voice_db: None,
+                    duck_sensitivity: 0.0,
+                    duck_fade_sec: 0.2,
+                    fx: vec![AudioFxOp::SpeechEnhance {
+                        amount: 0.6,
+                        clarity: 0.4,
+                        warmth: 0.1,
+                        noise_gate_db: -48.0,
+                    }],
+                    clips: vec![AudioMixClip {
+                        wav_bytes: voice_wav,
+                        start_sec: 0.1,
+                        source_in_sec: 0.0,
+                        duration_sec: Some(0.9),
+                        gain_db: 0.0,
+                        pan: 0.0,
+                        speed: 1.0,
+                        maintain_pitch: true,
+                        fade_in_sec: 0.05,
+                        fade_out_sec: 0.05,
+                        fade_curve: AudioFadeCurve::ConstantPower,
+                        loop_clip: false,
+                        fx: Vec::new(),
+                    }],
+                },
+                AudioMixTrack {
+                    id: "bgm".into(),
+                    bus: Some("music_bus".into()),
+                    role: AudioTrackRole::Music,
+                    gain_db: -6.0,
+                    pan: 0.0,
+                    mute: false,
+                    solo: false,
+                    duck_under_voice_db: Some(-12.0),
+                    duck_sensitivity: 0.0,
+                    duck_fade_sec: 0.2,
+                    fx: Vec::new(),
+                    clips: vec![AudioMixClip {
+                        wav_bytes: bgm_wav,
+                        start_sec: 0.0,
+                        source_in_sec: 0.0,
+                        duration_sec: Some(1.5),
+                        gain_db: 0.0,
+                        pan: 0.0,
+                        speed: 1.0,
+                        maintain_pitch: true,
+                        fade_in_sec: 0.1,
+                        fade_out_sec: 0.2,
+                        fade_curve: AudioFadeCurve::ConstantPower,
+                        loop_clip: true,
+                        fx: Vec::new(),
+                    }],
+                },
+            ],
+        };
+        let (mixed_wav, receipt) = render_audio_mix(&spec).expect("render stereo multitrack mix");
+        assert_eq!(receipt.sample_rate, BROADCAST_SAMPLE_RATE);
+        assert_eq!(receipt.channels, 2);
+        assert!(mixed_wav.len() > 44);
+        assert!(
+            receipt.loudness.true_peak_dbtp <= -0.8,
+            "master mix true peak must respect -1.0 dBTP ceiling, got {}",
+            receipt.loudness.true_peak_dbtp
+        );
+        assert!(
+            (receipt.loudness.integrated_lufs - (-16.0)).abs() < 2.0,
+            "master mix integrated loudness should target -16 LUFS, got {}",
+            receipt.loudness.integrated_lufs
+        );
     }
 }

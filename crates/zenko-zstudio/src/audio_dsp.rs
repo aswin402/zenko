@@ -6,6 +6,10 @@
 //! - Spectral-flux onset & beat-grid detector (`analyze_wav_audio` -> BPM, beats, silences)
 //! - Zero-asset procedural SFX synthesizer (`whoosh`, `pop`, `click`, `chime`, `sub_drop`, `riser`)
 
+use crate::audio::{
+    BROADCAST_SAMPLE_RATE, StereoAudio, compute_smart_duck_envelope, decode_wav_stereo_f32,
+    measure_bs1770_loudness, normalize_stereo_bs1770, resample_kaiser_sinc,
+};
 use crate::error::{ZStudioError, ZStudioResult};
 use crate::motion::StudioRng;
 use serde::{Deserialize, Serialize};
@@ -89,9 +93,14 @@ pub struct SilenceWindow {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioAnalysisReport {
     pub sample_rate: u32,
+    pub channels: u16,
     pub duration_sec: f64,
     pub integrated_lufs: f64,
+    pub momentary_max_lufs: f64,
+    pub short_term_max_lufs: f64,
+    pub loudness_range_lu: f64,
     pub peak_dbfs: f64,
+    pub true_peak_dbtp: f64,
     pub estimated_bpm: f64,
     pub beat_times_sec: Vec<f64>,
     pub onset_times_sec: Vec<f64>,
@@ -394,43 +403,14 @@ pub fn extract_frame_waveform(
 
 // ── ITU-R BS.1770 K-Weighted Loudness, Normalization & Sidechain BGM Ducking ──
 
-/// Measures approximate ITU-R BS.1770 integrated LUFS loudness and sample peak in dBFS.
+/// Measures exact ITU-R BS.1770-4 integrated LUFS loudness and sample peak in dBFS.
 pub fn measure_lufs_and_peak(samples: &[f32], sample_rate: u32) -> (f64, f64) {
     if samples.is_empty() {
         return (-70.0, -96.0);
     }
-    let mut peak = 0.0_f64;
-    // Simple 1st-order high-pass (~60 Hz) K-weight approximation to reject sub-audible DC rumble
-    let rc = 1.0 / (TAU * 60.0);
-    let dt = 1.0 / f64::from(sample_rate.max(8_000));
-    let alpha = rc / (rc + dt);
-    let mut prev_x = 0.0_f64;
-    let mut prev_y = 0.0_f64;
-    let mut energy = 0.0_f64;
-
-    for &s in samples {
-        let x = f64::from(s);
-        let ax = x.abs();
-        if ax > peak {
-            peak = ax;
-        }
-        let y = alpha * (prev_y + x - prev_x);
-        prev_x = x;
-        prev_y = y;
-        energy += y * y;
-    }
-    let mean_sq = energy / (samples.len() as f64);
-    let lufs = if mean_sq > 1e-12 {
-        (-0.691 + 10.0 * mean_sq.log10()).max(-70.0)
-    } else {
-        -70.0
-    };
-    let peak_dbfs = if peak > 1e-12 {
-        (20.0 * peak.log10()).max(-96.0)
-    } else {
-        -96.0
-    };
-    (lufs, peak_dbfs)
+    let st = StereoAudio::from_mono_slice(samples, sample_rate);
+    let report = measure_bs1770_loudness(&st);
+    (report.integrated_lufs, report.sample_peak_dbfs)
 }
 
 /// Normalizes audio loudness to `target_lufs` (e.g. `-16.0` for speech) with smooth soft-clip limiting.
@@ -452,8 +432,8 @@ pub fn normalize_lufs_with_limiter(samples: &mut [f32], sample_rate: u32, target
     }
 }
 
-/// Mixes optional voiceover, looping/trimmed background music (auto-ducked smoothly under speech!),
-/// and timed procedural SFX hits into a single normalized 24 kHz mono PCM16 WAV track.
+/// Mixes optional voiceover, looping/trimmed stereo background music (FilmCraft smart auto-ducked
+/// under speech!), and timed procedural SFX hits into a normalized 48 kHz broadcast stereo PCM16 WAV.
 pub fn mix_voice_bgm_and_sfx(
     voice_wav: Option<&[u8]>,
     bgm_wav: Option<&[u8]>,
@@ -462,26 +442,24 @@ pub fn mix_voice_bgm_and_sfx(
     bgm_base_db: f32,
     bgm_duck_db: f32,
 ) -> ZStudioResult<Vec<u8>> {
-    let sr = DEFAULT_STUDIO_AUDIO_RATE;
+    let sr = BROADCAST_SAMPLE_RATE;
     let total_samples = ((total_duration_sec.max(0.25) * f64::from(sr)).round() as usize).max(1);
 
-    // 1. Decode & normalize voiceover to -16 LUFS
-    let mut voice_buf = vec![0.0_f32; total_samples];
+    // 1. Decode & Kaiser-sinc resample voiceover to 48 kHz stereo, BS.1770-4 normalized to -16 LUFS
+    let mut voice_buf = StereoAudio::silence(total_samples, sr);
     let has_voice = if let Some(vw) = voice_wav {
-        let dec = decode_wav_mono_f32(vw)?;
-        let mut rs = resample_mono_linear(&dec.samples, dec.sample_rate, sr);
-        normalize_lufs_with_limiter(&mut rs, sr, -16.0);
+        let (dec, _) = decode_wav_stereo_f32(vw)?;
+        let mut rs = dec.resampled(sr);
+        normalize_stereo_bs1770(&mut rs, -16.0, -1.0);
         let n = rs.len().min(total_samples);
-        voice_buf[..n].copy_from_slice(&rs[..n]);
+        voice_buf.left[..n].copy_from_slice(&rs.left[..n]);
+        voice_buf.right[..n].copy_from_slice(&rs.right[..n]);
         true
     } else {
         false
     };
 
-    // 2. Compute smooth voice activity envelope (40ms attack / 250ms release) for sidechain BGM ducking.
-    //    When no voiceover is present, play standalone BGM/soundtrack at full broadcast loudness (-16 LUFS)
-    //    instead of attenuating it as background speech underscore.
-    let duck_lin = 10.0_f32.powf(bgm_duck_db.clamp(-24.0, 0.0) / 20.0);
+    // 2. FilmCraft prefix-sum Smart Auto-Ducking envelope under active voiceover
     let bgm_base_lin = match has_voice {
         true => 10.0_f32.powf(bgm_base_db.clamp(-36.0, -3.0) / 20.0),
         false => 1.0_f32,
@@ -489,78 +467,65 @@ pub fn mix_voice_bgm_and_sfx(
     let mut mix = voice_buf.clone();
 
     if let Some(bw) = bgm_wav {
-        let dec = decode_wav_mono_f32(bw)?;
-        let mut bgm = resample_mono_linear(&dec.samples, dec.sample_rate, sr);
+        let (dec, _) = decode_wav_stereo_f32(bw)?;
+        let mut bgm = dec.resampled(sr);
         if !bgm.is_empty() {
             let target_bgm_lufs = match has_voice {
                 true => -18.0,
                 false => -16.0,
             };
-            normalize_lufs_with_limiter(&mut bgm, sr, target_bgm_lufs);
-            let attack_coeff = (-1.0 / (0.040 * f64::from(sr))).exp() as f32;
-            let release_coeff = (-1.0 / (0.250 * f64::from(sr))).exp() as f32;
+            normalize_stereo_bs1770(&mut bgm, target_bgm_lufs, -1.0);
+            let duck_env = if has_voice {
+                compute_smart_duck_envelope(&voice_buf, total_samples, bgm_duck_db, 0.25, 0.28)
+            } else {
+                vec![1.0_f32; total_samples]
+            };
             let fade_out_samples = ((0.6 * f64::from(sr)) as usize).min(total_samples / 3);
-            let mut env = 0.0_f32;
-            let mut gain_smooth = 1.0_f32;
-
-            for i in 0..total_samples {
-                let target_duck = if has_voice {
-                    let v_abs = voice_buf[i].abs();
-                    let c = if v_abs > env { attack_coeff } else { release_coeff };
-                    env = c * env + (1.0 - c) * v_abs;
-                    if env > 0.018 { duck_lin } else { 1.0 }
-                } else {
-                    1.0
-                };
-                let g_coeff = if target_duck < gain_smooth {
-                    attack_coeff
-                } else {
-                    release_coeff
-                };
-                gain_smooth = g_coeff * gain_smooth + (1.0 - g_coeff) * target_duck;
-
+            let bgm_len = bgm.len();
+            for (i, &duck) in duck_env.iter().enumerate().take(total_samples) {
                 let tail_fade = if fade_out_samples > 0 && i >= total_samples - fade_out_samples {
                     ((total_samples - i) as f32) / (fade_out_samples as f32)
                 } else {
                     1.0
                 };
-                let sample = bgm[i % bgm.len()];
-                mix[i] += sample * bgm_base_lin * gain_smooth * tail_fade;
+                let g = bgm_base_lin * duck * tail_fade;
+                let si = i % bgm_len;
+                mix.left[i] += bgm.left[si] * g;
+                mix.right[i] += bgm.right[si] * g;
             }
         }
     }
 
-    // 3. Mix procedural SFX hits at exact timestamps
+    // 3. Mix procedural SFX hits at exact timestamps with gentle stereo width
     for (idx, ev) in sfx_events.iter().enumerate() {
         let sfx = synthesize_sfx_pcm(ev.kind, sr, 0x5346_5800_u64.wrapping_add(idx as u64));
         let start = (ev.time_sec.max(0.0) * f64::from(sr)).round() as usize;
         let lin = 10.0_f32.powf(ev.gain_db.clamp(-30.0, 0.0) / 20.0);
         for (k, &s) in sfx.iter().enumerate() {
-            if let Some(slot) = mix.get_mut(start + k) {
-                *slot += s * lin;
+            let o = start + k;
+            if o < total_samples {
+                mix.left[o] += s * lin;
+                mix.right[o] += s * lin;
             }
         }
     }
 
-    // Final master soft limiter
-    for s in &mut mix {
-        if s.abs() > 0.90 {
-            *s = s.signum() * (0.90 + 0.09 * ((s.abs() - 0.90) / 0.10).tanh());
-        }
-    }
-
-    Ok(encode_mono_f32_to_wav(&mix, sr))
+    // 4. Final brick-wall look-ahead True-Peak Limiter (-1.0 dBTP)
+    crate::audio::dsp_rack::apply_true_peak_limiter(&mut mix, -1.0, 5.0, 60.0);
+    let _ = resample_kaiser_sinc(&[], sr, sr); // keep import active cleanly
+    Ok(mix.encode_wav_pcm16())
 }
 
 // ── Spectral-Flux Onset & Beat Grid Detector ─────────────────────────────────
 
-/// Analyzes a `.wav` buffer for LUFS loudness, peak dBFS, silence windows, spectral-flux onsets,
-/// and estimated tempo + beat grid timestamps (HyperFrames `audio` / `beats` in pure Rust).
+/// Analyzes a `.wav` buffer for exact BS.1770-4 LUFS/LRA/True-Peak loudness, silence windows,
+/// spectral-flux onsets, and estimated tempo + beat grid timestamps.
 pub fn analyze_wav_audio(wav: &[u8]) -> ZStudioResult<AudioAnalysisReport> {
-    let dec = decode_wav_mono_f32(wav)?;
+    let (stereo, channels) = decode_wav_stereo_f32(wav)?;
+    let loudness = measure_bs1770_loudness(&stereo);
+    let dec = stereo.to_mono();
     let sr = dec.sample_rate;
     let duration_sec = dec.duration_sec();
-    let (integrated_lufs, peak_dbfs) = measure_lufs_and_peak(&dec.samples, sr);
 
     const WIN: usize = 512;
     const HOP: usize = 256;
@@ -678,9 +643,14 @@ pub fn analyze_wav_audio(wav: &[u8]) -> ZStudioResult<AudioAnalysisReport> {
 
     Ok(AudioAnalysisReport {
         sample_rate: sr,
+        channels,
         duration_sec: (duration_sec * 1000.0).round() / 1000.0,
-        integrated_lufs: (integrated_lufs * 10.0).round() / 10.0,
-        peak_dbfs: (peak_dbfs * 10.0).round() / 10.0,
+        integrated_lufs: loudness.integrated_lufs,
+        momentary_max_lufs: loudness.momentary_max_lufs,
+        short_term_max_lufs: loudness.short_term_max_lufs,
+        loudness_range_lu: loudness.loudness_range_lu,
+        peak_dbfs: loudness.sample_peak_dbfs,
+        true_peak_dbtp: loudness.true_peak_dbtp,
         estimated_bpm,
         beat_times_sec,
         onset_times_sec,
