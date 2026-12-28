@@ -7,7 +7,8 @@
 
 use crate::constants::{StudioVideoFormat, VideoEncoderMode};
 use crate::error::{ZStudioError, ZStudioResult};
-use crate::timeline::StudioMotionSpec;
+use crate::nle_ops::STREAM_RENDER_CHUNK_FRAMES;
+use crate::timeline::{CompiledMotionTimeline, StudioMotionSpec};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -28,7 +29,8 @@ pub struct StudioVideoReceipt {
     pub bytes: usize,
 }
 
-/// Compiles, renders frames in parallel, and encodes a `StudioMotionSpec` into `.mp4` or `.webm`
+/// Compiles, streams bounded parallel chunks of frames (zero full-timeline RAM spike), and
+/// encodes a `StudioMotionSpec` into `.mp4`, `.webm`, transparent `webm_alpha`, or `prores_4444` `.mov`
 /// with optional synchronized PCM WAV narration audio.
 pub fn render_studio_video(
     spec: &StudioMotionSpec,
@@ -40,16 +42,9 @@ pub fn render_studio_video(
     if let Some(wav) = audio_wav {
         timeline.attach_audio_wav(wav);
     }
-    let pixmaps = timeline.render_all_pixmaps()?;
-    let (bytes, encoder_used, has_audio) = encode_pixmaps_to_video(
-        &pixmaps,
-        timeline.width,
-        timeline.height,
-        timeline.clock.fps,
-        format,
-        encoder_mode,
-        audio_wav,
-    )?;
+
+    let (bytes, encoder_used, has_audio) =
+        encode_timeline_streaming(&timeline, format, encoder_mode, audio_wav)?;
 
     let receipt = StudioVideoReceipt {
         format: format.extension().to_string(),
@@ -66,8 +61,87 @@ pub fn render_studio_video(
     Ok((bytes, receipt))
 }
 
-/// Encodes ordered `Pixmap` frames into `.mp4` or `.webm` using either host `ffmpeg` (when
-/// selected/available) or the 100% pure-Rust H.264 Baseline + fast-start ISO-BMFF MP4 muxer.
+fn ffmpeg_encoder_tag(format: StudioVideoFormat) -> &'static str {
+    match format {
+        StudioVideoFormat::Mp4 => "ffmpeg_h264_mp4",
+        StudioVideoFormat::Webm => "ffmpeg_vp9_webm",
+        StudioVideoFormat::WebmAlpha => "ffmpeg_vp9_alpha_webm",
+        StudioVideoFormat::MovAlpha => "ffmpeg_prores_4444_mov",
+    }
+}
+
+/// Streams a compiled timeline in bounded parallel chunks (`STREAM_RENDER_CHUNK_FRAMES`) directly
+/// into host `ffmpeg` stdin or frame-by-frame into pure-Rust H.264 Baseline MP4, keeping peak RAM
+/// O(chunk_size) instead of O(total_frames).
+pub fn encode_timeline_streaming(
+    timeline: &CompiledMotionTimeline,
+    format: StudioVideoFormat,
+    encoder_mode: VideoEncoderMode,
+    audio_wav: Option<&[u8]>,
+) -> ZStudioResult<(Vec<u8>, &'static str, bool)> {
+    let total_frames = timeline.clock.total_frames;
+    if total_frames == 0 {
+        return Err(ZStudioError::encode("cannot encode 0 frames to video"));
+    }
+
+    let try_ffmpeg = match encoder_mode {
+        VideoEncoderMode::PureRust => false,
+        VideoEncoderMode::Ffmpeg => true,
+        VideoEncoderMode::Auto => ffmpeg_is_available(),
+    };
+
+    if try_ffmpeg {
+        let stream_res = encode_stream_with_host_ffmpeg(
+            timeline.width,
+            timeline.height,
+            timeline.clock.fps,
+            format,
+            audio_wav,
+            |stdin| {
+                let mut cursor = 0u32;
+                let chunk = STREAM_RENDER_CHUNK_FRAMES as u32;
+                while cursor < total_frames {
+                    let count = chunk.min(total_frames - cursor);
+                    let batch = timeline.render_frame_chunk(cursor, count)?;
+                    for pm in batch {
+                        let rgba = pm.take_rgba8(ImageAlphaType::Alpha);
+                        if stdin.write_all(&rgba).is_err() {
+                            return Ok(());
+                        }
+                    }
+                    cursor += count;
+                }
+                Ok(())
+            },
+        );
+        match stream_res {
+            Ok(bytes) => return Ok((bytes, ffmpeg_encoder_tag(format), audio_wav.is_some())),
+            Err(err) if matches!(encoder_mode, VideoEncoderMode::Ffmpeg) => return Err(err),
+            Err(_) if format.requires_ffmpeg() => {
+                return Err(ZStudioError::encode(format!(
+                    "`{}` encoding requires host `ffmpeg` (use `format: \"mp4\"` for 100% pure-Rust encoding)",
+                    format.extension()
+                )));
+            }
+            Err(_) => {
+                // Seamless fallback to pure-Rust streaming H.264 MP4!
+            }
+        }
+    }
+
+    if format.requires_ffmpeg() {
+        return Err(ZStudioError::encode(format!(
+            "`{}` encoding requires host `ffmpeg`; switch to `format: \"mp4\"` for 100% pure-Rust encoding",
+            format.extension()
+        )));
+    }
+
+    let mp4_bytes = encode_timeline_to_pure_rust_mp4_streaming(timeline)?;
+    Ok((mp4_bytes, "pure_rust_h264_mp4", false))
+}
+
+/// Encodes ordered `Pixmap` frames into `.mp4`, `.webm`, `webm_alpha`, or `prores_4444` `.mov`
+/// using either host `ffmpeg` (when selected/available) or the 100% pure-Rust H.264 Baseline MP4 muxer.
 pub fn encode_pixmaps_to_video(
     frames: &[Pixmap],
     width: u32,
@@ -88,19 +162,23 @@ pub fn encode_pixmaps_to_video(
     };
 
     if try_ffmpeg {
-        match encode_with_host_ffmpeg(frames, width, height, fps, format, audio_wav) {
-            Ok(bytes) => {
-                let tag = match format {
-                    StudioVideoFormat::Mp4 => "ffmpeg_h264_mp4",
-                    StudioVideoFormat::Webm => "ffmpeg_vp9_webm",
-                };
-                return Ok((bytes, tag, audio_wav.is_some()));
+        let res = encode_stream_with_host_ffmpeg(width, height, fps, format, audio_wav, |stdin| {
+            for pm in frames {
+                let rgba = pm.clone().take_rgba8(ImageAlphaType::Alpha);
+                if stdin.write_all(&rgba).is_err() {
+                    break;
+                }
             }
+            Ok(())
+        });
+        match res {
+            Ok(bytes) => return Ok((bytes, ffmpeg_encoder_tag(format), audio_wav.is_some())),
             Err(err) if matches!(encoder_mode, VideoEncoderMode::Ffmpeg) => return Err(err),
-            Err(_) if matches!(format, StudioVideoFormat::Webm) => {
-                return Err(ZStudioError::encode(
-                    "WebM encoding requires host `ffmpeg` (use `format: \"mp4\"` for 100% pure-Rust encoding)",
-                ));
+            Err(_) if format.requires_ffmpeg() => {
+                return Err(ZStudioError::encode(format!(
+                    "`{}` encoding requires host `ffmpeg` (use `format: \"mp4\"` for 100% pure-Rust encoding)",
+                    format.extension()
+                )));
             }
             Err(_) => {
                 // Fall through seamlessly to 100% pure-Rust H.264 MP4!
@@ -108,10 +186,11 @@ pub fn encode_pixmaps_to_video(
         }
     }
 
-    if matches!(format, StudioVideoFormat::Webm) {
-        return Err(ZStudioError::encode(
-            "WebM encoding requires host `ffmpeg`; switch to `format: \"mp4\"` for 100% pure-Rust encoding",
-        ));
+    if format.requires_ffmpeg() {
+        return Err(ZStudioError::encode(format!(
+            "`{}` encoding requires host `ffmpeg`; switch to `format: \"mp4\"` for 100% pure-Rust encoding",
+            format.extension()
+        )));
     }
 
     let mp4_bytes = encode_pixmaps_to_pure_rust_mp4(frames, width, height, fps)?;
@@ -128,14 +207,142 @@ pub fn ffmpeg_is_available() -> bool {
         .is_ok_and(|s| s.success())
 }
 
-fn encode_with_host_ffmpeg(
-    frames: &[Pixmap],
+pub(crate) fn append_ffmpeg_video_codec_args(
+    cmd: &mut Command,
+    format: StudioVideoFormat,
+    gop_str: Option<&str>,
+    has_audio: bool,
+    shortest: bool,
+) {
+    match format {
+        StudioVideoFormat::Mp4 => {
+            cmd.args([
+                "-c:v",
+                "libx264",
+                "-profile:v",
+                "high",
+                "-level",
+                "4.2",
+                "-preset",
+                "medium",
+                "-crf",
+                "17",
+            ]);
+            if let Some(g) = gop_str {
+                cmd.args(["-g", g]);
+            }
+            cmd.args([
+                "-bf",
+                "2",
+                "-pix_fmt",
+                "yuv420p",
+                "-colorspace",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-movflags",
+                "+faststart",
+            ]);
+            if has_audio {
+                cmd.args(["-c:a", "aac", "-b:a", "192k"]);
+                if shortest {
+                    cmd.arg("-shortest");
+                }
+            }
+        }
+        StudioVideoFormat::Webm => {
+            cmd.args([
+                "-c:v",
+                "libvpx-vp9",
+                "-crf",
+                "24",
+                "-b:v",
+                "0",
+                "-deadline",
+                "good",
+                "-cpu-used",
+                "2",
+            ]);
+            if let Some(g) = gop_str {
+                cmd.args(["-g", g]);
+            }
+            cmd.args([
+                "-pix_fmt",
+                "yuv420p",
+                "-colorspace",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+            ]);
+            if has_audio {
+                cmd.args(["-c:a", "libopus", "-b:a", "128k"]);
+                if shortest {
+                    cmd.arg("-shortest");
+                }
+            }
+        }
+        StudioVideoFormat::WebmAlpha => {
+            cmd.args([
+                "-c:v",
+                "libvpx-vp9",
+                "-crf",
+                "22",
+                "-b:v",
+                "0",
+                "-auto-alt-ref",
+                "0",
+                "-deadline",
+                "good",
+                "-cpu-used",
+                "2",
+            ]);
+            if let Some(g) = gop_str {
+                cmd.args(["-g", g]);
+            }
+            cmd.args(["-pix_fmt", "yuva420p"]);
+            if has_audio {
+                cmd.args(["-c:a", "libopus", "-b:a", "128k"]);
+                if shortest {
+                    cmd.arg("-shortest");
+                }
+            }
+        }
+        StudioVideoFormat::MovAlpha => {
+            cmd.args([
+                "-c:v",
+                "prores_ks",
+                "-profile:v",
+                "4",
+                "-vendor",
+                "apl0",
+                "-pix_fmt",
+                "yuva444p10le",
+            ]);
+            if has_audio {
+                cmd.args(["-c:a", "pcm_s16le"]);
+                if shortest {
+                    cmd.arg("-shortest");
+                }
+            }
+        }
+    }
+}
+
+fn encode_stream_with_host_ffmpeg<F>(
     width: u32,
     height: u32,
     fps: u16,
     format: StudioVideoFormat,
     audio_wav: Option<&[u8]>,
-) -> ZStudioResult<Vec<u8>> {
+    write_frames: F,
+) -> ZStudioResult<Vec<u8>>
+where
+    F: FnOnce(&mut std::process::ChildStdin) -> ZStudioResult<()>,
+{
     let unique = format!(
         "zenko_zstudio_{}_{}",
         std::process::id(),
@@ -156,11 +363,21 @@ fn encode_with_host_ffmpeg(
             None
         };
 
-        // Ensure even H.264/VP9 dimensions + exact BT.709 color conversion so HD colors never shift.
         let even_w = (width + 1) & !1;
         let even_h = (height + 1) & !1;
+        let pad_color = if format.has_alpha() {
+            "black@0.0"
+        } else {
+            "black"
+        };
         let vf = if even_w != width || even_h != height {
-            format!("pad={even_w}:{even_h}:0:0:color=black,scale=out_color_matrix=bt709")
+            if format.has_alpha() {
+                format!("pad={even_w}:{even_h}:0:0:color={pad_color}")
+            } else {
+                format!("pad={even_w}:{even_h}:0:0:color={pad_color},scale=out_color_matrix=bt709")
+            }
+        } else if format.has_alpha() {
+            "null".to_string()
         } else {
             "scale=out_color_matrix=bt709".to_string()
         };
@@ -187,67 +404,8 @@ fn encode_with_host_ffmpeg(
             cmd.arg("-i").arg(ap);
         }
         cmd.args(["-vf", &vf]);
+        append_ffmpeg_video_codec_args(&mut cmd, format, Some(&gop_str), audio_path.is_some(), true);
 
-        match format {
-            StudioVideoFormat::Mp4 => {
-                cmd.args([
-                    "-c:v",
-                    "libx264",
-                    "-profile:v",
-                    "high",
-                    "-level",
-                    "4.2",
-                    "-preset",
-                    "medium",
-                    "-crf",
-                    "17",
-                    "-g",
-                    &gop_str,
-                    "-bf",
-                    "2",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-colorspace",
-                    "bt709",
-                    "-color_primaries",
-                    "bt709",
-                    "-color_trc",
-                    "bt709",
-                    "-movflags",
-                    "+faststart",
-                ]);
-                if audio_path.is_some() {
-                    cmd.args(["-c:a", "aac", "-b:a", "192k", "-shortest"]);
-                }
-            }
-            StudioVideoFormat::Webm => {
-                cmd.args([
-                    "-c:v",
-                    "libvpx-vp9",
-                    "-crf",
-                    "24",
-                    "-b:v",
-                    "0",
-                    "-deadline",
-                    "good",
-                    "-cpu-used",
-                    "2",
-                    "-g",
-                    &gop_str,
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-colorspace",
-                    "bt709",
-                    "-color_primaries",
-                    "bt709",
-                    "-color_trc",
-                    "bt709",
-                ]);
-                if audio_path.is_some() {
-                    cmd.args(["-c:a", "libopus", "-b:a", "128k", "-shortest"]);
-                }
-            }
-        }
         cmd.arg(&out_path)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -257,12 +415,10 @@ fn encode_with_host_ffmpeg(
             .spawn()
             .map_err(|e| ZStudioError::encode(format!("failed to spawn ffmpeg: {e}")))?;
 
+        let mut stream_err: Option<ZStudioError> = None;
         if let Some(mut stdin) = child.stdin.take() {
-            for pm in frames {
-                let rgba = pm.clone().take_rgba8(ImageAlphaType::Alpha);
-                if stdin.write_all(&rgba).is_err() {
-                    break;
-                }
+            if let Err(err) = write_frames(&mut stdin) {
+                stream_err = Some(err);
             }
             let _ = stdin.flush();
         }
@@ -270,6 +426,9 @@ fn encode_with_host_ffmpeg(
         let output = child
             .wait_with_output()
             .map_err(|e| ZStudioError::encode(format!("ffmpeg wait failed: {e}")))?;
+        if let Some(err) = stream_err {
+            return Err(err);
+        }
         if !output.status.success() {
             let err_msg = String::from_utf8_lossy(&output.stderr);
             return Err(ZStudioError::encode(format!(
@@ -284,6 +443,71 @@ fn encode_with_host_ffmpeg(
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
     result
+}
+
+fn encode_timeline_to_pure_rust_mp4_streaming(
+    timeline: &CompiledMotionTimeline,
+) -> ZStudioResult<Vec<u8>> {
+    let total_frames = timeline.clock.total_frames;
+    if total_frames == 0 {
+        return Err(ZStudioError::encode("cannot encode 0 frames to MP4"));
+    }
+    let width = timeline.width;
+    let height = timeline.height;
+    let coded_w = (width + 1) & !1;
+    let coded_h = (height + 1) & !1;
+    let mb_w = coded_w.div_ceil(16);
+    let mb_h = coded_h.div_ceil(16);
+    let fps_u32 = u32::from(timeline.clock.fps.max(1));
+
+    let sps = build_sps_nal(mb_w, mb_h, coded_w, coded_h, fps_u32);
+    let pps = build_pps_nal();
+    let gop = (fps_u32 * 2).clamp(12, 60);
+    let mut prev_yuv: Option<Yuv420Frame> = None;
+    let mut samples: Vec<Vec<u8>> = Vec::with_capacity(total_frames as usize);
+    let mut sync_samples: Vec<u32> = Vec::new();
+    let mut idr_id = 0u32;
+
+    let chunk = STREAM_RENDER_CHUNK_FRAMES as u32;
+    let mut cursor = 0u32;
+    while cursor < total_frames {
+        let count = chunk.min(total_frames - cursor);
+        let batch = timeline.render_frame_chunk(cursor, count)?;
+        for (local_i, pm) in batch.into_iter().enumerate() {
+            let idx = (cursor as usize) + local_i;
+            let rgba = pm.take_rgba8(ImageAlphaType::Alpha);
+            let yuv = rgba_to_yuv420p(&rgba, width, height, mb_w * 16, mb_h * 16);
+            let is_idr = idx == 0 || (idx as u32).is_multiple_of(gop);
+            let nal = if is_idr {
+                sync_samples.push((idx + 1) as u32);
+                let n = encode_idr_i_slice(&yuv, mb_w, mb_h, idr_id);
+                idr_id = (idr_id + 1) & 0xFFFF;
+                n
+            } else if let Some(ref prev) = prev_yuv {
+                let frame_num = ((idx as u32) % gop) & 0xFF;
+                encode_p_slice(&yuv, prev, mb_w, mb_h, frame_num)
+            } else {
+                sync_samples.push((idx + 1) as u32);
+                encode_idr_i_slice(&yuv, mb_w, mb_h, 0)
+            };
+            let mut avcc_sample = Vec::with_capacity(4 + nal.len());
+            avcc_sample.extend_from_slice(&(nal.len() as u32).to_be_bytes());
+            avcc_sample.extend_from_slice(&nal);
+            samples.push(avcc_sample);
+            prev_yuv = Some(yuv);
+        }
+        cursor += count;
+    }
+
+    Ok(mux_avc_to_faststart_mp4(
+        coded_w,
+        coded_h,
+        fps_u32,
+        &sps,
+        &pps,
+        &samples,
+        &sync_samples,
+    ))
 }
 
 // ============================================================================
@@ -322,7 +546,7 @@ pub fn encode_pixmaps_to_pure_rust_mp4(
     for (idx, pm) in frames.iter().enumerate() {
         let rgba = pm.clone().take_rgba8(ImageAlphaType::Alpha);
         let yuv = rgba_to_yuv420p(&rgba, width, height, mb_w * 16, mb_h * 16);
-        let is_idr = idx == 0 || (idx as u32) % gop == 0;
+        let is_idr = idx == 0 || (idx as u32).is_multiple_of(gop);
         let nal = if is_idr {
             sync_samples.push((idx + 1) as u32);
             let n = encode_idr_i_slice(&yuv, mb_w, mb_h, idr_id);

@@ -28,6 +28,7 @@ pub mod html_compile;
 pub mod layout;
 pub mod motion;
 pub mod nle;
+pub mod nle_ops;
 pub mod photo_ops;
 pub mod project;
 pub mod qa_diff;
@@ -119,7 +120,8 @@ pub use encode_anim::{
 };
 pub use encode_video::{
     StudioVideoReceipt, concat_scene_wav_tracks, encode_pixmaps_to_pure_rust_mp4,
-    encode_pixmaps_to_video, ffmpeg_is_available, render_studio_video, wav_duration_sec,
+    encode_pixmaps_to_video, encode_timeline_streaming, ffmpeg_is_available, render_studio_video,
+    wav_duration_sec,
 };
 pub use engine3d::{
     AnalyticSurface, AssemblyContactKind, AssemblyLintReport, Axis3D, BooleanOp3D, Camera3DSpec,
@@ -156,6 +158,16 @@ pub use motion::{
 pub use nle::{
     MAX_NLE_CLIPS, MAX_NLE_OVERLAYS, NleClip, NleColorGrade, NleEditSpec, NleOverlay, NleReceipt,
     NleTransitionKind, export_motion_to_otio_json, export_nle_to_otio_json, render_nle_edit,
+};
+pub use nle_ops::{
+    DEFAULT_LZ4_CACHE_BYTES, DEFAULT_MIN_SHOT_SEC, DEFAULT_OPTICAL_FLOW_LEVELS,
+    DEFAULT_SCENE_CUT_THRESHOLD, Lz4CacheStats, Lz4FrameCache, MAX_MULTITRACK_LANES,
+    MediaAudioProbe, MediaProbeReport, MediaVideoProbe, NleEditOp, NleEditReceipt, NleVideoTrack,
+    OpticalFlowField, STREAM_RENDER_CHUNK_FRAMES, SceneCut, SceneCutReport,
+    apply_auto_reframe_frames, apply_nle_edit_ops, compute_auto_reframe_crops,
+    detect_scene_cuts_file, detect_scene_cuts_rgba, estimate_optical_flow_lk,
+    import_otio_to_nle_spec, interpolate_frame_optical_flow, lz4_compress_block,
+    lz4_decompress_block, probe_media_metadata, warp_rgba_backward,
 };
 pub use photo_ops::{
     BLEND_MODE_NAMES, BlendMode, ImageHistogram, Lut3D, PHOTO_LUT_PRESETS, PhotoEditReceipt,
@@ -4768,5 +4780,294 @@ LUT_3D_SIZE 2
             "master mix integrated loudness should target -16 LUFS, got {}",
             receipt.loudness.integrated_lufs
         );
+    }
+
+    #[test]
+    fn phase3_multitrack_nle_edit_algebra_otio_roundtrip_and_project_persistence() {
+        let mut spec = NleEditSpec {
+            title: Some("Phase 3 Edit".into()),
+            width: Some(640),
+            height: Some(360),
+            fps: Some(24),
+            clips: vec![
+                NleClip {
+                    path: "clip_a.mp4".into(),
+                    label: Some("Intro".into()),
+                    start_sec: Some(1.0),
+                    end_sec: Some(5.0),
+                    duration_sec: Some(4.0),
+                    speed: Some(1.0),
+                    ..Default::default()
+                },
+                NleClip {
+                    path: "clip_b.mp4".into(),
+                    label: Some("Body".into()),
+                    start_sec: Some(2.0),
+                    end_sec: Some(6.0),
+                    duration_sec: Some(4.0),
+                    speed: Some(1.0),
+                    transition_in: NleTransitionKind::MorphCut,
+                    transition_sec: Some(0.4),
+                    ..Default::default()
+                },
+            ],
+            tracks: vec![NleVideoTrack {
+                id: "V2".into(),
+                clips: vec![NleClip {
+                    path: "broll.png".into(),
+                    label: Some("B-Roll PiP".into()),
+                    duration_sec: Some(2.0),
+                    timeline_start_sec: Some(1.5),
+                    x: Some(420),
+                    y: Some(24),
+                    width: Some(180),
+                    height: Some(100),
+                    opacity: Some(0.9),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            captions: vec![CaptionCue {
+                start_sec: 0.5,
+                end_sec: 2.5,
+                text: "Zenko Phase 3 NLE".into(),
+            }],
+            ..Default::default()
+        };
+
+        // 1. Non-destructive edit algebra: RazorSplit -> RollEdit -> SlipEdit -> SlideEdit -> RippleDelete
+        let rec = apply_nle_edit_ops(
+            &mut spec,
+            &[
+                NleEditOp::RazorSplit {
+                    track_idx: 0,
+                    at_sec: 2.0,
+                },
+                NleEditOp::RollEdit {
+                    track_idx: 0,
+                    cut_idx: 1,
+                    delta_sec: 0.5,
+                },
+                NleEditOp::SlipEdit {
+                    track_idx: 0,
+                    clip_idx: 1,
+                    delta_sec: 0.25,
+                },
+                NleEditOp::SlideEdit {
+                    track_idx: 0,
+                    clip_idx: 1,
+                    delta_sec: 0.25,
+                },
+            ],
+        )
+        .expect("apply NLE edit algebra ops");
+        assert_eq!(rec.v1_clip_count, 3);
+        assert_eq!(rec.track_count, 2);
+        // After RazorSplit(2.0) -> [2.0, 2.0, 4.0]; Roll(+0.5) -> [2.5, 1.5, 4.0];
+        // Slide(clip 1, +0.25) -> [2.75, 1.5, 3.75] (total duration strictly invariant = 8.0s!)
+        let sum_dur: f64 = spec.clips.iter().filter_map(|c| c.duration_sec).sum();
+        assert!((sum_dur - 8.0).abs() < 1e-4, "roll/slip/slide must preserve total duration");
+
+        // 2. Lossless OTIO export -> import round-trip preserving V1, V2, transitions & captions
+        let otio_json = export_nle_to_otio_json(&spec).expect("export multitrack OTIO");
+        let imported = import_otio_to_nle_spec(&otio_json).expect("import multitrack OTIO");
+        assert_eq!(imported.clips.len(), 3);
+        assert_eq!(imported.tracks.len(), 1);
+        assert_eq!(imported.tracks[0].clips.len(), 1);
+        assert!((imported.tracks[0].clips[0].timeline_start_sec.unwrap_or(0.0) - 1.5).abs() < 0.05);
+        assert_eq!(imported.captions.len(), 1);
+        assert_eq!(imported.captions[0].text, "Zenko Phase 3 NLE");
+
+        // 3. Persistent NLE `.zstudio.json` project + undo/redo
+        let mut proj = StudioProjectFile::new_nle("phase3-edit", imported);
+        let summary0 = inspect_project(&proj);
+        assert_eq!(summary0.kind, "nle");
+        assert_eq!(summary0.scene_count, 4); // 3 V1 + 1 V2
+
+        apply_project_patches(
+            &mut proj,
+            &[ProjectPatchOp::NleEdit {
+                edit: NleEditOp::RippleDelete {
+                    track_idx: 0,
+                    clip_idx: 1,
+                },
+            }],
+        )
+        .expect("patch NLE project with ripple delete");
+        assert_eq!(inspect_project(&proj).scene_count, 3);
+        proj.undo(1).expect("undo NLE edit");
+        assert_eq!(inspect_project(&proj).scene_count, 4);
+        proj.redo(1).expect("redo NLE edit");
+        assert_eq!(inspect_project(&proj).scene_count, 3);
+    }
+
+    #[test]
+    fn phase3_scene_cut_auto_reframe_optical_flow_lz4_cache_and_multitrack_render() {
+        // 1. Scene Edit Detection finds exact shot boundary at frame 15
+        let make_solid = |w: u32, h: u32, rgb: [u8; 3]| -> RgbaImage {
+            let mut px = vec![0u8; (w as usize) * (h as usize) * 4];
+            for c in px.chunks_exact_mut(4) {
+                c[0] = rgb[0];
+                c[1] = rgb[1];
+                c[2] = rgb[2];
+                c[3] = 255;
+            }
+            RgbaImage {
+                width: w,
+                height: h,
+                pixels: px,
+            }
+        };
+        let mut cut_seq = Vec::with_capacity(30);
+        for i in 0..30 {
+            let color = if i < 15 { [18, 28, 42] } else { [234, 88, 41] };
+            cut_seq.push(make_solid(64, 36, color));
+        }
+        let report = detect_scene_cuts_rgba(&cut_seq, 24.0, 0.30, 0.25);
+        assert_eq!(report.cut_count, 1, "should detect exactly 1 scene cut");
+        assert_eq!(report.cuts[0].frame_index, 15);
+
+        // 2. Auto Reframe (16:9 -> 9:16) tracks salient high-contrast subject on right half smoothly
+        let mut wide_seq = Vec::with_capacity(12);
+        for i in 0..12 {
+            let mut img = make_solid(160, 90, [10, 10, 12]);
+            let box_x = 112 + (i % 3);
+            for y in 20..70 {
+                for x in box_x..(box_x + 28).min(159) {
+                    let di = (y * 160 + x) * 4;
+                    img.pixels[di] = 235;
+                    img.pixels[di + 1] = 170;
+                    img.pixels[di + 2] = 135;
+                }
+            }
+            wide_seq.push(img);
+        }
+        let crops = compute_auto_reframe_crops(&wide_seq, 9.0 / 16.0, 0.75);
+        assert_eq!(crops.len(), 12);
+        assert!(crops[6][0] > 60, "auto reframe should track right-side subject, got x={}", crops[6][0]);
+        assert!(crops[6][2] <= 52 && crops[6][3] == 90);
+
+        // 3. Pyramidal Lucas-Kanade optical flow recovers known +2 px horizontal shift
+        let make_textured = |shift_x: i32| -> RgbaImage {
+            let mut px = vec![0u8; 64 * 64 * 4];
+            for y in 0..64i32 {
+                for x in 0..64i32 {
+                    let sx = (x - shift_x) as f32;
+                    let sy = y as f32;
+                    let v = (((sx * 0.25).sin() * (sy * 0.25).cos() * 0.5 + 0.5) * 240.0) as u8;
+                    let di = ((y as usize) * 64 + (x as usize)) * 4;
+                    px[di] = v;
+                    px[di + 1] = v;
+                    px[di + 2] = v;
+                    px[di + 3] = 255;
+                }
+            }
+            RgbaImage {
+                width: 64,
+                height: 64,
+                pixels: px,
+            }
+        };
+        let fa = make_textured(0);
+        let fb = make_textured(2);
+        let flow = estimate_optical_flow_lk(&fa, &fb, 3);
+        let mut sum_u = 0.0_f32;
+        let mut cnt = 0usize;
+        for y in 16..48 {
+            for x in 16..48 {
+                sum_u += flow.u[y * 64 + x];
+                cnt += 1;
+            }
+        }
+        let mean_u = sum_u / (cnt as f32);
+        assert!(
+            mean_u > 0.6 && mean_u < 3.5,
+            "LK optical flow should recover positive +2px motion, got mean_u={mean_u:.3}"
+        );
+        let mid = interpolate_frame_optical_flow(&fa, &fb, 0.5);
+        assert_eq!((mid.width, mid.height), (64, 64));
+
+        // 4. Pure-Rust LZ4 block compression & bounded LRU frame cache
+        let sample_frame = make_solid(128, 72, [20, 20, 24]).pixels;
+        let comp = lz4_compress_block(&sample_frame);
+        assert!(comp.len() * 10 < sample_frame.len(), "LZ4 should strongly compress flat frames");
+        let decomp = lz4_decompress_block(&comp, sample_frame.len()).expect("LZ4 decompress");
+        assert_eq!(decomp, sample_frame);
+
+        let mut cache = Lz4FrameCache::new(64 * 1024);
+        cache.insert(1, &sample_frame);
+        let got = cache.get(1).expect("LZ4 cache hit");
+        assert_eq!(got, sample_frame);
+        assert!(cache.stats().compression_ratio > 5.0);
+        assert_eq!(cache.stats().hits, 1);
+
+        // 5. Multitrack V1 + V2 + MorphCut + Burned Captions pure-Rust NLE render + probe_media
+        let tmp = std::env::temp_dir().join(format!("zenko_p3_nle_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let p_a = tmp.join("a.png");
+        let p_b = tmp.join("b.png");
+        let p_pip = tmp.join("pip.png");
+        std::fs::write(&p_a, fa.encode_png().expect("png a")).expect("write a");
+        std::fs::write(&p_b, fb.encode_png().expect("png b")).expect("write b");
+        std::fs::write(&p_pip, make_solid(32, 32, [234, 88, 41]).encode_png().expect("png pip"))
+            .expect("write pip");
+
+        let nle_spec = NleEditSpec {
+            title: Some("MorphCut Multitrack".into()),
+            width: Some(128),
+            height: Some(72),
+            fps: Some(12),
+            clips: vec![
+                NleClip {
+                    path: p_a.display().to_string(),
+                    duration_sec: Some(0.5),
+                    ..Default::default()
+                },
+                NleClip {
+                    path: p_b.display().to_string(),
+                    duration_sec: Some(0.5),
+                    transition_in: NleTransitionKind::MorphCut,
+                    transition_sec: Some(0.25),
+                    ..Default::default()
+                },
+            ],
+            tracks: vec![NleVideoTrack {
+                id: "V2".into(),
+                clips: vec![NleClip {
+                    path: p_pip.display().to_string(),
+                    duration_sec: Some(0.6),
+                    timeline_start_sec: Some(0.1),
+                    x: Some(84),
+                    y: Some(8),
+                    width: Some(32),
+                    height: Some(32),
+                    opacity: Some(0.85),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            captions: vec![CaptionCue {
+                start_sec: 0.0,
+                end_sec: 0.7,
+                text: "MorphCut Live".into(),
+            }],
+            caption_style: CaptionStyle::LowerThird,
+            auto_reframe: true,
+            ..Default::default()
+        };
+        let (mp4, receipt) = render_nle_edit(
+            &nle_spec,
+            StudioVideoFormat::Mp4,
+            VideoEncoderMode::PureRust,
+            None,
+        )
+        .expect("render pure-Rust multitrack MorphCut NLE");
+        assert!(mp4.len() > 256);
+        assert_eq!(receipt.track_count, 2);
+        assert_eq!(receipt.caption_count, 1);
+
+        let probed_png = probe_media_metadata(&p_a.display().to_string()).expect("probe PNG");
+        assert_eq!(probed_png.video.as_ref().map(|v| (v.width, v.height)), Some((64, 64)));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

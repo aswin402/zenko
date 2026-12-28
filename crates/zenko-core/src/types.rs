@@ -10804,6 +10804,7 @@ pub const ZSTUDIO_ACTIONS: &[&str] = &[
     "synthesize_voice",
     "analyze_audio",
     "mix_audio",
+    "probe_media",
     "analyze_reference",
 ];
 
@@ -10834,6 +10835,7 @@ pub enum ZStudioAction {
     SynthesizeVoice,
     AnalyzeAudio,
     MixAudio,
+    ProbeMedia,
     AnalyzeReference,
 }
 
@@ -10882,6 +10884,9 @@ impl ZStudioAction {
             "mix_audio" | "audio_mix" | "master_audio" | "sync_audio" | "audio_dsp" => {
                 Some(Self::MixAudio)
             }
+            "probe_media" | "media_probe" | "inspect_media" | "detect_cuts" | "scene_cuts" => {
+                Some(Self::ProbeMedia)
+            }
             "analyze_reference" | "reference_pacing" | "extract_pacing" => {
                 Some(Self::AnalyzeReference)
             }
@@ -10915,6 +10920,7 @@ impl ZStudioAction {
             Self::SynthesizeVoice => "synthesize_voice",
             Self::AnalyzeAudio => "analyze_audio",
             Self::MixAudio => "mix_audio",
+            Self::ProbeMedia => "probe_media",
             Self::AnalyzeReference => "analyze_reference",
         }
     }
@@ -10925,6 +10931,7 @@ impl ZStudioAction {
             | Self::ListPresets
             | Self::ListRecipes
             | Self::AnalyzeAudio
+            | Self::ProbeMedia
             | Self::AnalyzeReference => false,
             Self::CreateImage
             | Self::Create3d

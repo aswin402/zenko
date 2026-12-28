@@ -88,6 +88,10 @@ pub enum StudioVideoFormat {
     #[default]
     Mp4,
     Webm,
+    /// Transparent VP9 WebM with full RGBA alpha channel (`yuva420p`) for web/OBS overlays.
+    WebmAlpha,
+    /// Transparent 10-bit Apple ProRes 4444 `.mov` (`yuva444p10le`) for NLE/compositor round-tripping.
+    MovAlpha,
 }
 
 impl StudioVideoFormat {
@@ -95,6 +99,8 @@ impl StudioVideoFormat {
         match raw.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
             "mp4" | "m4v" => Some(Self::Mp4),
             "webm" => Some(Self::Webm),
+            "webm_alpha" | "vp9_alpha" => Some(Self::WebmAlpha),
+            "mov" | "mov_alpha" | "prores" | "prores_4444" => Some(Self::MovAlpha),
             _ => None,
         }
     }
@@ -102,19 +108,29 @@ impl StudioVideoFormat {
     pub const fn extension(self) -> &'static str {
         match self {
             Self::Mp4 => "mp4",
-            Self::Webm => "webm",
+            Self::Webm | Self::WebmAlpha => "webm",
+            Self::MovAlpha => "mov",
         }
     }
 
     pub const fn mime_type(self) -> &'static str {
         match self {
             Self::Mp4 => "video/mp4",
-            Self::Webm => "video/webm",
+            Self::Webm | Self::WebmAlpha => "video/webm",
+            Self::MovAlpha => "video/quicktime",
         }
+    }
+
+    pub const fn has_alpha(self) -> bool {
+        matches!(self, Self::WebmAlpha | Self::MovAlpha)
+    }
+
+    pub const fn requires_ffmpeg(self) -> bool {
+        !matches!(self, Self::Mp4)
     }
 }
 
-pub const STUDIO_VIDEO_FORMATS: &[&str] = &["mp4", "webm"];
+pub const STUDIO_VIDEO_FORMATS: &[&str] = &["mp4", "webm", "webm_alpha", "prores_4444"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

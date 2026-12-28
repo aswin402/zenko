@@ -10,12 +10,20 @@
 //! - Dual backend: host `ffmpeg` filtergraph DAG (zero shell injection) + 100% pure-Rust GIF/WebP/PNG clip NLE engine
 //! - Industry-standard OpenTimelineIO (`Timeline.1` `.otio`) export for DaVinci Resolve / Premiere / Kdenlive / Blender
 
+use crate::captions::CaptionStyle;
+use crate::compositor::{CinemaFxOp, apply_cinema_fx_stack_linear};
 use crate::constants::{
     DEFAULT_ANIM_FPS, DEFAULT_SCENE_DURATION_SEC, MAX_ANIM_DIM, MAX_ANIM_FPS, MAX_ANIM_FRAMES,
     StudioImageFormat, StudioVideoFormat, VideoEncoderMode, resolve_canvas_preset,
 };
-use crate::encode_video::{encode_pixmaps_to_video, ffmpeg_is_available};
+use crate::darkroom::LinearImageF32;
+use crate::encode_video::{
+    append_ffmpeg_video_codec_args, encode_pixmaps_to_video, ffmpeg_is_available,
+};
 use crate::error::{ZStudioError, ZStudioResult};
+use crate::nle_ops::{
+    MAX_MULTITRACK_LANES, NleVideoTrack, apply_auto_reframe_frames, interpolate_frame_optical_flow,
+};
 use crate::photo_ops::{
     BlendMode, PhotoOp, RgbaImage, apply_photo_pipeline, composite_layer, decode_image_rgba,
     pixmap_to_rgba_image,
@@ -23,7 +31,9 @@ use crate::photo_ops::{
 use crate::render_raster::{composite_pixmaps_transition, rgba8_to_premul_pixmap};
 use crate::render_studio_scene;
 use crate::scene::{BackgroundSpec, ImageFit, StudioCanvasSpec};
-use crate::timeline::{CaptionCue, SceneTransitionKind, StudioMotionSpec};
+use crate::timeline::{
+    CaptionCue, SceneTransitionKind, StudioMotionSpec, build_caption_layer_node,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::Cursor;
@@ -47,6 +57,8 @@ pub enum NleTransitionKind {
     WipeUp,
     SlideLeft,
     Iris,
+    /// FilmCraft bidirectional pyramidal Lucas-Kanade optical-flow Morph Cut for seamless jump cuts.
+    MorphCut,
 }
 
 impl NleTransitionKind {
@@ -59,13 +71,14 @@ impl NleTransitionKind {
             Self::WipeUp => Some("wipeup"),
             Self::SlideLeft => Some("slideleft"),
             Self::Iris => Some("circleopen"),
+            Self::MorphCut => Some("smoothleft"),
         }
     }
 
     pub const fn pure_rust_transition(self) -> SceneTransitionKind {
         match self {
             Self::Cut => SceneTransitionKind::Cut,
-            Self::Crossfade | Self::FadeBlack => SceneTransitionKind::Crossfade,
+            Self::Crossfade | Self::FadeBlack | Self::MorphCut => SceneTransitionKind::Crossfade,
             Self::WipeLeft | Self::SlideLeft => SceneTransitionKind::WipeLeft,
             Self::WipeUp => SceneTransitionKind::WipeUp,
             Self::Iris => SceneTransitionKind::Iris,
@@ -76,7 +89,9 @@ impl NleTransitionKind {
         match self {
             Self::Cut => "Cut",
             Self::Crossfade | Self::FadeBlack => "SMPTE_Dissolve",
-            Self::WipeLeft | Self::WipeUp | Self::SlideLeft | Self::Iris => "Custom_Transition",
+            Self::WipeLeft | Self::WipeUp | Self::SlideLeft | Self::Iris | Self::MorphCut => {
+                "Custom_Transition"
+            }
         }
     }
 }
@@ -161,6 +176,30 @@ pub struct NleClip {
     pub flip_v: bool,
     #[serde(default)]
     pub grade: Option<NleColorGrade>,
+    /// Explicit start timestamp on the master timeline in seconds (for upper multitrack lanes `V2/V3`).
+    #[serde(default)]
+    pub timeline_start_sec: Option<f64>,
+    /// Optional picture-in-picture horizontal placement on upper tracks (`V2/V3`).
+    #[serde(default)]
+    pub x: Option<i32>,
+    /// Optional picture-in-picture vertical placement on upper tracks (`V2/V3`).
+    #[serde(default)]
+    pub y: Option<i32>,
+    /// Optional explicit scaled width for upper track clips.
+    #[serde(default)]
+    pub width: Option<u32>,
+    /// Optional explicit scaled height for upper track clips.
+    #[serde(default)]
+    pub height: Option<u32>,
+    /// Optional opacity in `[0.0, 1.0]` for upper track clips.
+    #[serde(default)]
+    pub opacity: Option<f32>,
+    /// Optional 16-mode compositing blend mode for upper track clips.
+    #[serde(default)]
+    pub blend_mode: Option<BlendMode>,
+    /// Optional 32-bit float linear Cinema VFX stack applied per clip.
+    #[serde(default)]
+    pub cinema_fx: Vec<CinemaFxOp>,
 }
 
 /// Timed visual overlay composited on top of the stitched video timeline.
@@ -205,12 +244,20 @@ pub struct NleEditSpec {
     pub theme: Option<String>,
     #[serde(default)]
     pub clips: Vec<NleClip>,
+    /// Additional composited video tracks (`V2`, `V3`, ...) rendered above `V1` (`clips`).
+    #[serde(default)]
+    pub tracks: Vec<NleVideoTrack>,
     #[serde(default)]
     pub overlays: Vec<NleOverlay>,
     #[serde(default)]
     pub grade: Option<NleColorGrade>,
     #[serde(default)]
     pub captions: Vec<CaptionCue>,
+    #[serde(default)]
+    pub caption_style: CaptionStyle,
+    /// Automatically track visual saliency (Sobel + skin prior + damped spring) when reframing aspect ratios.
+    #[serde(default)]
+    pub auto_reframe: bool,
 }
 
 impl NleEditSpec {
@@ -283,7 +330,11 @@ pub struct NleReceipt {
     pub height: u32,
     pub fps: u16,
     pub clip_count: usize,
+    #[serde(default)]
+    pub track_count: usize,
     pub overlay_count: usize,
+    #[serde(default)]
+    pub caption_count: usize,
     pub duration_sec: f64,
     pub has_audio: bool,
     pub bytes: usize,
@@ -309,6 +360,11 @@ pub fn render_nle_edit(
             message: format!("NLE edit exceeds max {MAX_NLE_CLIPS} clips"),
         });
     }
+    if 1 + spec.tracks.len() > MAX_MULTITRACK_LANES {
+        return Err(ZStudioError::SceneLimit {
+            message: format!("NLE edit exceeds max {MAX_MULTITRACK_LANES} video tracks"),
+        });
+    }
     if spec.overlays.len() > MAX_NLE_OVERLAYS {
         return Err(ZStudioError::SceneLimit {
             message: format!("NLE edit exceeds max {MAX_NLE_OVERLAYS} overlays"),
@@ -318,11 +374,33 @@ pub fn render_nle_edit(
     let (width, height) = spec.resolve_output_dims()?;
     let fps = spec.resolved_fps();
 
-    let all_pure_rust_decodable = spec.clips.iter().all(|c| is_pure_rust_clip_path(&c.path));
+    let all_pure_rust_decodable = spec.clips.iter().all(|c| is_pure_rust_clip_path(&c.path))
+        && spec
+            .tracks
+            .iter()
+            .filter(|t| t.visible)
+            .flat_map(|t| t.clips.iter())
+            .all(|c| is_pure_rust_clip_path(&c.path));
+    let needs_pure_rust_vfx = spec.auto_reframe
+        || spec
+            .clips
+            .iter()
+            .any(|c| matches!(c.transition_in, NleTransitionKind::MorphCut) || !c.cinema_fx.is_empty())
+        || spec.tracks.iter().filter(|t| t.visible).any(|t| {
+            !matches!(t.blend_mode, BlendMode::Normal)
+                || t.clips.iter().any(|c| {
+                    !c.cinema_fx.is_empty()
+                        || c.blend_mode
+                            .is_some_and(|bm| !matches!(bm, BlendMode::Normal))
+                })
+        });
+
     let use_ffmpeg = match encoder_mode {
         VideoEncoderMode::PureRust => false,
         VideoEncoderMode::Ffmpeg => true,
-        VideoEncoderMode::Auto => ffmpeg_is_available(),
+        VideoEncoderMode::Auto => {
+            ffmpeg_is_available() && (!all_pure_rust_decodable || !needs_pure_rust_vfx)
+        }
     };
 
     if use_ffmpeg {
@@ -516,12 +594,84 @@ fn render_nle_with_ffmpeg(
             }
         }
 
+        // 2b. Add upper multitrack (`V2/V3..`) clips as inputs
+        struct UpperClipInput {
+            input_idx: usize,
+            track_opacity: f32,
+            clip: NleClip,
+            meta: ProbedClipMeta,
+            tl_start: f64,
+            eff_dur: f64,
+        }
+        let mut next_input_idx = overlay_input_base + overlay_paths.len();
+        let mut upper_inputs: Vec<UpperClipInput> = Vec::new();
+        for track in spec.tracks.iter().filter(|t| t.visible) {
+            let mut lane_cursor = 0.0_f64;
+            for clip in &track.clips {
+                let meta = probe_clip_meta(&clip.path);
+                let start = clip.start_sec.unwrap_or(0.0).max(0.0);
+                let raw_dur = clip_requested_source_duration(clip)
+                    .unwrap_or_else(|| (meta.duration_sec - start).max(0.2));
+                let speed = f64::from(clip.speed.unwrap_or(1.0).clamp(0.25, 4.0));
+                let eff_dur = (raw_dur / speed).max(0.1);
+                let tl_start = clip.timeline_start_sec.unwrap_or(lane_cursor).max(0.0);
+                lane_cursor = tl_start + eff_dur;
+
+                if is_still_image_path(&clip.path) {
+                    cmd.args([
+                        "-loop",
+                        "1",
+                        "-t",
+                        &format!("{raw_dur:.4}"),
+                        "-i",
+                        &clip.path,
+                    ]);
+                } else {
+                    cmd.args(["-i", &clip.path]);
+                }
+                upper_inputs.push(UpperClipInput {
+                    input_idx: next_input_idx,
+                    track_opacity: track.opacity.clamp(0.0, 1.0),
+                    clip: clip.clone(),
+                    meta,
+                    tl_start,
+                    eff_dur,
+                });
+                next_input_idx += 1;
+            }
+        }
+
+        // 2c. Materialize burned-in caption PNGs (`LowerThird`, `KaraokePill`, `KineticSlam`)
+        let mut caption_overlays: Vec<(usize, f64, f64)> = Vec::new();
+        if !spec.captions.is_empty() {
+            let cap_theme_id = spec.theme.clone().or_else(|| Some(DEFAULT_DECK_THEME_ID.into()));
+            for (ci, cue) in spec.captions.iter().enumerate() {
+                let s = f64::from(cue.start_sec.max(0.0));
+                let e = f64::from(cue.end_sec.max(cue.start_sec + 0.1));
+                let mid = (s + e) * 0.5;
+                if let Some(png) = render_nle_caption_png(
+                    cue,
+                    mid,
+                    width,
+                    height,
+                    spec.caption_style,
+                    cap_theme_id.as_deref(),
+                )? {
+                    let cp = tmp_dir.join(format!("caption_{ci}.png"));
+                    std::fs::write(&cp, png)?;
+                    cmd.arg("-i").arg(&cp);
+                    caption_overlays.push((next_input_idx, s, e));
+                    next_input_idx += 1;
+                }
+            }
+        }
+
         // 3. Optional external soundtrack / BGM / SFX WAV input
         let extra_audio_input_idx = if let Some(wav) = audio_wav {
             let ap = tmp_dir.join("nle_audio.wav");
             std::fs::write(&ap, wav)?;
             cmd.arg("-i").arg(&ap);
-            Some(overlay_input_base + overlay_paths.len())
+            Some(next_input_idx)
         } else {
             None
         };
@@ -678,8 +828,81 @@ fn render_nle_with_ffmpeg(
             cur_v = out_v;
         }
 
-        // 8. Final YUV420P video conversion
-        filters.push(format!("[{cur_v}]format=yuv420p[vout]"));
+        // 7b. Multitrack upper video lanes (`V2`, `V3`, ...)
+        for (ui, uc) in upper_inputs.iter().enumerate() {
+            let start = uc.clip.start_sec.unwrap_or(0.0).max(0.0);
+            let raw_dur = clip_requested_source_duration(&uc.clip)
+                .unwrap_or_else(|| (uc.meta.duration_sec - start).max(0.2));
+            let end = start + raw_dur;
+            let speed = f64::from(uc.clip.speed.unwrap_or(1.0).clamp(0.25, 4.0));
+            let mut u_chain = Vec::new();
+            if !is_still_image_path(&uc.clip.path) {
+                u_chain.push(format!("trim=start={start:.4}:end={end:.4}"));
+            }
+            u_chain.push(format!(
+                "setpts=(PTS-STARTPTS)/{speed:.4}+{:.4}/TB",
+                uc.tl_start
+            ));
+            if let Some([cx, cy, cw, ch]) = uc.clip.crop
+                && cw > 0
+                && ch > 0
+            {
+                u_chain.push(format!("crop={cw}:{ch}:{cx}:{cy}"));
+            }
+            match uc.clip.rotate_deg.unwrap_or(0).rem_euclid(360) {
+                90 => u_chain.push("transpose=1".into()),
+                180 => u_chain.push("hflip,vflip".into()),
+                270 => u_chain.push("transpose=2".into()),
+                _ => {}
+            }
+            if uc.clip.flip_h {
+                u_chain.push("hflip".into());
+            }
+            if uc.clip.flip_v {
+                u_chain.push("vflip".into());
+            }
+            let uw = uc.clip.width.unwrap_or(width);
+            let uh = uc.clip.height.unwrap_or(height);
+            u_chain.push(format!(
+                "scale={uw}:{uh}:force_original_aspect_ratio=decrease,fps={fps},format=rgba"
+            ));
+            if let Some(ref g) = uc.clip.grade
+                && !g.is_noop()
+            {
+                append_ffmpeg_grade_filters(&mut u_chain, g, &tmp_dir, &mut lut_counter)?;
+            }
+            let op = (uc.clip.opacity.unwrap_or(1.0) * uc.track_opacity).clamp(0.0, 1.0);
+            if op < 0.999 {
+                u_chain.push(format!("colorchannelmixer=aa={op:.3}"));
+            }
+            filters.push(format!("[{}:v]{}[ut{ui}]", uc.input_idx, u_chain.join(",")));
+            let s = uc.tl_start;
+            let e = s + uc.eff_dur;
+            let out_v = format!("vut{ui}");
+            filters.push(format!(
+                "[{cur_v}][ut{ui}]overlay={}:{}:eof_action=pass:enable='between(t,{s:.3},{e:.3})'[{out_v}]",
+                uc.clip.x.unwrap_or(0),
+                uc.clip.y.unwrap_or(0)
+            ));
+            cur_v = out_v;
+        }
+
+        // 7c. Burned-in NLE captions (`LowerThird`, `KaraokePill`, `KineticSlam`)
+        for (ci, &(inp_idx, s, e)) in caption_overlays.iter().enumerate() {
+            let out_v = format!("vcap{ci}");
+            filters.push(format!(
+                "[{cur_v}][{inp_idx}:v]overlay=0:0:enable='between(t,{s:.3},{e:.3})'[{out_v}]"
+            ));
+            cur_v = out_v;
+        }
+
+        // 8. Final pixel format conversion (preserving alpha for `webm_alpha` / `prores_4444`)
+        let final_pix_fmt = match format {
+            StudioVideoFormat::WebmAlpha => "yuva420p",
+            StudioVideoFormat::MovAlpha => "yuva444p10le",
+            StudioVideoFormat::Mp4 | StudioVideoFormat::Webm => "yuv420p",
+        };
+        filters.push(format!("[{cur_v}]format={final_pix_fmt}[vout]"));
 
         // 9. Final audio selection / mixing
         let has_audio = any_clip_audio || extra_audio_input_idx.is_some();
@@ -706,62 +929,7 @@ fn render_nle_with_ffmpeg(
             cmd.arg("-an");
         }
 
-        match format {
-            StudioVideoFormat::Mp4 => {
-                cmd.args([
-                    "-c:v",
-                    "libx264",
-                    "-profile:v",
-                    "high",
-                    "-level",
-                    "4.2",
-                    "-preset",
-                    "medium",
-                    "-crf",
-                    "17",
-                    "-bf",
-                    "2",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-colorspace",
-                    "bt709",
-                    "-color_primaries",
-                    "bt709",
-                    "-color_trc",
-                    "bt709",
-                    "-movflags",
-                    "+faststart",
-                ]);
-                if has_audio {
-                    cmd.args(["-c:a", "aac", "-b:a", "192k"]);
-                }
-            }
-            StudioVideoFormat::Webm => {
-                cmd.args([
-                    "-c:v",
-                    "libvpx-vp9",
-                    "-crf",
-                    "24",
-                    "-b:v",
-                    "0",
-                    "-deadline",
-                    "good",
-                    "-cpu-used",
-                    "2",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-colorspace",
-                    "bt709",
-                    "-color_primaries",
-                    "bt709",
-                    "-color_trc",
-                    "bt709",
-                ]);
-                if has_audio {
-                    cmd.args(["-c:a", "libopus", "-b:a", "128k"]);
-                }
-            }
-        }
+        append_ffmpeg_video_codec_args(&mut cmd, format, None, has_audio, false);
         cmd.args(["-t", &format!("{total_dur:.4}")])
             .arg(&out_path)
             .stdin(Stdio::null())
@@ -784,6 +952,8 @@ fn render_nle_with_ffmpeg(
         let tag = match format {
             StudioVideoFormat::Mp4 => "ffmpeg_nle_h264_mp4",
             StudioVideoFormat::Webm => "ffmpeg_nle_vp9_webm",
+            StudioVideoFormat::WebmAlpha => "ffmpeg_nle_vp9_alpha_webm",
+            StudioVideoFormat::MovAlpha => "ffmpeg_nle_prores_4444_mov",
         };
         let receipt = NleReceipt {
             format: format.extension().to_string(),
@@ -791,8 +961,11 @@ fn render_nle_with_ffmpeg(
             width,
             height,
             fps,
-            clip_count: spec.clips.len(),
+            clip_count: spec.clips.len()
+                + spec.tracks.iter().map(|t| t.clips.len()).sum::<usize>(),
+            track_count: 1 + spec.tracks.len(),
             overlay_count: spec.overlays.len(),
+            caption_count: spec.captions.len(),
             duration_sec: total_dur,
             has_audio,
             bytes: bytes.len(),
@@ -931,13 +1104,16 @@ fn render_nle_pure_rust(
         ));
     }
 
-    // 2. Decode, trim, speed-ramp, transform, and grade each clip into exact `fps` Pixmap sequences
+    // 2. Decode, trim, speed-ramp, auto-reframe, transform, grade & VFX each V1 clip
     let mut stitched: Vec<Pixmap> = Vec::new();
     for clip in &spec.clips {
         let decoded_frames = decode_pure_rust_clip_frames(clip)?;
-        let clip_ops = build_clip_photo_ops(clip, width, height)?;
+        let clip_ops = if spec.auto_reframe {
+            build_clip_photo_ops_without_resize(clip)?
+        } else {
+            build_clip_photo_ops(clip, width, height)?
+        };
 
-        let mut clip_pixmaps: Vec<Pixmap> = Vec::new();
         let src_total_dur: f64 = decoded_frames.iter().map(|(_, d)| *d).sum();
         let start = clip.start_sec.unwrap_or(0.0).max(0.0);
         let src_dur = clip_requested_source_duration(clip)
@@ -946,15 +1122,31 @@ fn render_nle_pure_rust(
         let out_dur = (src_dur / speed).max(1.0 / f64::from(fps));
         let frame_count = ((out_dur * f64::from(fps)).round() as usize).max(1);
 
+        let mut raw_seq: Vec<RgbaImage> = Vec::with_capacity(frame_count);
         for f_idx in 0..frame_count {
             let src_t = start + (f_idx as f64 / f64::from(fps)) * speed;
             let raw_img = sample_timed_frame(&decoded_frames, src_t);
-            let graded = if clip_ops.is_empty() {
+            let mut graded = if clip_ops.is_empty() {
                 raw_img
             } else {
                 apply_photo_pipeline(raw_img, &clip_ops, theme)?.0
             };
-            let pm = rgba8_to_premul_pixmap(graded.width, graded.height, &graded.pixels, width, height)?;
+            if !clip.cinema_fx.is_empty() {
+                let lin = LinearImageF32::from_rgba8(&graded);
+                let lin = apply_cinema_fx_stack_linear(lin, &clip.cinema_fx, theme, src_t)?;
+                graded = lin.to_rgba8();
+            }
+            raw_seq.push(graded);
+        }
+
+        if spec.auto_reframe {
+            raw_seq = apply_auto_reframe_frames(&raw_seq, width, height, 0.78);
+        }
+
+        let mut clip_pixmaps: Vec<Pixmap> = Vec::with_capacity(raw_seq.len());
+        for graded in raw_seq {
+            let pm =
+                rgba8_to_premul_pixmap(graded.width, graded.height, &graded.pixels, width, height)?;
             clip_pixmaps.push(pm);
         }
 
@@ -969,15 +1161,29 @@ fn render_nle_pure_rust(
                 .min(clip_pixmaps.len() / 2);
             if trans_frames >= 1 {
                 let tail_start = stitched.len() - trans_frames;
+                let is_morph = matches!(clip.transition_in, NleTransitionKind::MorphCut);
                 let kind = clip.transition_in.pure_rust_transition();
                 for k in 0..trans_frames {
                     let frac = (k as f32 + 1.0) / (trans_frames as f32 + 1.0);
-                    let blended = composite_pixmaps_transition(
-                        &stitched[tail_start + k],
-                        &clip_pixmaps[k],
-                        kind,
-                        frac,
-                    );
+                    let blended = if is_morph {
+                        let a_img = pixmap_to_rgba_image(&stitched[tail_start + k]);
+                        let b_img = pixmap_to_rgba_image(&clip_pixmaps[k]);
+                        let morphed = interpolate_frame_optical_flow(&a_img, &b_img, frac);
+                        rgba8_to_premul_pixmap(
+                            morphed.width,
+                            morphed.height,
+                            &morphed.pixels,
+                            width,
+                            height,
+                        )?
+                    } else {
+                        composite_pixmaps_transition(
+                            &stitched[tail_start + k],
+                            &clip_pixmaps[k],
+                            kind,
+                            frac,
+                        )
+                    };
                     stitched[tail_start + k] = blended;
                 }
                 stitched.extend(clip_pixmaps.into_iter().skip(trans_frames));
@@ -996,22 +1202,108 @@ fn render_nle_pure_rust(
         }
     }
 
-    // 3. Apply master grade + timed overlays onto stitched frames
+    // 2b. Pre-decode multitrack upper lanes (`V2`, `V3`, ...) for full 16-mode compositing
+    struct PreparedUpperClip {
+        frames: Vec<(RgbaImage, f64)>,
+        ops: Vec<PhotoOp>,
+        cinema_fx: Vec<CinemaFxOp>,
+        tl_start: f64,
+        tl_end: f64,
+        src_start: f64,
+        speed: f64,
+        x: i32,
+        y: i32,
+        opacity: f32,
+        blend_mode: BlendMode,
+    }
+    let mut upper_clips: Vec<PreparedUpperClip> = Vec::new();
+    for track in spec.tracks.iter().filter(|t| t.visible) {
+        let mut lane_cursor = 0.0_f64;
+        for clip in &track.clips {
+            let frames = decode_pure_rust_clip_frames(clip)?;
+            let src_total_dur: f64 = frames.iter().map(|(_, d)| *d).sum();
+            let src_start = clip.start_sec.unwrap_or(0.0).max(0.0);
+            let src_dur = clip_requested_source_duration(clip)
+                .unwrap_or_else(|| (src_total_dur - src_start).max(0.15));
+            let speed = f64::from(clip.speed.unwrap_or(1.0).clamp(0.25, 4.0));
+            let eff_dur = (src_dur / speed).max(0.05);
+            let tl_start = clip.timeline_start_sec.unwrap_or(lane_cursor).max(0.0);
+            lane_cursor = tl_start + eff_dur;
+            let uw = clip.width.unwrap_or(width);
+            let uh = clip.height.unwrap_or(height);
+            let ops = build_clip_photo_ops(clip, uw, uh)?;
+            upper_clips.push(PreparedUpperClip {
+                frames,
+                ops,
+                cinema_fx: clip.cinema_fx.clone(),
+                tl_start,
+                tl_end: tl_start + eff_dur,
+                src_start,
+                speed,
+                x: clip.x.unwrap_or(0),
+                y: clip.y.unwrap_or(0),
+                opacity: (clip.opacity.unwrap_or(1.0) * track.opacity).clamp(0.0, 1.0),
+                blend_mode: clip.blend_mode.unwrap_or(track.blend_mode),
+            });
+        }
+    }
+
+    // 3. Apply master grade + upper multitrack lanes + timed overlays + burned captions
     let master_ops = match &spec.grade {
         Some(g) if !g.is_noop() => grade_to_photo_ops(g)?,
         _ => Vec::new(),
     };
-    if !master_ops.is_empty() || !compiled_overlays.is_empty() {
+    let cap_theme_id = spec
+        .theme
+        .clone()
+        .or_else(|| Some(DEFAULT_DECK_THEME_ID.into()));
+    let needs_post_pass = !master_ops.is_empty()
+        || !upper_clips.is_empty()
+        || !compiled_overlays.is_empty()
+        || !spec.captions.is_empty();
+
+    if needs_post_pass {
         for (fi, pm) in stitched.iter_mut().enumerate() {
             let t_sec = fi as f64 / f64::from(fps);
             let mut img = pixmap_to_rgba_image(pm);
             if !master_ops.is_empty() {
                 img = apply_photo_pipeline(img, &master_ops, theme)?.0;
             }
+            for uc in &upper_clips {
+                if t_sec >= uc.tl_start && t_sec <= uc.tl_end {
+                    let src_t = uc.src_start + (t_sec - uc.tl_start) * uc.speed;
+                    let mut u_img = sample_timed_frame(&uc.frames, src_t);
+                    if !uc.ops.is_empty() {
+                        u_img = apply_photo_pipeline(u_img, &uc.ops, theme)?.0;
+                    }
+                    if !uc.cinema_fx.is_empty() {
+                        let lin = LinearImageF32::from_rgba8(&u_img);
+                        let lin = apply_cinema_fx_stack_linear(lin, &uc.cinema_fx, theme, t_sec)?;
+                        u_img = lin.to_rgba8();
+                    }
+                    composite_layer(&mut img, &u_img, uc.x, uc.y, uc.opacity, uc.blend_mode);
+                }
+            }
             for (ov_img, ox, oy, s, e, op) in &compiled_overlays {
                 if t_sec >= *s && t_sec <= *e {
                     composite_layer(&mut img, ov_img, *ox, *oy, *op, BlendMode::Normal);
                 }
+            }
+            if let Some(cue) = spec
+                .captions
+                .iter()
+                .find(|c| t_sec >= f64::from(c.start_sec) && t_sec <= f64::from(c.end_sec))
+                && let Some(cap_png) = render_nle_caption_png(
+                    cue,
+                    t_sec,
+                    width,
+                    height,
+                    spec.caption_style,
+                    cap_theme_id.as_deref(),
+                )?
+            {
+                let cap_rgba = decode_image_rgba(&cap_png)?;
+                composite_layer(&mut img, &cap_rgba, 0, 0, 1.0, BlendMode::Normal);
             }
             *pm = rgba8_to_premul_pixmap(img.width, img.height, &img.pixels, width, height)?;
         }
@@ -1027,13 +1319,73 @@ fn render_nle_pure_rust(
         width,
         height,
         fps,
-        clip_count: spec.clips.len(),
+        clip_count: spec.clips.len() + spec.tracks.iter().map(|t| t.clips.len()).sum::<usize>(),
+        track_count: 1 + spec.tracks.len(),
         overlay_count: spec.overlays.len(),
+        caption_count: spec.captions.len(),
         duration_sec,
         has_audio,
         bytes: bytes.len(),
     };
     Ok((bytes, receipt))
+}
+
+fn render_nle_caption_png(
+    cue: &CaptionCue,
+    t_sec: f64,
+    width: u32,
+    height: u32,
+    style: CaptionStyle,
+    theme_id: Option<&str>,
+) -> ZStudioResult<Option<Vec<u8>>> {
+    let Some(node) = build_caption_layer_node(cue, t_sec, width, height, style, None) else {
+        return Ok(None);
+    };
+    let canvas = StudioCanvasSpec {
+        width: Some(width),
+        height: Some(height),
+        theme: theme_id.map(ToOwned::to_owned),
+        padding: Some(0.0),
+        background: Some(BackgroundSpec::Solid {
+            color: "#00000000".into(),
+        }),
+        layers: vec![node],
+        ..Default::default()
+    };
+    let (png, _) = render_studio_scene(&canvas, StudioImageFormat::Png)?;
+    Ok(Some(png))
+}
+
+fn build_clip_photo_ops_without_resize(clip: &NleClip) -> ZStudioResult<Vec<PhotoOp>> {
+    let mut ops = Vec::new();
+    if let Some([x, y, w, h]) = clip.crop
+        && w > 0
+        && h > 0
+    {
+        ops.push(PhotoOp::Crop {
+            x,
+            y,
+            width: w,
+            height: h,
+        });
+    }
+    if let Some(deg) = clip.rotate_deg
+        && deg.rem_euclid(360) != 0
+    {
+        ops.push(PhotoOp::Rotate { degrees: deg });
+    }
+    if clip.flip_h || clip.flip_v {
+        ops.push(PhotoOp::Flip {
+            horizontal: clip.flip_h,
+            vertical: clip.flip_v,
+        });
+    }
+    if let Some(ref g) = clip.grade
+        && !g.is_noop()
+    {
+        ops.extend(grade_to_photo_ops(g)?);
+    }
+    Ok(ops)
 }
 
 fn decode_pure_rust_clip_frames(clip: &NleClip) -> ZStudioResult<Vec<(RgbaImage, f64)>> {
@@ -1307,6 +1659,72 @@ pub fn export_nle_to_otio_json(spec: &NleEditSpec) -> ZStudioResult<String> {
         "markers": otio_caption_markers(&spec.captions, fps),
         "metadata": {}
     })];
+
+    for (ti, lane) in spec.tracks.iter().enumerate() {
+        let mut lane_children = Vec::new();
+        let mut cursor = 0.0_f64;
+        for (ci, clip) in lane.clips.iter().enumerate() {
+            let src_start = clip.start_sec.unwrap_or(0.0).max(0.0);
+            let src_dur = clip_requested_source_duration(clip)
+                .unwrap_or(DEFAULT_SCENE_DURATION_SEC as f64);
+            let speed = f64::from(clip.speed.unwrap_or(1.0).clamp(0.25, 4.0));
+            let eff_dur = (src_dur / speed).max(0.1);
+            let tl_start = clip.timeline_start_sec.unwrap_or(cursor).max(cursor);
+            if tl_start > cursor + 0.01 {
+                lane_children.push(json!({
+                    "OTIO_SCHEMA": "Gap.1",
+                    "name": format!("gap_{ti}_{ci}"),
+                    "source_range": otio_time_range(0.0, tl_start - cursor, fps),
+                    "metadata": {}
+                }));
+            }
+            let clip_name = clip.label.clone().unwrap_or_else(|| {
+                Path::new(&clip.path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("clip")
+                    .to_string()
+            });
+            lane_children.push(json!({
+                "OTIO_SCHEMA": "Clip.2",
+                "name": clip_name,
+                "source_range": otio_time_range(src_start, src_dur, fps),
+                "media_reference": {
+                    "OTIO_SCHEMA": "ExternalReference.1",
+                    "target_url": clip.path,
+                    "available_range": otio_time_range(0.0, src_start + src_dur, fps),
+                    "metadata": {}
+                },
+                "effects": if (speed - 1.0).abs() > 1e-3 {
+                    vec![json!({
+                        "OTIO_SCHEMA": "LinearTimeWarp.1",
+                        "name": "SpeedRamp",
+                        "effect_name": "LinearTimeWarp",
+                        "time_scalar": speed,
+                        "metadata": {}
+                    })]
+                } else {
+                    Vec::new()
+                },
+                "markers": [],
+                "metadata": {
+                    "x": clip.x,
+                    "y": clip.y,
+                    "opacity": clip.opacity.unwrap_or(lane.opacity),
+                    "grade": clip.grade,
+                }
+            }));
+            cursor = tl_start + eff_dur;
+        }
+        tracks.push(json!({
+            "OTIO_SCHEMA": "Track.1",
+            "name": lane.id,
+            "kind": "Video",
+            "children": lane_children,
+            "markers": [],
+            "metadata": { "opacity": lane.opacity, "blend_mode": lane.blend_mode }
+        }));
+    }
 
     if !spec.overlays.is_empty() {
         let mut v2_children = Vec::new();

@@ -843,41 +843,45 @@ impl CompiledMotionTimeline {
         Ok(main_pm)
     }
 
-    /// Parallel multi-core frame rasterization (capped at 4 workers, each reusing a single
-    /// `StudioRasterSession` buffer) returning ordered premultiplied `Pixmap`s.
-    pub fn render_all_pixmaps(&self) -> ZStudioResult<Vec<Pixmap>> {
-        let total = self.clock.total_frames as usize;
+    /// Renders a bounded contiguous frame range `[start_frame, start_frame + count)` in parallel
+    /// across up to 4 threads so streaming video encoding stays under ~64 MB peak RAM even for
+    /// long 1080p timelines.
+    pub fn render_frame_chunk(&self, start_frame: u32, count: u32) -> ZStudioResult<Vec<Pixmap>> {
+        let end_frame = start_frame.saturating_add(count).min(self.clock.total_frames);
+        if start_frame >= end_frame {
+            return Ok(Vec::new());
+        }
+        let chunk_len = (end_frame - start_frame) as usize;
         let workers = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(2)
             .clamp(1, 4)
-            .min(total.max(1));
+            .min(chunk_len.max(1));
 
-        if workers <= 1 || total <= 4 {
+        if workers <= 1 || chunk_len <= 2 {
             let mut session = StudioRasterSession::new(self.width, self.height)?;
-            let mut out = Vec::with_capacity(total);
-            for frame_idx in 0..self.clock.total_frames {
+            let mut out = Vec::with_capacity(chunk_len);
+            for frame_idx in start_frame..end_frame {
                 out.push(self.render_frame_pixmap(&mut session, frame_idx)?);
             }
             return Ok(out);
         }
 
-        let chunk_size = total.div_ceil(workers);
+        let per_worker = chunk_len.div_ceil(workers);
         let mut results: Vec<ZStudioResult<Vec<Pixmap>>> = Vec::with_capacity(workers);
-
         std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(workers);
             for w_idx in 0..workers {
-                let start = w_idx * chunk_size;
-                let end = ((w_idx + 1) * chunk_size).min(total);
-                if start >= end {
+                let s = start_frame + (w_idx * per_worker) as u32;
+                let e = (s + per_worker as u32).min(end_frame);
+                if s >= e {
                     continue;
                 }
                 handles.push(scope.spawn(move || -> ZStudioResult<Vec<Pixmap>> {
                     let mut session = StudioRasterSession::new(self.width, self.height)?;
-                    let mut slice = Vec::with_capacity(end - start);
-                    for frame_idx in start..end {
-                        slice.push(self.render_frame_pixmap(&mut session, frame_idx as u32)?);
+                    let mut slice = Vec::with_capacity((e - s) as usize);
+                    for frame_idx in s..e {
+                        slice.push(self.render_frame_pixmap(&mut session, frame_idx)?);
                     }
                     Ok(slice)
                 }));
@@ -886,17 +890,23 @@ impl CompiledMotionTimeline {
                 match h.join() {
                     Ok(res) => results.push(res),
                     Err(_) => results.push(Err(ZStudioError::render(
-                        "parallel motion frame worker panicked",
+                        "parallel motion frame chunk worker panicked",
                     ))),
                 }
             }
         });
 
-        let mut all = Vec::with_capacity(total);
-        for chunk_res in results {
-            all.extend(chunk_res?);
+        let mut out = Vec::with_capacity(chunk_len);
+        for part in results {
+            out.extend(part?);
         }
-        Ok(all)
+        Ok(out)
+    }
+
+    /// Parallel multi-core frame rasterization (capped at 4 workers, each reusing a single
+    /// `StudioRasterSession` buffer) returning ordered premultiplied `Pixmap`s.
+    pub fn render_all_pixmaps(&self) -> ZStudioResult<Vec<Pixmap>> {
+        self.render_frame_chunk(0, self.clock.total_frames)
     }
 }
 
@@ -967,187 +977,10 @@ fn evaluate_single_scene(
         .captions
         .iter()
         .find(|c| local_sec >= f64::from(c.start_sec) && local_sec <= f64::from(c.end_sec))
+        && let Some(node) =
+            build_caption_layer_node(cue, local_sec, width, height, caption_style, audio)
     {
-        let cap_fade = interpolate_clamped(
-            local_sec,
-            f64::from(cue.start_sec),
-            0.16,
-            0.0,
-            1.0,
-            EasingKind::EaseOut,
-        );
-        match caption_style {
-            CaptionStyle::LowerThird => {
-                let cap_w = (width as f32 * 0.78).min(960.0);
-                let cap_h = 54.0;
-                let cap_x = (width as f32 - cap_w) * 0.5;
-                let cap_y = height as f32 - cap_h - 34.0;
-                canvas.layers.push(SceneNode::Row {
-                    gap: Some(0.0),
-                    align: FlexAlign::Center,
-                    justify: FlexJustify::Center,
-                    style: BoxStyle {
-                        x: Some(cap_x),
-                        y: Some(cap_y),
-                        width: Some(cap_w),
-                        height: Some(cap_h),
-                        padding: Some(12.0),
-                        radius: Some(14.0),
-                        fill: Some(PaintSpec::Color("surface".into())),
-                        stroke: Some("accent".into()),
-                        stroke_width: Some(1.4),
-                        opacity: Some(cap_fade * 0.94),
-                        ..Default::default()
-                    },
-                    children: vec![SceneNode::Text {
-                        text: cue.text.clone(),
-                        size: Some(20.0),
-                        bold: true,
-                        italic: false,
-                        mono: false,
-                        color: Some("fg".into()),
-                        align: TextAlign::Center,
-                        line_height: Some(1.2),
-                        max_lines: Some(2),
-                        letter_spacing: None,
-                        style: BoxStyle {
-                            fit_text: true,
-                            min_font_size: Some(13.0),
-                            ..Default::default()
-                        },
-                    }],
-                });
-            }
-            CaptionStyle::KaraokePill => {
-                let words = align_cue_to_words(cue, audio);
-                let pages = create_tiktok_caption_pages(&words, 5, 34);
-                let active_page = pages
-                    .iter()
-                    .find(|p| local_sec >= f64::from(p.start_sec) && local_sec <= f64::from(p.end_sec))
-                    .or_else(|| pages.last());
-                if let Some(page) = active_page {
-                    let cap_w = (width as f32 * 0.80).min(860.0);
-                    let cap_h = 58.0;
-                    let cap_x = (width as f32 - cap_w) * 0.5;
-                    let cap_y = height as f32 - cap_h - 46.0;
-                    let word_nodes: Vec<SceneNode> = page
-                        .words
-                        .iter()
-                        .map(|w| {
-                            let is_active = local_sec >= f64::from(w.start_sec)
-                                && local_sec <= f64::from(w.end_sec);
-                            if is_active {
-                                SceneNode::Badge {
-                                    text: w.text.clone(),
-                                    accent: true,
-                                    size: Some(19.0),
-                                    style: BoxStyle::default(),
-                                }
-                            } else {
-                                SceneNode::Text {
-                                    text: w.text.clone(),
-                                    size: Some(19.0),
-                                    bold: true,
-                                    italic: false,
-                                    mono: false,
-                                    color: Some(if local_sec > f64::from(w.end_sec) {
-                                        "fg".into()
-                                    } else {
-                                        "muted".into()
-                                    }),
-                                    align: TextAlign::Center,
-                                    line_height: Some(1.2),
-                                    max_lines: Some(1),
-                                    letter_spacing: None,
-                                    style: BoxStyle::default(),
-                                }
-                            }
-                        })
-                        .collect();
-                    canvas.layers.push(SceneNode::Row {
-                        gap: Some(10.0),
-                        align: FlexAlign::Center,
-                        justify: FlexJustify::Center,
-                        style: BoxStyle {
-                            x: Some(cap_x),
-                            y: Some(cap_y),
-                            width: Some(cap_w),
-                            height: Some(cap_h),
-                            padding: Some(10.0),
-                            radius: Some(16.0),
-                            fill: Some(PaintSpec::Color("surface".into())),
-                            stroke: Some("border".into()),
-                            stroke_width: Some(1.2),
-                            opacity: Some(cap_fade * 0.96),
-                            ..Default::default()
-                        },
-                        children: word_nodes,
-                    });
-                }
-            }
-            CaptionStyle::KineticSlam => {
-                let words = align_cue_to_words(cue, audio);
-                let pages = create_tiktok_caption_pages(&words, 3, 20);
-                let active_page = pages
-                    .iter()
-                    .find(|p| local_sec >= f64::from(p.start_sec) && local_sec <= f64::from(p.end_sec))
-                    .or_else(|| pages.last());
-                if let Some(page) = active_page {
-                    let phrase: String = page
-                        .words
-                        .iter()
-                        .map(|w| w.text.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                        .to_uppercase();
-                    let pop_dy = interpolate_clamped(
-                        local_sec,
-                        f64::from(page.start_sec),
-                        0.22,
-                        18.0,
-                        0.0,
-                        EasingKind::SpringBouncy,
-                    );
-                    let box_w = (width as f32 * 0.84).min(900.0);
-                    let box_h = 84.0;
-                    let box_x = (width as f32 - box_w) * 0.5;
-                    let box_y = height as f32 * 0.68 - box_h * 0.5 + pop_dy;
-                    canvas.layers.push(SceneNode::Row {
-                        gap: Some(0.0),
-                        align: FlexAlign::Center,
-                        justify: FlexJustify::Center,
-                        style: BoxStyle {
-                            x: Some(box_x),
-                            y: Some(box_y),
-                            width: Some(box_w),
-                            height: Some(box_h),
-                            padding: Some(14.0),
-                            radius: Some(18.0),
-                            fill: Some(PaintSpec::Color("accent".into())),
-                            opacity: Some(0.95),
-                            ..Default::default()
-                        },
-                        children: vec![SceneNode::Text {
-                            text: phrase,
-                            size: Some(38.0),
-                            bold: true,
-                            italic: false,
-                            mono: false,
-                            color: Some("accent_fg".into()),
-                            align: TextAlign::Center,
-                            line_height: Some(1.1),
-                            max_lines: Some(1),
-                            letter_spacing: Some(0.6),
-                            style: BoxStyle {
-                                fit_text: true,
-                                min_font_size: Some(16.0),
-                                ..Default::default()
-                            },
-                        }],
-                    });
-                }
-            }
-        }
+        canvas.layers.push(node);
     }
 
     let mut resolved = resolve_scene(&canvas)?;
@@ -1156,6 +989,194 @@ fn evaluate_single_scene(
     // (skipping index 0 background rect so the canvas never flashes transparent!)
     apply_entrance_to_commands(&mut resolved.commands, entry.entrance, local_sec, height as f32);
     Ok(resolved)
+}
+
+/// Shared 60/30/10 burned-in caption `SceneNode` builder reused identically by both
+/// `CompiledMotionTimeline` and `nle` video rendering (`LowerThird`, `KaraokePill`, `KineticSlam`).
+pub(crate) fn build_caption_layer_node(
+    cue: &CaptionCue,
+    local_sec: f64,
+    width: u32,
+    height: u32,
+    caption_style: CaptionStyle,
+    audio: Option<&DecodedMonoAudio>,
+) -> Option<SceneNode> {
+    let cap_fade = interpolate_clamped(
+        local_sec,
+        f64::from(cue.start_sec),
+        0.16,
+        0.0,
+        1.0,
+        EasingKind::EaseOut,
+    );
+    match caption_style {
+        CaptionStyle::LowerThird => {
+            let cap_w = (width as f32 * 0.78).min(960.0);
+            let cap_h = 54.0;
+            let cap_x = (width as f32 - cap_w) * 0.5;
+            let cap_y = height as f32 - cap_h - 34.0;
+            Some(SceneNode::Row {
+                gap: Some(0.0),
+                align: FlexAlign::Center,
+                justify: FlexJustify::Center,
+                style: BoxStyle {
+                    x: Some(cap_x),
+                    y: Some(cap_y),
+                    width: Some(cap_w),
+                    height: Some(cap_h),
+                    padding: Some(12.0),
+                    radius: Some(14.0),
+                    fill: Some(PaintSpec::Color("surface".into())),
+                    stroke: Some("accent".into()),
+                    stroke_width: Some(1.4),
+                    opacity: Some(cap_fade * 0.94),
+                    ..Default::default()
+                },
+                children: vec![SceneNode::Text {
+                    text: cue.text.clone(),
+                    size: Some(20.0),
+                    bold: true,
+                    italic: false,
+                    mono: false,
+                    color: Some("fg".into()),
+                    align: TextAlign::Center,
+                    line_height: Some(1.2),
+                    max_lines: Some(2),
+                    letter_spacing: None,
+                    style: BoxStyle {
+                        fit_text: true,
+                        min_font_size: Some(13.0),
+                        ..Default::default()
+                    },
+                }],
+            })
+        }
+        CaptionStyle::KaraokePill => {
+            let words = align_cue_to_words(cue, audio);
+            let pages = create_tiktok_caption_pages(&words, 5, 34);
+            let active_page = pages
+                .iter()
+                .find(|p| local_sec >= f64::from(p.start_sec) && local_sec <= f64::from(p.end_sec))
+                .or_else(|| pages.last())?;
+            let cap_w = (width as f32 * 0.80).min(860.0);
+            let cap_h = 58.0;
+            let cap_x = (width as f32 - cap_w) * 0.5;
+            let cap_y = height as f32 - cap_h - 46.0;
+            let word_nodes: Vec<SceneNode> = active_page
+                .words
+                .iter()
+                .map(|w| {
+                    let is_active =
+                        local_sec >= f64::from(w.start_sec) && local_sec <= f64::from(w.end_sec);
+                    if is_active {
+                        SceneNode::Badge {
+                            text: w.text.clone(),
+                            accent: true,
+                            size: Some(19.0),
+                            style: BoxStyle::default(),
+                        }
+                    } else {
+                        SceneNode::Text {
+                            text: w.text.clone(),
+                            size: Some(19.0),
+                            bold: true,
+                            italic: false,
+                            mono: false,
+                            color: Some(if local_sec > f64::from(w.end_sec) {
+                                "fg".into()
+                            } else {
+                                "muted".into()
+                            }),
+                            align: TextAlign::Center,
+                            line_height: Some(1.2),
+                            max_lines: Some(1),
+                            letter_spacing: None,
+                            style: BoxStyle::default(),
+                        }
+                    }
+                })
+                .collect();
+            Some(SceneNode::Row {
+                gap: Some(10.0),
+                align: FlexAlign::Center,
+                justify: FlexJustify::Center,
+                style: BoxStyle {
+                    x: Some(cap_x),
+                    y: Some(cap_y),
+                    width: Some(cap_w),
+                    height: Some(cap_h),
+                    padding: Some(10.0),
+                    radius: Some(16.0),
+                    fill: Some(PaintSpec::Color("surface".into())),
+                    stroke: Some("border".into()),
+                    stroke_width: Some(1.2),
+                    opacity: Some(cap_fade * 0.96),
+                    ..Default::default()
+                },
+                children: word_nodes,
+            })
+        }
+        CaptionStyle::KineticSlam => {
+            let words = align_cue_to_words(cue, audio);
+            let pages = create_tiktok_caption_pages(&words, 3, 20);
+            let active_page = pages
+                .iter()
+                .find(|p| local_sec >= f64::from(p.start_sec) && local_sec <= f64::from(p.end_sec))
+                .or_else(|| pages.last())?;
+            let phrase: String = active_page
+                .words
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_uppercase();
+            let pop_dy = interpolate_clamped(
+                local_sec,
+                f64::from(active_page.start_sec),
+                0.22,
+                18.0,
+                0.0,
+                EasingKind::SpringBouncy,
+            );
+            let box_w = (width as f32 * 0.84).min(900.0);
+            let box_h = 84.0;
+            let box_x = (width as f32 - box_w) * 0.5;
+            let box_y = height as f32 * 0.68 - box_h * 0.5 + pop_dy;
+            Some(SceneNode::Row {
+                gap: Some(0.0),
+                align: FlexAlign::Center,
+                justify: FlexJustify::Center,
+                style: BoxStyle {
+                    x: Some(box_x),
+                    y: Some(box_y),
+                    width: Some(box_w),
+                    height: Some(box_h),
+                    padding: Some(14.0),
+                    radius: Some(18.0),
+                    fill: Some(PaintSpec::Color("accent".into())),
+                    opacity: Some(0.95),
+                    ..Default::default()
+                },
+                children: vec![SceneNode::Text {
+                    text: phrase,
+                    size: Some(38.0),
+                    bold: true,
+                    italic: false,
+                    mono: false,
+                    color: Some("accent_fg".into()),
+                    align: TextAlign::Center,
+                    line_height: Some(1.1),
+                    max_lines: Some(1),
+                    letter_spacing: Some(0.6),
+                    style: BoxStyle {
+                        fit_text: true,
+                        min_font_size: Some(16.0),
+                        ..Default::default()
+                    },
+                }],
+            })
+        }
+    }
 }
 
 fn eval_track_progress_with_loop(elapsed: f64, dur: f64, loop_mode: LoopMode) -> f64 {

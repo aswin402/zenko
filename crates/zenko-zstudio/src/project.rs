@@ -5,6 +5,8 @@
 //! projects (`hub:zstudio/projects/<slug>.zstudio.json`) without regenerating full scene trees.
 
 use crate::error::{ZStudioError, ZStudioResult};
+use crate::nle::NleEditSpec;
+use crate::nle_ops::{NleEditOp, apply_nle_edit_ops};
 use crate::photo_ops::PhotoOp;
 use crate::scene::{BackgroundSpec, BoxStyle, PaintSpec, SceneNode, StudioCanvasSpec};
 use crate::timeline::{
@@ -30,13 +32,14 @@ pub struct StudioPhotoSpec {
     pub ops: Vec<PhotoOp>,
 }
 
-/// Persistent `.zstudio.json` project payload (Canvas, multi-scene Motion, or non-destructive Photo darkroom).
+/// Persistent `.zstudio.json` project payload (Canvas, multi-scene Motion, Photo darkroom, or Multitrack NLE).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "spec", rename_all = "snake_case")]
 pub enum StudioProjectPayload {
     Canvas(StudioCanvasSpec),
     Motion(StudioMotionSpec),
     Photo(StudioPhotoSpec),
+    Nle(NleEditSpec),
 }
 
 /// Top-level serialized `.zstudio.json` project file with bounded undo/redo snapshots.
@@ -87,6 +90,17 @@ impl StudioProjectFile {
             name: name.into(),
             revision: 1,
             project: StudioProjectPayload::Photo(spec),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+        }
+    }
+
+    pub fn new_nle(name: impl Into<String>, spec: NleEditSpec) -> Self {
+        Self {
+            schema_version: PROJECT_SCHEMA_VERSION,
+            name: name.into(),
+            revision: 1,
+            project: StudioProjectPayload::Nle(spec),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         }
@@ -337,6 +351,13 @@ pub enum ProjectPatchOp {
         #[serde(default)]
         bit_depth_16: Option<bool>,
     },
+    /// Applies a non-destructive FilmCraft NLE edit operation (`razor_split`, `ripple_delete`,
+    /// `lift_delete`, `trim_in`, `trim_out`, `roll_edit`, `slip_edit`, `slide_edit`, `speed_ramp`,
+    /// `set_transition`, `insert_clip`, `reorder_clips`, `set_grade`, `add_caption`, `clear_captions`)
+    /// onto a persisted `Nle` project.
+    NleEdit {
+        edit: NleEditOp,
+    },
 }
 
 /// Summary receipt returned after executing a batch of patches.
@@ -478,6 +499,41 @@ pub fn inspect_project(file: &StudioProjectFile) -> ProjectInspectSummary {
             undo_depth: file.undo_stack.len(),
             redo_depth: file.redo_stack.len(),
         },
+        StudioProjectPayload::Nle(nle) => {
+            for (i, c) in nle.clips.iter().enumerate() {
+                node_ids.push(
+                    c.label
+                        .clone()
+                        .unwrap_or_else(|| format!("V1:clip_{i}")),
+                );
+            }
+            for tr in &nle.tracks {
+                for (i, c) in tr.clips.iter().enumerate() {
+                    node_ids.push(
+                        c.label
+                            .clone()
+                            .unwrap_or_else(|| format!("{}:clip_{i}", tr.id)),
+                    );
+                }
+            }
+            ProjectInspectSummary {
+                name: file.name.clone(),
+                kind: "nle".into(),
+                revision: file.revision,
+                theme: nle.theme.clone(),
+                title: nle.title.clone(),
+                width: nle.width,
+                height: nle.height,
+                fps: nle.fps,
+                scene_count: nle.clips.len()
+                    + nle.tracks.iter().map(|t| t.clips.len()).sum::<usize>(),
+                node_ids,
+                photo_op_count: None,
+                source_path: None,
+                undo_depth: file.undo_stack.len(),
+                redo_depth: file.redo_stack.len(),
+            }
+        }
     }
 }
 
@@ -486,6 +542,7 @@ fn project_kind_label(payload: &StudioProjectPayload) -> &'static str {
         StudioProjectPayload::Canvas(_) => "canvas",
         StudioProjectPayload::Motion(_) => "motion",
         StudioProjectPayload::Photo(_) => "photo",
+        StudioProjectPayload::Nle(_) => "nle",
     }
 }
 
@@ -500,6 +557,7 @@ fn apply_single_patch(
                 StudioProjectPayload::Canvas(c) => c.theme = Some(theme.clone()),
                 StudioProjectPayload::Motion(m) => m.theme = Some(theme.clone()),
                 StudioProjectPayload::Photo(p) => p.theme = Some(theme.clone()),
+                StudioProjectPayload::Nle(n) => n.theme = Some(theme.clone()),
             }
             Ok(0)
         }
@@ -508,6 +566,7 @@ fn apply_single_patch(
                 StudioProjectPayload::Canvas(c) => c.title = Some(title.clone()),
                 StudioProjectPayload::Motion(m) => m.title = Some(title.clone()),
                 StudioProjectPayload::Photo(p) => p.title = Some(title.clone()),
+                StudioProjectPayload::Nle(n) => n.title = Some(title.clone()),
             }
             Ok(0)
         }
@@ -539,10 +598,21 @@ fn apply_single_patch(
                         m.height = *height;
                     }
                 }
+                StudioProjectPayload::Nle(n) => {
+                    if preset.is_some() {
+                        n.preset = preset.clone();
+                    }
+                    if width.is_some() {
+                        n.width = *width;
+                    }
+                    if height.is_some() {
+                        n.height = *height;
+                    }
+                }
                 StudioProjectPayload::Photo(_) => {
                     return Err(ZStudioError::invalid_arg(
                         format!(
-                            "patches[{op_idx}] (`set_dimensions`) only applies to `canvas`/`motion` projects"
+                            "patches[{op_idx}] (`set_dimensions`) only applies to `canvas`/`motion`/`nle` projects"
                         ),
                         "Add a `resize_lanczos` or `crop` op via `add_photo_op` for `photo` projects.",
                     ));
@@ -555,10 +625,14 @@ fn apply_single_patch(
                 m.fps = Some((*fps).clamp(1, 60));
                 Ok(0)
             }
+            StudioProjectPayload::Nle(n) => {
+                n.fps = Some((*fps).clamp(1, 60));
+                Ok(0)
+            }
             StudioProjectPayload::Canvas(_) | StudioProjectPayload::Photo(_) => {
                 Err(ZStudioError::invalid_arg(
-                    format!("patches[{op_idx}] (`set_fps`) only applies to `motion` projects"),
-                    "Create a `motion` project or remove `set_fps`.",
+                    format!("patches[{op_idx}] (`set_fps`) only applies to `motion`/`nle` projects"),
+                    "Create a `motion` or `nle` project, or remove `set_fps`.",
                 ))
             }
         },
@@ -576,12 +650,12 @@ fn apply_single_patch(
                         m.background = Some(background.clone());
                     }
                 }
-                StudioProjectPayload::Photo(_) => {
+                StudioProjectPayload::Photo(_) | StudioProjectPayload::Nle(_) => {
                     return Err(ZStudioError::invalid_arg(
                         format!(
                             "patches[{op_idx}] (`set_background`) only applies to `canvas`/`motion` projects"
                         ),
-                        "Use `add_photo_op` for `photo` darkroom projects.",
+                        "Use `add_photo_op` for `photo` or `nle_edit` for `nle` projects.",
                     ));
                 }
             }
@@ -642,12 +716,14 @@ fn apply_single_patch(
                 sc.layers.push(node.clone());
                 Ok(1)
             }
-            StudioProjectPayload::Photo(_) => Err(ZStudioError::invalid_arg(
-                format!(
-                    "patches[{op_idx}] (`add_layer`) only applies to `canvas`/`motion` projects"
-                ),
-                "Use `add_photo_op` to append darkroom operations on `photo` projects.",
-            )),
+            StudioProjectPayload::Photo(_) | StudioProjectPayload::Nle(_) => {
+                Err(ZStudioError::invalid_arg(
+                    format!(
+                        "patches[{op_idx}] (`add_layer`) only applies to `canvas`/`motion` projects"
+                    ),
+                    "Use `add_photo_op` for `photo` or `nle_edit` for `nle` projects.",
+                ))
+            }
         },
         ProjectPatchOp::RemoveNode {
             target_id,
@@ -794,37 +870,54 @@ fn apply_single_patch(
             }
             Ok(before.saturating_sub(sc.tracks.len()))
         }
-        ProjectPatchOp::AddCaption { scene_idx, cue } => {
-            let StudioProjectPayload::Motion(m) = payload else {
-                return Err(ZStudioError::invalid_arg(
-                    format!("patches[{op_idx}] (`add_caption`) only applies to `motion` projects"),
-                    "Create a `motion` project to add captions.",
-                ));
-            };
-            let sc = scene_mut(&mut m.scenes, *scene_idx, op_idx)?;
-            sc.captions.push(cue.clone());
-            Ok(1)
-        }
-        ProjectPatchOp::ClearCaptions { scene_idx } => {
-            let StudioProjectPayload::Motion(m) = payload else {
-                return Err(ZStudioError::invalid_arg(
-                    format!("patches[{op_idx}] (`clear_captions`) only applies to `motion` projects"),
-                    "Create a `motion` project to clear captions.",
-                ));
-            };
-            let mut removed = 0usize;
-            if let Some(si) = scene_idx {
-                let sc = scene_mut(&mut m.scenes, *si, op_idx)?;
-                removed += sc.captions.len();
-                sc.captions.clear();
-            } else {
-                for sc in &mut m.scenes {
+        ProjectPatchOp::AddCaption { scene_idx, cue } => match payload {
+            StudioProjectPayload::Motion(m) => {
+                let sc = scene_mut(&mut m.scenes, *scene_idx, op_idx)?;
+                sc.captions.push(cue.clone());
+                Ok(1)
+            }
+            StudioProjectPayload::Nle(n) => {
+                n.captions.push(cue.clone());
+                Ok(1)
+            }
+            StudioProjectPayload::Canvas(_) | StudioProjectPayload::Photo(_) => {
+                Err(ZStudioError::invalid_arg(
+                    format!(
+                        "patches[{op_idx}] (`add_caption`) only applies to `motion`/`nle` projects"
+                    ),
+                    "Create a `motion` or `nle` project to add captions.",
+                ))
+            }
+        },
+        ProjectPatchOp::ClearCaptions { scene_idx } => match payload {
+            StudioProjectPayload::Motion(m) => {
+                let mut removed = 0usize;
+                if let Some(si) = scene_idx {
+                    let sc = scene_mut(&mut m.scenes, *si, op_idx)?;
                     removed += sc.captions.len();
                     sc.captions.clear();
+                } else {
+                    for sc in &mut m.scenes {
+                        removed += sc.captions.len();
+                        sc.captions.clear();
+                    }
                 }
+                Ok(removed)
             }
-            Ok(removed)
-        }
+            StudioProjectPayload::Nle(n) => {
+                let removed = n.captions.len();
+                n.captions.clear();
+                Ok(removed)
+            }
+            StudioProjectPayload::Canvas(_) | StudioProjectPayload::Photo(_) => {
+                Err(ZStudioError::invalid_arg(
+                    format!(
+                        "patches[{op_idx}] (`clear_captions`) only applies to `motion`/`nle` projects"
+                    ),
+                    "Create a `motion` or `nle` project to clear captions.",
+                ))
+            }
+        },
         ProjectPatchOp::AddPhotoOp { index, photo_op } => {
             let StudioProjectPayload::Photo(p) = payload else {
                 return Err(ZStudioError::invalid_arg(
@@ -904,6 +997,16 @@ fn apply_single_patch(
             }
             Ok(1)
         }
+        ProjectPatchOp::NleEdit { edit } => {
+            let StudioProjectPayload::Nle(nle) = payload else {
+                return Err(ZStudioError::invalid_arg(
+                    format!("patches[{op_idx}] (`nle_edit`) only applies to `nle` projects"),
+                    "Create an `nle` project with `clips` or `import_otio_path` first.",
+                ));
+            };
+            apply_nle_edit_ops(nle, std::slice::from_ref(edit))?;
+            Ok(1)
+        }
     }
 }
 
@@ -932,10 +1035,14 @@ where
             }
             Ok(())
         }
-        StudioProjectPayload::Photo(_) => Err(ZStudioError::invalid_arg(
-            format!("patches[{op_idx}] scene-node op does not apply to `photo` projects"),
-            "Use `add_photo_op`, `replace_photo_op`, `remove_photo_op`, `clear_photo_ops`, or `set_photo_source`.",
-        )),
+        StudioProjectPayload::Photo(_) | StudioProjectPayload::Nle(_) => {
+            Err(ZStudioError::invalid_arg(
+                format!(
+                    "patches[{op_idx}] scene-node op does not apply to `photo`/`nle` projects"
+                ),
+                "Use `add_photo_op`/`set_photo_source` for `photo` or `nle_edit` for `nle` projects.",
+            ))
+        }
     }
 }
 

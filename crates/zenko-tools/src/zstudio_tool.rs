@@ -39,10 +39,11 @@ use zenko_zcraft::constants::{
 use zenko_zstudio::{
     AudioEnvelopeCurve, AudioFadeCurve, AudioFxOp, AudioMixBus, AudioMixClip, AudioMixSpec,
     AudioMixTrack, AudioTrackRole, Axis3D, BLEND_MODE_NAMES, BROADCAST_SAMPLE_RATE, BlendMode,
-    BrandKitSpec, CANVAS_PRESETS, CaptionStyle, CinemaFxOp, DEFAULT_STUDIO_AUDIO_RATE,
-    DIAGRAM_KIND_NAMES, DeckToVideoOptions, DiagramSpec, Export3DFormat, HtmlCompileOptions,
-    HtmlRenderEngineMode, ImageTraceOptions, LinearImageF32, MAX_ANIM_FRAMES, MaskSpec, NleClip,
-    NleColorGrade, NleEditSpec, NleOverlay, PHOTO_LUT_PRESETS, PhotoOp, ProjectPatchOp,
+    BrandKitSpec, CANVAS_PRESETS, CaptionStyle, CinemaFxOp, DEFAULT_MIN_SHOT_SEC,
+    DEFAULT_SCENE_CUT_THRESHOLD, DEFAULT_STUDIO_AUDIO_RATE, DIAGRAM_KIND_NAMES,
+    DeckToVideoOptions, DiagramSpec, Export3DFormat, HtmlCompileOptions, HtmlRenderEngineMode,
+    ImageTraceOptions, LinearImageF32, MAX_ANIM_FRAMES, MaskSpec, NleClip, NleColorGrade,
+    NleEditOp, NleEditSpec, NleOverlay, NleVideoTrack, PHOTO_LUT_PRESETS, PhotoOp, ProjectPatchOp,
     SOUNDTRACK_KINDS, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS, STUDIO_RECIPES, STUDIO_TEMPLATES,
     STUDIO_VIDEO_FORMATS, SafeZoneProfile, Scene3DSessionStore, Scene3DSpec, Scene3DTxOp,
     SceneTransitionKind, SfxEvent, SfxKind, SoundtrackKind, StudioAnimFormat, StudioCanvasSpec,
@@ -50,21 +51,22 @@ use zenko_zstudio::{
     StudioVideoFormat, SvgOptimizeOptions, VideoEncoderMode, ZStudioError,
     align_transcript_to_forced_words, analyze_part_features, analyze_reference_gif_bytes,
     analyze_reference_rgba_sequence, analyze_wav_audio, apply_brand_kit_to_motion,
-    apply_photo_pipeline_f32, apply_project_patches, audit_3d_print_dfm, compare_png_renders,
-    compile_html_to_canvas, compile_html_to_motion, compile_markdown_to_motion_spec,
-    compile_pdf_to_motion_spec, compile_pptx_to_motion_spec, compile_studio_recipe,
-    compile_studio_template, compile_website_to_motion_spec, compile_zstudio_dsl,
-    compose_pixmaps_contact_sheet_png, compute_part_clearance, concat_scene_wav_tracks,
-    decode_image_rgba, decode_png_to_rgba8, decode_wav_mono_f32, decode_wav_stereo_f32,
-    detect_browser_required_features, encode_pixmaps_to_animated_webp, encode_pixmaps_to_apng,
-    encode_pixmaps_to_gif, encode_pixmaps_to_video, encode_rgba8_to_webp,
-    export_animated_scene3d_to_glb, export_motion_to_otio_json, export_nle_to_otio_json,
-    export_scene3d_to_3mf, export_scene3d_to_blueprint_svg, export_scene3d_to_glb,
-    export_scene3d_to_obj, export_scene3d_to_step, export_scene3d_to_stl,
-    extract_brand_from_html_or_css, extract_color_match_stats, ffmpeg_is_available,
-    flatten_scene3d_public, html_has_scene_blocks, inspect_project, lint_assembly,
-    list_studio_recipes, list_studio_templates, mix_voice_bgm_and_sfx, optimize_svg, parse_srt,
-    parse_vtt, reflow_motion_spec_for_preset, render_audio_mix,
+    apply_nle_edit_ops, apply_photo_pipeline_f32, apply_project_patches, audit_3d_print_dfm,
+    compare_png_renders, compile_html_to_canvas, compile_html_to_motion,
+    compile_markdown_to_motion_spec, compile_pdf_to_motion_spec, compile_pptx_to_motion_spec,
+    compile_studio_recipe, compile_studio_template, compile_website_to_motion_spec,
+    compile_zstudio_dsl, compose_pixmaps_contact_sheet_png, compute_part_clearance,
+    concat_scene_wav_tracks, decode_image_rgba, decode_png_to_rgba8, decode_wav_mono_f32,
+    decode_wav_stereo_f32, detect_browser_required_features, detect_scene_cuts_file,
+    encode_pixmaps_to_animated_webp, encode_pixmaps_to_apng, encode_pixmaps_to_gif,
+    encode_pixmaps_to_video, encode_rgba8_to_webp, export_animated_scene3d_to_glb,
+    export_motion_to_otio_json, export_nle_to_otio_json, export_scene3d_to_3mf,
+    export_scene3d_to_blueprint_svg, export_scene3d_to_glb, export_scene3d_to_obj,
+    export_scene3d_to_step, export_scene3d_to_stl, extract_brand_from_html_or_css,
+    extract_color_match_stats, ffmpeg_is_available, flatten_scene3d_public, html_has_scene_blocks,
+    import_otio_to_nle_spec, inspect_project, lint_assembly, list_studio_recipes,
+    list_studio_templates, mix_voice_bgm_and_sfx, optimize_svg, parse_srt, parse_vtt,
+    probe_media_metadata, reflow_motion_spec_for_preset, render_audio_mix,
     render_motion_storyboard_with_safe_zone, render_nle_edit, render_scene3d_to_pixmap,
     render_scene3d_to_png, render_scene3d_to_rgba8, render_scopes_rgba, render_snapshot_frames,
     render_studio_animation, render_studio_diagram, render_studio_scene, render_studio_template,
@@ -121,7 +123,7 @@ impl Tool for ZStudioTool {
         let templates: Vec<&str> = STUDIO_TEMPLATES.iter().map(|t| t.id).collect();
         let themes: Vec<&str> = DOCUMENT_THEMES.iter().map(|t| t.id).collect();
         let props: serde_json::Map<String, Value> = [
-            ("action", json!({ "type": "string", "enum": ZSTUDIO_ACTIONS, "description": "Studio action: `list_templates`, `list_presets`, `list_recipes`, `render_template`, `render_recipe`, `render_html`, `create_diagram`, `create_svg`, `create_image`, `create_3d`, `edit_image`, `patch_project`, `render_storyboard`, `snapshot_frames`, `compare_renders`, `create_animation`, `create_video`, `edit_video`, `deck_to_video`, `website_to_video`, `brand_kit`, `synthesize_voice`, `analyze_audio`, `mix_audio`, or `analyze_reference`." })),
+            ("action", json!({ "type": "string", "enum": ZSTUDIO_ACTIONS, "description": "Studio action: `list_templates`, `list_presets`, `list_recipes`, `render_template`, `render_recipe`, `render_html`, `create_diagram`, `create_svg`, `create_image`, `create_3d`, `edit_image`, `patch_project`, `render_storyboard`, `snapshot_frames`, `compare_renders`, `create_animation`, `create_video`, `edit_video`, `deck_to_video`, `website_to_video`, `brand_kit`, `synthesize_voice`, `analyze_audio`, `mix_audio`, `probe_media`, or `analyze_reference`." })),
             ("scene_3d", json!({ "type": "object", "description": "Pure-Rust multi-core tiled 3D PBR + SAH-BVH hybrid raytracing engine spec for `create_3d` (`objects`, `camera` [incl. `spline` Catmull-Rom flythrough], `view`: `iso|front|back|left|right|top|quad|custom`, `shading`: `pbr|path_trace|cel_toon|clay|normal|wireframe`, `environment`: `{preset: studio|daylight|sunset|overcast|night_neon|clean_white|void, intensity, rotation_deg, rotation_xyz_deg, sun_elevation_deg, visible_background, background_blurriness, background_intensity}`, `fog`, `lights` [incl. analytical LTC `rect_area`, `directional`, `point`, `spot`, `hemisphere`, `ambient`], `ground_grid`, `shadow_catcher_ground`, `transparent_bg`, `post`: `{ssaa, shadows, pcss_shadows, raytraced_shadows, raytraced_reflections, raytraced_ao, path_trace_spp, denoise, ssao, bloom_strength, outline_width, tone_mapping: aces_filmic|agx|pbr_neutral|reinhard|linear, chromatic_aberration, film_grain, fxaa, color_grade, dof}`). Physical materials support Fdez-Agüera multi-scattering GGX, `metallic`, `roughness`, `clearcoat`+`clearcoat_roughness`, `anisotropy`, `dispersion`, `specular_intensity`/`specular_color`, `transmission`/`ior`/`thickness`/`attenuation_color`, `sheen`, `iridescence`, `subsurface`, `alpha_cutoff`, `shadow_catcher`, `unlit`, `bump_strength`, `triplanar`, and procedural `fbm_noise`/`voronoi`/`brick`/`fabric`." })),
             ("objects", json!({ "type": "array", "items": { "type": "object" }, "description": "Top-level 3D `Object3D` array shorthand for `create_3d` (`geometry`, `material`, `position`, `pivot`, `rotation_deg`, `scale`, `spin_deg_per_sec`, `bob_amp`, `sway_deg`, `keyframes`, `loop_mode`, `pattern_linear`, `pattern_radial`, `children`)." })),
             ("script", json!({ "type": "string", "description": "Compact `ZStudio-Pipe` parametric 3D DSL for `create_3d` (5x-15x fewer tokens than JSON! Supports `def` macros, `[expr for i in range(n)]`, `loft`/`sweep`/`nurbs`/`thread`, `mirror(\"x\")`, relational `on(base)`/`align(axis,min|center|max,val)`, BVH4 exact CSG `union`/`cut`/`intersect`, CAD ops `bevel`/`shell`/`solidify`/`subsurf`/`extrude_faces`/`inset`/`deform`/`decimate`/`simplify`/`unwrap_uv`, `mat(...)`, `pivot`/`sway`/`kf`/`anim_part`, `env(...)`, `camera(...)`)." })),
@@ -154,17 +156,23 @@ impl Tool for ZStudioTool {
             ("render_scopes", json!({ "type": "boolean", "description": "When true on `edit_image` or `patch_project` photo render, writes a sibling 3-panel 60/30/10 RGB Parade / Luma Waveform / CbCr Vectorscope diagnostic PNG." })),
             ("source_path", json!({ "type": "string", "description": "Source raster image path (PNG/JPEG+EXIF/WebP/GIF) when creating a non-destructive `photo` darkroom project via `patch_project` (`op: create`)." })),
             ("project", json!({ "type": "string", "description": "Project slug or `.zstudio.json` path for `patch_project` (defaults to `hub:zstudio/projects/<slug>.zstudio.json`)." })),
-            ("patches", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered surgical patch ops for `patch_project` (`set_theme`, `set_title`, `set_dimensions`, `set_fps`, `set_background`, `set_node`, `replace_node`, `add_layer`, `remove_node`, `add_scene`, `remove_scene`, `update_scene`, `reorder_scenes`, `add_track`, `remove_tracks`, `add_caption`, `clear_captions`, `add_photo_op`, `replace_photo_op`, `remove_photo_op`, `clear_photo_ops`, `set_photo_source`)." })),
+            ("patches", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered surgical patch ops for `patch_project` (`set_theme`, `set_title`, `set_dimensions`, `set_fps`, `set_background`, `set_node`, `replace_node`, `add_layer`, `remove_node`, `add_scene`, `remove_scene`, `update_scene`, `reorder_scenes`, `add_track`, `remove_tracks`, `add_caption`, `clear_captions`, `add_photo_op`, `replace_photo_op`, `remove_photo_op`, `clear_photo_ops`, `set_photo_source`, `nle_edit`)." })),
             ("render", json!({ "type": "boolean", "description": "For `patch_project`: immediately render the created/patched/undone project to an image/SVG/PDF/video in the same call." })),
             ("steps", json!({ "type": "integer", "description": "Number of undo/redo steps for `patch_project` (`op: undo|redo`, default 1)." })),
-            ("clips", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered video/GIF/image clips for `edit_video` (`path`, `start_sec`, `end_sec`, `duration_sec`, `speed` [0.25..4.0], `mute`, `volume_db`, `transition_in` [cut|crossfade|fade_black|wipe_left|wipe_up|slide_left|iris], `transition_sec`, `crop`, `rotate_deg`, `flip_h`, `flip_v`, `grade`)." })),
+            ("clips", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered V1 video/GIF/image clips for `edit_video` (`path`, `start_sec`, `end_sec`, `duration_sec`, `speed` [0.25..4.0], `mute`, `volume_db`, `transition_in` [cut|crossfade|fade_black|wipe_left|wipe_up|slide_left|iris|morph_cut], `transition_sec`, `crop`, `rotate_deg`, `flip_h`, `flip_v`, `grade`, `cinema_fx`, `timeline_start_sec`, `x`, `y`, `width`, `height`, `opacity`, `blend_mode`)." })),
+            ("import_otio_path", json!({ "type": "string", "description": "OpenTimelineIO (`.otio`) file path imported directly into `edit_video` or an `nle` project via `patch_project`." })),
+            ("nle_ops", json!({ "type": "array", "items": { "type": "object" }, "description": "Non-destructive FilmCraft NLE edit algebra ops applied before `edit_video` render/export (`razor_split`, `ripple_delete`, `lift_delete`, `trim_in`, `trim_out`, `roll_edit`, `slip_edit`, `slide_edit`, `speed_ramp`, `set_transition`, `insert_clip`, `reorder_clips`, `set_grade`, `add_caption`, `clear_captions`)." })),
+            ("auto_reframe", json!({ "type": "boolean", "description": "Enable saliency-tracked Auto Reframe (Sobel + skin prior + damped spring pan) when reframing `edit_video` aspect ratios (e.g. 16:9 -> 9:16)." })),
+            ("detect_cuts", json!({ "type": "boolean", "description": "Run FilmCraft Scene Edit Detection (32-bin RGB histogram chi-squared + MAD + adaptive median) on `probe_media` or `edit_video`." })),
+            ("cut_threshold", json!({ "type": "number", "description": "Scene cut detection threshold (`0.08..=0.95`, default `0.35`)." })),
+            ("min_shot_sec", json!({ "type": "number", "description": "Minimum shot duration in seconds between detected scene cuts (default `0.5`)." })),
             ("overlays", json!({ "type": "array", "items": { "type": "object" }, "description": "Timed PNG/WebP or inline ZStudio `canvas` overlays for `edit_video` (`path`|`canvas`, `x`, `y`, `width`, `height`, `start_sec`, `end_sec`, `opacity`)." })),
             ("grade", json!({ "type": "object", "description": "Master color grade for `edit_video` (`preset`, `exposure`, `contrast`, `saturation`, `gamma`, `lut_cube_path`, `lut_cube_text`, `strength`)." })),
             ("export_otio", json!({ "type": "boolean", "description": "Export a sibling OpenTimelineIO (`.otio`) timeline file alongside `create_video` or `edit_video` (importable in DaVinci Resolve, Premiere Pro, Kdenlive, Blender)." })),
             ("engine", json!({ "type": "string", "enum": ["auto", "pure_rust", "browser"], "description": "Execution engine for `render_html`: `auto` compiles standard HTML/CSS/Tailwind in pure Rust (~5-15ms, zero browser) and routes `<canvas>`/`<script>`/`backdrop-filter`/3D CSS/`@keyframes` through headless `zenko-browser`; `pure_rust` forces pure-Rust compilation; `browser` forces headless `zenko-browser` capture." })),
             ("duration_sec", json!({ "type": "number", "description": "Total duration in seconds for browser-captured animated `render_html` (when HTML uses JS/CSS animations instead of `<section data-scene data-duration>`)." })),
             ("output", json!({ "type": "string", "description": "Optional output path (defaults to `hub:zstudio/<slug>_<timestamp>.<ext>`). Extension infers format (`svg`, `png`, `webp`, `pdf`, `gif`, `mp4`, `webm`)." })),
-            ("format", json!({ "type": "string", "enum": ["svg", "png", "webp", "pdf", "gif", "apng", "animated_svg", "lottie", "mp4", "webm", "otio", "glb", "obj", "stl", "3mf", "step", "stp", "blueprint_svg", "blueprint", "wav"], "description": "Explicit output format (`svg`, `png`, `webp`, `pdf` for 2D stills; `glb`, `obj`, `stl`, `3mf`, `step`, `blueprint_svg`, `png`, `webp`, `mp4`, `webm`, `gif`, `apng` for `create_3d`; `wav` for `synthesize_voice`; `gif`, `apng`, `webp`, `animated_svg`, `lottie` [Bodymovin v5.9.6 JSON] for animations; `mp4`, `webm` for videos; `otio` for OpenTimelineIO)." })),
+            ("format", json!({ "type": "string", "enum": ["svg", "png", "webp", "pdf", "gif", "apng", "animated_svg", "lottie", "mp4", "webm", "webm_alpha", "prores_4444", "mov_alpha", "otio", "glb", "obj", "stl", "3mf", "step", "stp", "blueprint_svg", "blueprint", "wav"], "description": "Explicit output format (`svg`, `png`, `webp`, `pdf` for 2D stills; `glb`, `obj`, `stl`, `3mf`, `step`, `blueprint_svg`, `png`, `webp`, `mp4`, `webm`, `gif`, `apng` for `create_3d`; `wav` for `synthesize_voice`/`mix_audio`; `gif`, `apng`, `webp`, `animated_svg`, `lottie` for animations; `mp4`, `webm`, `webm_alpha` [VP9 yuva420p], `prores_4444` [10-bit ProRes 4444 .mov alpha] for videos; `otio` for OpenTimelineIO)." })),
             ("encoder", json!({ "type": "string", "enum": ["auto", "pure_rust", "ffmpeg"], "description": "Video encoder mode (`auto` uses host ffmpeg when available and pure-Rust H.264 Baseline MP4 otherwise; `pure_rust` forces zero-external-dep pure-Rust MP4)." })),
             ("voiceover", json!({ "type": "boolean", "description": "Synthesize local Kokoro TTS narration audio per scene and auto-sync scene durations (gracefully falls back to silent + captions if Kokoro weights are not downloaded)." })),
             ("narration", json!({ "description": "Optional narration text (`string` for scene 0 or `string[]` mapped 1:1 to scenes) used for Kokoro TTS voiceover and/or burned captions." })),
@@ -225,7 +233,7 @@ impl Tool for ZStudioTool {
             ("export_srt", json!({ "type": "boolean", "description": "Write a sibling `.srt` subtitle file alongside the rendered video." })),
             ("recipe", json!({ "type": "string", "enum": STUDIO_RECIPES.iter().map(|r| r.id).collect::<Vec<_>>(), "description": "Named multi-scene recipe for `render_recipe`." })),
             ("brand_kit", json!({ "type": "string", "description": "Reusable Brand Kit slug stored under `hub:zstudio/brand_kits/<slug>.json`." })),
-            ("op", json!({ "type": "string", "enum": ["list", "get", "save", "extract", "create", "inspect", "patch", "undo", "redo", "render"], "description": "Sub-operation for `brand_kit` (`list`, `get`, `save`, `extract`) or `patch_project` (`create`, `inspect`, `patch`, `undo`, `redo`, `render`, `list`)." })),
+            ("op", json!({ "type": "string", "enum": ["list", "get", "save", "extract", "create", "inspect", "patch", "undo", "redo", "render", "delete"], "description": "Sub-operation for `brand_kit` (`list`, `get`, `save`, `extract`) or `patch_project` (`create`, `inspect`, `patch`, `undo`, `redo`, `render`, `delete`, `list`)." })),
             ("variants", json!({ "type": "array", "items": { "type": "string" }, "description": "Multi-aspect reflow presets exported in one pass (e.g. `[\"hd_720p\", \"portrait_reel\", \"square\"]`)." })),
             ("safe_zone", json!({ "type": "string", "enum": ["auto", "none", "youtube_16x9", "tiktok_9x16", "reels_9x16", "youtube_shorts_9x16", "square_1x1"], "description": "Platform safe-zone profile for `render_storyboard` QA audit." })),
             ("at_sec", json!({ "type": "array", "items": { "type": "number" }, "description": "Arbitrary timestamp list (seconds) for `snapshot_frames`." })),
@@ -308,6 +316,7 @@ impl Tool for ZStudioTool {
             ZStudioAction::SynthesizeVoice => handle_synthesize_voice(ctx, &args).await,
             ZStudioAction::AnalyzeAudio => handle_analyze_audio(ctx, &args).await,
             ZStudioAction::MixAudio => handle_mix_audio(ctx, &args).await,
+            ZStudioAction::ProbeMedia => handle_probe_media(ctx, &args).await,
             ZStudioAction::AnalyzeReference => handle_analyze_reference(ctx, &args).await,
         };
 
@@ -703,6 +712,12 @@ fn parse_motion_spec(args: &Value) -> std::result::Result<StudioMotionSpec, ZStu
             "sample_rate",
             "speed",
             "maintain_pitch",
+            "import_otio_path",
+            "nle_ops",
+            "auto_reframe",
+            "detect_cuts",
+            "cut_threshold",
+            "min_shot_sec",
             "sfx_events",
             "srt_path",
             "export_srt",
@@ -4750,6 +4765,68 @@ async fn render_project_payload(
             }));
             Ok(out)
         }
+        StudioProjectPayload::Nle(nle_spec) => {
+            let mut spec = nle_spec.clone();
+            jail_nle_spec_paths(ctx, &mut spec)?;
+            let fmt = resolve_video_format(args, StudioVideoFormat::Mp4);
+            let encoder_mode = resolve_video_encoder_mode(args);
+            let spec_for_worker = spec.clone();
+            let (bytes, receipt) = tokio::task::spawn_blocking(move || {
+                render_nle_edit(&spec_for_worker, fmt, encoder_mode, None)
+            })
+            .await
+            .map_err(|e| ZStudioError::render(format!("NLE project render failed: {e}")))??;
+
+            let stem = spec.title.as_deref().unwrap_or(&file.name).to_string();
+            let raw_out = args
+                .get("output")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| default_vault_output(&stem, fmt.extension()));
+            let out_path = resolve_output_path(ctx, &raw_out)?;
+            let vault_ref = write_output_with_vault(ctx, args, &out_path, &bytes).await?;
+            let display_out =
+                format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+
+            let mut obj = json!({
+                "success": true,
+                "action": "patch_project",
+                "project_path": project_display,
+                "project": file.name,
+                "revision": file.revision,
+                "rendered": true,
+                "output": display_out,
+                "vault_path": vault_ref,
+                "format": receipt.format,
+                "mime_type": fmt.mime_type(),
+                "encoder_used": receipt.encoder_used,
+                "width": receipt.width,
+                "height": receipt.height,
+                "fps": receipt.fps,
+                "clip_count": receipt.clip_count,
+                "track_count": receipt.track_count,
+                "overlay_count": receipt.overlay_count,
+                "caption_count": receipt.caption_count,
+                "duration_sec": receipt.duration_sec,
+                "has_audio": receipt.has_audio,
+                "bytes": receipt.bytes,
+            });
+            if let (Some(dst), Some(src)) = (obj.as_object_mut(), extra_meta.as_object()) {
+                for (k, v) in src {
+                    dst.insert(k.clone(), v.clone());
+                }
+            }
+            let mut out = ToolOutput::ok(obj.to_string());
+            out.metadata = Some(json!({
+                "path": out_path.display().to_string(),
+                "hub_path": vault_ref,
+                "bytes": bytes.len(),
+                "vision_attached": false,
+            }));
+            Ok(out)
+        }
     }
 }
 
@@ -4772,7 +4849,9 @@ async fn handle_patch_project(
                 || args.get("canvas").is_some()
                 || args.get("template").is_some()
                 || args.get("source_path").is_some()
-                || args.get("photo").is_some() =>
+                || args.get("photo").is_some()
+                || args.get("clips").is_some()
+                || args.get("import_otio_path").is_some() =>
             {
                 "create".into()
             }
@@ -4868,6 +4947,9 @@ async fn handle_patch_project(
                     ops,
                 };
                 StudioProjectFile::new_photo(name.clone(), spec)
+            } else if args.get("clips").is_some() || args.get("import_otio_path").is_some() {
+                let spec = build_jailed_nle_spec_from_args(ctx, args).await?;
+                StudioProjectFile::new_nle(name.clone(), spec)
             } else if args.get("scenes").and_then(Value::as_array).is_some() {
                 let spec = parse_motion_spec(args)?;
                 StudioProjectFile::new_motion(name.clone(), spec)
@@ -5111,9 +5193,47 @@ async fn handle_patch_project(
             );
             render_project_payload(ctx, args, &file, &display_proj, json!({ "op": "render" })).await
         }
+        "delete" | "remove" => {
+            let (name, path) = resolve_project_path(ctx, args, true)?;
+            let projects_root = zstudio_projects_dir(ctx);
+            let canonical_root = tokio::fs::canonicalize(&projects_root)
+                .await
+                .unwrap_or(projects_root);
+            let canonical_target = tokio::fs::canonicalize(&path).await.map_err(|_| {
+                ZStudioError::invalid_arg(
+                    format!("project `{name}` does not exist"),
+                    "Run `patch_project` with `op: \"list\"` to view available projects.",
+                )
+            })?;
+            if !canonical_target.starts_with(&canonical_root)
+                || canonical_target.extension().and_then(|e| e.to_str()) != Some("json")
+            {
+                return Err(ZStudioError::invalid_arg(
+                    "refusing to delete file outside `hub:zstudio/projects/*.json`",
+                    "Pass a project slug stored under `hub:zstudio/projects/`.",
+                ));
+            }
+            tokio::fs::remove_file(&canonical_target).await?;
+            let display_proj = format_display_rel_path(
+                &path,
+                &ctx.workspace_dir,
+                &ctx.hub_dir,
+                &path.display().to_string(),
+            );
+            Ok(ToolOutput::ok(
+                json!({
+                    "success": true,
+                    "action": "patch_project",
+                    "op": "delete",
+                    "project": name,
+                    "deleted_path": display_proj,
+                })
+                .to_string(),
+            ))
+        }
         other => Err(ZStudioError::invalid_arg(
             format!("unknown `patch_project` op `{other}`"),
-            "Valid ops: `create`, `inspect`, `patch`, `undo`, `redo`, `render`, `list`.",
+            "Valid ops: `create`, `inspect`, `patch`, `undo`, `redo`, `render`, `delete`, `list`.",
         )),
     }
 }
@@ -5192,30 +5312,79 @@ fn jail_nle_grade(
     Ok(())
 }
 
-async fn handle_edit_video(
+fn jail_nle_spec_paths(
     ctx: &ToolContext,
-    raw_action: &str,
+    spec: &mut NleEditSpec,
+) -> std::result::Result<(), ZStudioError> {
+    for clip in &mut spec.clips {
+        clip.path = resolve_jailed_clip_file(ctx, &clip.path)?;
+        if let Some(ref mut g) = clip.grade {
+            jail_nle_grade(ctx, g)?;
+        }
+    }
+    for tr in &mut spec.tracks {
+        for clip in &mut tr.clips {
+            clip.path = resolve_jailed_clip_file(ctx, &clip.path)?;
+            if let Some(ref mut g) = clip.grade {
+                jail_nle_grade(ctx, g)?;
+            }
+        }
+    }
+    for ov in &mut spec.overlays {
+        if let Some(ref raw_ov) = ov.path.clone()
+            && !raw_ov.trim().is_empty()
+        {
+            ov.path = Some(resolve_jailed_clip_file(ctx, raw_ov)?);
+        }
+    }
+    if let Some(ref mut g) = spec.grade {
+        jail_nle_grade(ctx, g)?;
+    }
+    Ok(())
+}
+
+async fn build_jailed_nle_spec_from_args(
+    ctx: &ToolContext,
     args: &Value,
-) -> std::result::Result<ToolOutput, ZStudioError> {
-    // Parse clips array OR single-clip shorthand (`path` + `start_sec`/`end_sec`/`speed`/etc.)
-    let mut clips: Vec<NleClip> = if let Some(arr) = args.get("clips").and_then(Value::as_array) {
+) -> std::result::Result<NleEditSpec, ZStudioError> {
+    // Base spec: either imported from `.otio` OR constructed directly from `clips` / `tracks` / `path`
+    let mut spec = if let Some(otio_raw) = args
+        .get("import_otio_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let (_, bytes) = read_jailed_media_bytes(ctx, otio_raw).await?;
+        let text = String::from_utf8(bytes).map_err(|_| {
+            ZStudioError::invalid_arg(
+                "`.otio` file is not valid UTF-8",
+                "Provide a valid UTF-8 OpenTimelineIO JSON file.",
+            )
+        })?;
+        import_otio_to_nle_spec(&text)?
+    } else {
+        NleEditSpec::default()
+    };
+
+    if let Some(arr) = args.get("clips").and_then(Value::as_array) {
         let mut out = Vec::with_capacity(arr.len());
         for (i, item) in arr.iter().enumerate() {
             let parsed: NleClip = serde_json::from_value(item.clone()).map_err(|e| {
                 ZStudioError::invalid_arg(
                     format!("invalid clip at clips[{i}]: {e}"),
-                    "Each clip requires `path` and optional `start_sec`, `end_sec`, `duration_sec`, `speed`, `mute`, `volume_db`, `transition_in`, `transition_sec`, `crop`, `rotate_deg`, `flip_h`, `flip_v`, `grade`.",
+                    "Each clip requires `path` and optional `start_sec`, `end_sec`, `duration_sec`, `speed`, `mute`, `volume_db`, `transition_in`, `transition_sec`, `crop`, `rotate_deg`, `flip_h`, `flip_v`, `grade`, `cinema_fx`.",
                 )
             })?;
             out.push(parsed);
         }
-        out
-    } else if let Some(single_path) = args
-        .get("path")
-        .or_else(|| args.get("input"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+        spec.clips = out;
+    } else if spec.clips.is_empty()
+        && let Some(single_path) = args
+            .get("path")
+            .or_else(|| args.get("input"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     {
         let mut single = NleClip {
             path: single_path.to_string(),
@@ -5225,10 +5394,7 @@ async fn handle_edit_video(
             speed: args.get("speed").and_then(Value::as_f64).map(|v| v as f32),
             mute: args.get("mute").and_then(Value::as_bool).unwrap_or(false),
             volume_db: args.get("volume_db").and_then(Value::as_f64).map(|v| v as f32),
-            rotate_deg: args
-                .get("rotate_deg")
-                .and_then(Value::as_i64)
-                .map(|v| v as i32),
+            rotate_deg: args.get("rotate_deg").and_then(Value::as_i64).map(|v| v as i32),
             flip_h: args.get("flip_h").and_then(Value::as_bool).unwrap_or(false),
             flip_v: args.get("flip_v").and_then(Value::as_bool).unwrap_or(false),
             ..Default::default()
@@ -5238,53 +5404,82 @@ async fn handle_edit_video(
         {
             single.crop = Some(c);
         }
-        vec![single]
-    } else {
-        return Err(ZStudioError::invalid_arg(
-            "missing `clips` array (or `path`) for `edit_video`",
-            "Pass `clips: [{ path: \"hub:zstudio/clip.mp4\", start_sec: 0.0, end_sec: 3.0 }]`.",
-        ));
-    };
-
-    for clip in &mut clips {
-        clip.path = resolve_jailed_clip_file(ctx, &clip.path)?;
-        if let Some(ref mut g) = clip.grade {
-            jail_nle_grade(ctx, g)?;
-        }
+        spec.clips = vec![single];
     }
 
-    let mut overlays: Vec<NleOverlay> = if let Some(arr) = args.get("overlays").and_then(Value::as_array) {
+    if let Some(arr) = args.get("tracks").and_then(Value::as_array) {
+        let mut parsed_tracks = Vec::with_capacity(arr.len());
+        for (i, item) in arr.iter().enumerate() {
+            let tr: NleVideoTrack = serde_json::from_value(item.clone()).map_err(|e| {
+                ZStudioError::invalid_arg(
+                    format!("invalid multitrack video lane at tracks[{i}]: {e}"),
+                    "Each video track takes `{ id, clips, opacity, blend_mode, visible }`.",
+                )
+            })?;
+            parsed_tracks.push(tr);
+        }
+        spec.tracks = parsed_tracks;
+    }
+
+    if spec.clips.is_empty() {
+        return Err(ZStudioError::invalid_arg(
+            "missing `clips` array, `import_otio_path`, or `path` for NLE edit",
+            "Pass `clips: [{ path: \"hub:zstudio/clip.mp4\", start_sec: 0.0, end_sec: 3.0 }]` or `import_otio_path`.",
+        ));
+    }
+
+    if let Some(arr) = args.get("overlays").and_then(Value::as_array) {
         let mut out = Vec::with_capacity(arr.len());
         for (i, item) in arr.iter().enumerate() {
-            let mut ov: NleOverlay = serde_json::from_value(item.clone()).map_err(|e| {
+            let ov: NleOverlay = serde_json::from_value(item.clone()).map_err(|e| {
                 ZStudioError::invalid_arg(
                     format!("invalid overlay at overlays[{i}]: {e}"),
                     "Each overlay takes `path` or `canvas`, plus `x`, `y`, `width`, `height`, `start_sec`, `end_sec`, `opacity`.",
                 )
             })?;
-            if let Some(ref raw_ov) = ov.path.clone()
-                && !raw_ov.trim().is_empty()
-            {
-                ov.path = Some(resolve_jailed_clip_file(ctx, raw_ov)?);
-            }
             out.push(ov);
         }
-        out
-    } else {
-        Vec::new()
-    };
-
-    let mut master_grade: Option<NleColorGrade> = args
-        .get("grade")
-        .and_then(|v| serde_json::from_value::<NleColorGrade>(v.clone()).ok());
-    if let Some(ref mut g) = master_grade {
-        jail_nle_grade(ctx, g)?;
+        spec.overlays = out;
     }
 
-    let mut captions: Vec<zenko_zstudio::CaptionCue> = args
-        .get("captions")
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or_default();
+    if let Some(t) = args.get("title").and_then(Value::as_str) {
+        spec.title = Some(t.to_string());
+    }
+    if let Some(p) = args.get("preset").and_then(Value::as_str) {
+        spec.preset = Some(p.to_string());
+    }
+    if let Some(w) = args.get("width").and_then(Value::as_u64) {
+        spec.width = Some(w as u32);
+    }
+    if let Some(h) = args.get("height").and_then(Value::as_u64) {
+        spec.height = Some(h as u32);
+    }
+    if let Some(fps) = args.get("fps").and_then(Value::as_u64) {
+        spec.fps = Some(fps as u16);
+    }
+    if let Some(th) = args.get("theme").and_then(Value::as_str) {
+        spec.theme = Some(th.to_string());
+    }
+    if let Some(g) = args
+        .get("grade")
+        .and_then(|v| serde_json::from_value::<NleColorGrade>(v.clone()).ok())
+    {
+        spec.grade = Some(g);
+    }
+    if let Some(style_val) = args.get("caption_style")
+        && let Ok(parsed) = serde_json::from_value::<CaptionStyle>(style_val.clone())
+    {
+        spec.caption_style = parsed;
+    }
+    if let Some(ar) = args.get("auto_reframe").and_then(Value::as_bool) {
+        spec.auto_reframe = ar;
+    }
+
+    if let Some(cap_val) = args.get("captions")
+        && let Ok(parsed) = serde_json::from_value::<Vec<zenko_zstudio::CaptionCue>>(cap_val.clone())
+    {
+        spec.captions.extend(parsed);
+    }
     if let Some(srt_raw) = args
         .get("srt_path")
         .and_then(Value::as_str)
@@ -5302,30 +5497,113 @@ async fn handle_edit_video(
         } else {
             parse_srt(&text)
         };
-        captions.extend(parsed);
+        spec.captions.extend(parsed);
     }
 
-    let spec = NleEditSpec {
-        title: args
-            .get("title")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned),
-        preset: args
-            .get("preset")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned),
-        width: args.get("width").and_then(Value::as_u64).map(|v| v as u32),
-        height: args.get("height").and_then(Value::as_u64).map(|v| v as u32),
-        fps: args.get("fps").and_then(Value::as_u64).map(|v| v as u16),
-        theme: args
-            .get("theme")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned),
-        clips,
-        overlays: std::mem::take(&mut overlays),
-        grade: master_grade,
-        captions,
+    // Apply optional non-destructive NLE edit algebra ops before jailing/rendering
+    if let Some(raw_ops) = args
+        .get("nle_ops")
+        .or_else(|| args.get("ops"))
+        .and_then(Value::as_array)
+    {
+        let mut edit_ops = Vec::with_capacity(raw_ops.len());
+        for (i, raw_item) in raw_ops.iter().enumerate() {
+            let item = normalize_op_tag(raw_item);
+            let parsed: NleEditOp = serde_json::from_value(item).map_err(|e| {
+                ZStudioError::invalid_arg(
+                    format!("invalid NLE edit op at nle_ops[{i}]: {e}"),
+                    "Valid ops: `razor_split`, `ripple_delete`, `lift_delete`, `trim_in`, `trim_out`, `roll_edit`, `slip_edit`, `slide_edit`, `speed_ramp`, `set_transition`, `insert_clip`, `reorder_clips`, `set_grade`, `add_caption`, `clear_captions`.",
+                )
+            })?;
+            edit_ops.push(parsed);
+        }
+        apply_nle_edit_ops(&mut spec, &edit_ops)?;
+    }
+
+    jail_nle_spec_paths(ctx, &mut spec)?;
+    Ok(spec)
+}
+
+async fn handle_probe_media(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    let raw_path = args
+        .get("path")
+        .or_else(|| args.get("input"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ZStudioError::invalid_arg(
+                "missing required `path` for `probe_media`",
+                "Pass `path: \"hub:zstudio/clip.mp4\"` (with optional `detect_cuts: true`).",
+            )
+        })?;
+    let jailed = resolve_jailed_clip_file(ctx, raw_path)?;
+    let display = format_display_rel_path(
+        Path::new(&jailed),
+        &ctx.workspace_dir,
+        &ctx.hub_dir,
+        raw_path,
+    );
+    let jailed_for_probe = jailed.clone();
+    let probe = tokio::task::spawn_blocking(move || probe_media_metadata(&jailed_for_probe))
+        .await
+        .map_err(|e| ZStudioError::render(format!("probe_media worker failed: {e}")))??;
+
+    let want_cuts = args
+        .get("detect_cuts")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let scene_cuts = if want_cuts {
+        let threshold = args
+            .get("cut_threshold")
+            .and_then(Value::as_f64)
+            .map(|v| v as f32)
+            .unwrap_or(DEFAULT_SCENE_CUT_THRESHOLD);
+        let min_shot = args
+            .get("min_shot_sec")
+            .and_then(Value::as_f64)
+            .unwrap_or(DEFAULT_MIN_SHOT_SEC);
+        let report = tokio::task::spawn_blocking(move || {
+            detect_scene_cuts_file(&jailed, threshold, min_shot)
+        })
+        .await
+        .map_err(|e| ZStudioError::render(format!("scene cut worker failed: {e}")))??;
+        Some(report)
+    } else {
+        None
     };
+
+    Ok(ToolOutput::ok(
+        json!({
+            "success": true,
+            "action": "probe_media",
+            "path": display,
+            "probe": probe,
+            "scene_cuts": scene_cuts,
+        })
+        .to_string(),
+    ))
+}
+
+async fn handle_edit_video(
+    ctx: &ToolContext,
+    raw_action: &str,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    if args
+        .get("detect_cuts")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        && args.get("clips").is_none()
+        && args.get("output").is_none()
+    {
+        return handle_probe_media(ctx, args).await;
+    }
+
+    let spec = build_jailed_nle_spec_from_args(ctx, args).await?;
 
     let stem = spec
         .title
@@ -5490,7 +5768,9 @@ async fn handle_edit_video(
         "height": receipt.height,
         "fps": receipt.fps,
         "clip_count": receipt.clip_count,
+        "track_count": receipt.track_count,
         "overlay_count": receipt.overlay_count,
+        "caption_count": receipt.caption_count,
         "duration_sec": receipt.duration_sec,
         "has_audio": receipt.has_audio,
         "bytes": receipt.bytes,
