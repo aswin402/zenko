@@ -7,13 +7,18 @@
 use super::constants::{
     DEFAULT_CLEARCOAT_ROUGHNESS, DEFAULT_IOR, DEFAULT_IRIDESCENCE_IOR,
     DEFAULT_IRIDESCENCE_THICKNESS_NM, DEFAULT_RIM_STRENGTH, DEFAULT_ROUGHNESS,
-    DEFAULT_SPECULAR_INTENSITY, DEFAULT_TEX_SCALE, MAX_3D_TRIANGLES,
+    DEFAULT_SPECULAR_INTENSITY, DEFAULT_TEX_SCALE, MAX_3D_ANIMATION_CLIPS, MAX_3D_BONES,
+    MAX_3D_MORPH_TARGETS, MAX_3D_TRIANGLES,
 };
 use super::geometry::{RawMesh, Vertex3D};
 use super::math::{Mat4, Vec2, Vec3};
 use super::pbr_extra::Texture2D;
+use super::rigging::{
+    AnimationClip3D, AnimationTargetProperty3D, AnimationTrack3D, Bone3D, KeyframeInterpolation3D,
+    MorphTarget3D, Skeleton3D, SkinVertexInfluence, TrackKeyframe3D, compute_skeleton_bind_matrices,
+};
 use super::uv_unwrap::compute_mikktspace_tangents;
-use super::{FlattenedScene3D, ProceduralTexture3D, ResolvedMaterial3D, Scene3DStats};
+use super::{Easing3D, FlattenedScene3D, LoopMode3D, ProceduralTexture3D, ResolvedMaterial3D, Scene3DStats};
 use crate::error::{ZStudioError, ZStudioResult};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -23,7 +28,7 @@ use std::sync::Arc;
 // Exporters (.glb, .obj, .stl)
 // ============================================================================
 
-/// Per-node TRS animation track exported into glTF 2.0 `animations[]`.
+/// Per-node TRS & optional morph-weight animation track exported into glTF 2.0 `animations[]`.
 #[derive(Debug, Clone)]
 pub(crate) struct GlbNodeTrack {
     pub node_index: usize,
@@ -31,6 +36,24 @@ pub(crate) struct GlbNodeTrack {
     pub rotations: Vec<[f32; 4]>,
     pub scales: Vec<[f32; 3]>,
     pub emit_scale: bool,
+    pub morph_weights: Vec<Vec<f32>>,
+}
+
+/// Optional per-mesh morph targets and skinning attributes exported into glTF 2.0.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct GlbMeshExtras {
+    pub morph_targets: Vec<MorphTarget3D>,
+    pub morph_weights: Vec<f32>,
+    pub skin_influences: Vec<SkinVertexInfluence>,
+    pub skin_index: Option<usize>,
+}
+
+/// Named animation clip exported into glTF 2.0 `animations[]`.
+#[derive(Debug, Clone)]
+pub(crate) struct GlbExportClip {
+    pub name: String,
+    pub sample_times: Vec<f32>,
+    pub tracks: Vec<GlbNodeTrack>,
 }
 
 /// Optional initial node TRS override for animated glTF nodes whose mesh vertices are stored in
@@ -42,17 +65,15 @@ pub(crate) struct GlbNodeRestTrs {
     pub scale: [f32; 3],
 }
 
-/// Exports a flattened 3D scene to valid glTF 2.0 Binary (`.glb`) with PBR physical extensions.
-pub fn write_scene_to_glb(flattened: &FlattenedScene3D) -> ZStudioResult<(Vec<u8>, Scene3DStats)> {
-    write_animated_scene_to_glb(flattened, &[], &[], &[])
-}
-
-/// Exports a 3D scene with optional per-node rest TRS and glTF 2.0 `animations[]` tracks.
-pub(crate) fn write_animated_scene_to_glb(
+/// Exports a complete glTF 2.0 Binary (`.glb`) with physical PBR extensions, skeletal `skins[]`
+/// (`JOINTS_0`/`WEIGHTS_0` + `inverseBindMatrices`), morph `targets[]` + `weights`, and multiple
+/// named `animations[]` clips.
+pub(crate) fn write_full_scene_to_glb(
     flattened: &FlattenedScene3D,
     rest_trs: &[Option<GlbNodeRestTrs>],
-    sample_times: &[f32],
-    tracks: &[GlbNodeTrack],
+    mesh_extras: &[GlbMeshExtras],
+    skeletons: &[Skeleton3D],
+    clips: &[GlbExportClip],
 ) -> ZStudioResult<(Vec<u8>, Scene3DStats)> {
     let mut bin = Vec::<u8>::new();
     let mut buffer_views = Vec::<Value>::new();
@@ -306,22 +327,178 @@ pub(crate) fn write_animated_scene_to_glb(
         }
         materials.push(mat_json);
 
-        let mesh_idx = meshes.len();
-        meshes.push(json!({
+        let mut attributes = serde_json::Map::new();
+        attributes.insert("POSITION".into(), json!(pos_acc));
+        attributes.insert("NORMAL".into(), json!(norm_acc));
+        attributes.insert("TEXCOORD_0".into(), json!(uv_acc));
+        attributes.insert("TANGENT".into(), json!(tan_acc));
+
+        let extra = mesh_extras.get(mi);
+        // Optional glTF 2.0 `JOINTS_0` (UNSIGNED_SHORT VEC4) + `WEIGHTS_0` (FLOAT VEC4)
+        if let Some(ex) = extra
+            && ex.skin_influences.len() == mesh.vertices.len()
+            && !ex.skin_influences.is_empty()
+        {
+            while !bin.len().is_multiple_of(4) {
+                bin.push(0);
+            }
+            let j_off = bin.len();
+            for inf in &ex.skin_influences {
+                for j in inf.joints {
+                    bin.extend_from_slice(&j.to_le_bytes());
+                }
+            }
+            let j_bv = buffer_views.len();
+            buffer_views.push(json!({
+                "buffer": 0,
+                "byteOffset": j_off,
+                "byteLength": bin.len() - j_off,
+                "target": 34962
+            }));
+            let j_acc = accessors.len();
+            accessors.push(json!({
+                "bufferView": j_bv,
+                "componentType": 5123,
+                "count": ex.skin_influences.len(),
+                "type": "VEC4"
+            }));
+            attributes.insert("JOINTS_0".into(), json!(j_acc));
+
+            while !bin.len().is_multiple_of(4) {
+                bin.push(0);
+            }
+            let w_off = bin.len();
+            for inf in &ex.skin_influences {
+                for w in inf.weights {
+                    bin.extend_from_slice(&w.to_le_bytes());
+                }
+            }
+            let w_bv = buffer_views.len();
+            buffer_views.push(json!({
+                "buffer": 0,
+                "byteOffset": w_off,
+                "byteLength": bin.len() - w_off,
+                "target": 34962
+            }));
+            let w_acc = accessors.len();
+            accessors.push(json!({
+                "bufferView": w_bv,
+                "componentType": 5126,
+                "count": ex.skin_influences.len(),
+                "type": "VEC4"
+            }));
+            attributes.insert("WEIGHTS_0".into(), json!(w_acc));
+        }
+
+        // Optional glTF 2.0 morph `targets[]` (`POSITION` + optional `NORMAL` delta accessors)
+        let mut prim_targets = Vec::<Value>::new();
+        let mut default_weights = Vec::<f32>::new();
+        if let Some(ex) = extra
+            && !ex.morph_targets.is_empty()
+        {
+            for (ti, mt) in ex.morph_targets.iter().take(MAX_3D_MORPH_TARGETS).enumerate() {
+                let mut target_map = serde_json::Map::new();
+                let mut dmin = Vec3::splat(f32::INFINITY);
+                let mut dmax = Vec3::splat(f32::NEG_INFINITY);
+                while !bin.len().is_multiple_of(4) {
+                    bin.push(0);
+                }
+                let dp_off = bin.len();
+                for vi in 0..mesh.vertices.len() {
+                    let dp = mt.position_deltas.get(vi).copied().unwrap_or_else(|| {
+                        if let Some(sd) = mt.uniform_scale_delta {
+                            let p = mesh.vertices[vi].pos;
+                            [p.x * sd[0], p.y * sd[1], p.z * sd[2]]
+                        } else {
+                            [0.0, 0.0, 0.0]
+                        }
+                    });
+                    let dv = Vec3::from_array(dp);
+                    dmin = dmin.min(dv);
+                    dmax = dmax.max(dv);
+                    for c in dp {
+                        bin.extend_from_slice(&c.to_le_bytes());
+                    }
+                }
+                let dp_bv = buffer_views.len();
+                buffer_views.push(json!({
+                    "buffer": 0,
+                    "byteOffset": dp_off,
+                    "byteLength": bin.len() - dp_off,
+                    "target": 34962
+                }));
+                let dp_acc = accessors.len();
+                accessors.push(json!({
+                    "bufferView": dp_bv,
+                    "componentType": 5126,
+                    "count": mesh.vertices.len(),
+                    "type": "VEC3",
+                    "min": [dmin.x, dmin.y, dmin.z],
+                    "max": [dmax.x, dmax.y, dmax.z]
+                }));
+                target_map.insert("POSITION".into(), json!(dp_acc));
+
+                if let Some(ref nds) = mt.normal_deltas
+                    && nds.len() == mesh.vertices.len()
+                {
+                    let dn_off = bin.len();
+                    for dn in nds {
+                        for c in dn {
+                            bin.extend_from_slice(&c.to_le_bytes());
+                        }
+                    }
+                    let dn_bv = buffer_views.len();
+                    buffer_views.push(json!({
+                        "buffer": 0,
+                        "byteOffset": dn_off,
+                        "byteLength": bin.len() - dn_off,
+                        "target": 34962
+                    }));
+                    let dn_acc = accessors.len();
+                    accessors.push(json!({
+                        "bufferView": dn_bv,
+                        "componentType": 5126,
+                        "count": mesh.vertices.len(),
+                        "type": "VEC3"
+                    }));
+                    target_map.insert("NORMAL".into(), json!(dn_acc));
+                }
+
+                prim_targets.push(Value::Object(target_map));
+                default_weights.push(
+                    ex.morph_weights
+                        .get(ti)
+                        .copied()
+                        .unwrap_or(mt.weight),
+                );
+            }
+        }
+
+        let mut prim_obj = json!({
+            "attributes": Value::Object(attributes),
+            "indices": idx_acc,
+            "material": mat_idx
+        });
+        if !prim_targets.is_empty() {
+            prim_obj["targets"] = json!(prim_targets);
+        }
+        let mut mesh_obj = json!({
             "name": mesh.name,
-            "primitives": [{
-                "attributes": {
-                    "POSITION": pos_acc,
-                    "NORMAL": norm_acc,
-                    "TEXCOORD_0": uv_acc,
-                    "TANGENT": tan_acc
-                },
-                "indices": idx_acc,
-                "material": mat_idx
-            }]
-        }));
+            "primitives": [prim_obj]
+        });
+        if !default_weights.is_empty() {
+            mesh_obj["weights"] = json!(default_weights);
+        }
+
+        let mesh_idx = meshes.len();
+        meshes.push(mesh_obj);
         let node_idx = nodes.len();
         let mut node_obj = json!({ "name": mesh.name, "mesh": mesh_idx });
+        if let Some(sk_idx) = extra.and_then(|e| e.skin_index)
+            && sk_idx < skeletons.len()
+        {
+            node_obj["skin"] = json!(sk_idx);
+        }
         if let Some(Some(trs)) = rest_trs.get(mi) {
             node_obj["translation"] = json!(trs.translation);
             node_obj["rotation"] = json!(trs.rotation);
@@ -336,9 +513,75 @@ pub(crate) fn write_animated_scene_to_glb(
         scene_nodes.push(node_idx);
     }
 
-    // Optional glTF 2.0 `animations[]` channels + samplers sharing one `SCALAR` timeline accessor.
+    // Optional glTF 2.0 `skins[]` + hierarchical joint `nodes[]`
+    let mut skins = Vec::<Value>::new();
+    for skel in skeletons {
+        let count = skel.bones.len().min(MAX_3D_BONES);
+        if count == 0 {
+            continue;
+        }
+        let base_joint_node = nodes.len();
+        let mut joint_indices = Vec::with_capacity(count);
+        for bi in 0..count {
+            let b = &skel.bones[bi];
+            let mut j_node = json!({
+                "name": b.name,
+                "translation": b.rest_position,
+                "rotation": Mat4::euler_deg_to_quat(Vec3::from_array(b.rest_rotation_deg)),
+                "scale": b.rest_scale
+            });
+            let children: Vec<usize> = (0..count)
+                .filter(|&ci| skel.bones[ci].parent == Some(bi))
+                .map(|ci| base_joint_node + ci)
+                .collect();
+            if !children.is_empty() {
+                j_node["children"] = json!(children);
+            }
+            nodes.push(j_node);
+            joint_indices.push(base_joint_node + bi);
+            if b.parent.is_none() {
+                scene_nodes.push(base_joint_node + bi);
+            }
+        }
+
+        let (_, inv_binds) = compute_skeleton_bind_matrices(skel);
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+        let ibm_off = bin.len();
+        for m in &inv_binds {
+            for c in m.to_cols_array() {
+                bin.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        let ibm_bv = buffer_views.len();
+        buffer_views.push(json!({
+            "buffer": 0,
+            "byteOffset": ibm_off,
+            "byteLength": bin.len() - ibm_off
+        }));
+        let ibm_acc = accessors.len();
+        accessors.push(json!({
+            "bufferView": ibm_bv,
+            "componentType": 5126,
+            "count": inv_binds.len(),
+            "type": "MAT4"
+        }));
+
+        skins.push(json!({
+            "name": skel.name,
+            "inverseBindMatrices": ibm_acc,
+            "joints": joint_indices
+        }));
+    }
+
+    // Optional multi-clip glTF 2.0 `animations[]` channels + samplers (TRS + morph weights)
     let mut animations = Vec::<Value>::new();
-    if sample_times.len() >= 2 && !tracks.is_empty() {
+    for clip in clips.iter().take(MAX_3D_ANIMATION_CLIPS) {
+        let sample_times = &clip.sample_times;
+        if sample_times.len() < 2 || clip.tracks.is_empty() {
+            continue;
+        }
         while !bin.len().is_multiple_of(4) {
             bin.push(0);
         }
@@ -367,76 +610,74 @@ pub(crate) fn write_animated_scene_to_glb(
         let mut channels = Vec::<Value>::new();
         let mut samplers = Vec::<Value>::new();
 
-        for tr in tracks {
-            if tr.node_index >= nodes.len()
-                || tr.translations.len() != sample_times.len()
-                || tr.rotations.len() != sample_times.len()
-            {
+        for tr in &clip.tracks {
+            if tr.node_index >= nodes.len() {
                 continue;
             }
-            // Translation channel (`VEC3`)
-            let trans_off = bin.len();
-            for p in &tr.translations {
-                for c in p {
-                    bin.extend_from_slice(&c.to_le_bytes());
+            if tr.translations.len() == sample_times.len() {
+                let trans_off = bin.len();
+                for p in &tr.translations {
+                    for c in p {
+                        bin.extend_from_slice(&c.to_le_bytes());
+                    }
                 }
+                let trans_bv = buffer_views.len();
+                buffer_views.push(json!({
+                    "buffer": 0,
+                    "byteOffset": trans_off,
+                    "byteLength": bin.len() - trans_off
+                }));
+                let trans_acc = accessors.len();
+                accessors.push(json!({
+                    "bufferView": trans_bv,
+                    "componentType": 5126,
+                    "count": tr.translations.len(),
+                    "type": "VEC3"
+                }));
+                let trans_sampler = samplers.len();
+                samplers.push(json!({
+                    "input": time_acc,
+                    "interpolation": "LINEAR",
+                    "output": trans_acc
+                }));
+                channels.push(json!({
+                    "sampler": trans_sampler,
+                    "target": { "node": tr.node_index, "path": "translation" }
+                }));
             }
-            let trans_bv = buffer_views.len();
-            buffer_views.push(json!({
-                "buffer": 0,
-                "byteOffset": trans_off,
-                "byteLength": bin.len() - trans_off
-            }));
-            let trans_acc = accessors.len();
-            accessors.push(json!({
-                "bufferView": trans_bv,
-                "componentType": 5126,
-                "count": tr.translations.len(),
-                "type": "VEC3"
-            }));
-            let trans_sampler = samplers.len();
-            samplers.push(json!({
-                "input": time_acc,
-                "interpolation": "LINEAR",
-                "output": trans_acc
-            }));
-            channels.push(json!({
-                "sampler": trans_sampler,
-                "target": { "node": tr.node_index, "path": "translation" }
-            }));
 
-            // Rotation channel (`VEC4` unit quaternion)
-            let rot_off = bin.len();
-            for q in &tr.rotations {
-                for c in q {
-                    bin.extend_from_slice(&c.to_le_bytes());
+            if tr.rotations.len() == sample_times.len() {
+                let rot_off = bin.len();
+                for q in &tr.rotations {
+                    for c in q {
+                        bin.extend_from_slice(&c.to_le_bytes());
+                    }
                 }
+                let rot_bv = buffer_views.len();
+                buffer_views.push(json!({
+                    "buffer": 0,
+                    "byteOffset": rot_off,
+                    "byteLength": bin.len() - rot_off
+                }));
+                let rot_acc = accessors.len();
+                accessors.push(json!({
+                    "bufferView": rot_bv,
+                    "componentType": 5126,
+                    "count": tr.rotations.len(),
+                    "type": "VEC4"
+                }));
+                let rot_sampler = samplers.len();
+                samplers.push(json!({
+                    "input": time_acc,
+                    "interpolation": "LINEAR",
+                    "output": rot_acc
+                }));
+                channels.push(json!({
+                    "sampler": rot_sampler,
+                    "target": { "node": tr.node_index, "path": "rotation" }
+                }));
             }
-            let rot_bv = buffer_views.len();
-            buffer_views.push(json!({
-                "buffer": 0,
-                "byteOffset": rot_off,
-                "byteLength": bin.len() - rot_off
-            }));
-            let rot_acc = accessors.len();
-            accessors.push(json!({
-                "bufferView": rot_bv,
-                "componentType": 5126,
-                "count": tr.rotations.len(),
-                "type": "VEC4"
-            }));
-            let rot_sampler = samplers.len();
-            samplers.push(json!({
-                "input": time_acc,
-                "interpolation": "LINEAR",
-                "output": rot_acc
-            }));
-            channels.push(json!({
-                "sampler": rot_sampler,
-                "target": { "node": tr.node_index, "path": "rotation" }
-            }));
 
-            // Optional Scale channel (`VEC3`)
             if tr.emit_scale && tr.scales.len() == sample_times.len() {
                 let sc_off = bin.len();
                 for s in &tr.scales {
@@ -468,11 +709,47 @@ pub(crate) fn write_animated_scene_to_glb(
                     "target": { "node": tr.node_index, "path": "scale" }
                 }));
             }
+
+            if tr.morph_weights.len() == sample_times.len()
+                && tr.morph_weights.first().is_some_and(|w| !w.is_empty())
+            {
+                let w_off = bin.len();
+                let mut total_scalars = 0usize;
+                for frame_w in &tr.morph_weights {
+                    for &w in frame_w {
+                        bin.extend_from_slice(&w.to_le_bytes());
+                        total_scalars += 1;
+                    }
+                }
+                let w_bv = buffer_views.len();
+                buffer_views.push(json!({
+                    "buffer": 0,
+                    "byteOffset": w_off,
+                    "byteLength": bin.len() - w_off
+                }));
+                let w_acc = accessors.len();
+                accessors.push(json!({
+                    "bufferView": w_bv,
+                    "componentType": 5126,
+                    "count": total_scalars,
+                    "type": "SCALAR"
+                }));
+                let w_sampler = samplers.len();
+                samplers.push(json!({
+                    "input": time_acc,
+                    "interpolation": "LINEAR",
+                    "output": w_acc
+                }));
+                channels.push(json!({
+                    "sampler": w_sampler,
+                    "target": { "node": tr.node_index, "path": "weights" }
+                }));
+            }
         }
 
         if !channels.is_empty() {
             animations.push(json!({
-                "name": "StudioAnimation",
+                "name": clip.name,
                 "channels": channels,
                 "samplers": samplers
             }));
@@ -497,6 +774,9 @@ pub(crate) fn write_animated_scene_to_glb(
         "bufferViews": buffer_views,
         "buffers": [{ "byteLength": bin.len() }]
     });
+    if !skins.is_empty() {
+        gltf_json["skins"] = json!(skins);
+    }
     if !animations.is_empty() {
         gltf_json["animations"] = json!(animations);
     }
@@ -1157,6 +1437,335 @@ pub fn import_glb_bytes(bytes: &[u8]) -> ZStudioResult<RawMesh> {
             }
             out.indices.push([base_v + a, base_v + b, base_v + c]);
         }
+    }
+    Ok(out)
+}
+
+fn unpack_glb_chunks(bytes: &[u8]) -> ZStudioResult<(Value, &[u8])> {
+    if bytes.len() < 20 || &bytes[0..4] != b"glTF" {
+        return Err(ZStudioError::invalid_arg(
+            "invalid GLB header (expected `glTF` magic)",
+            "Pass a valid glTF 2.0 `.glb` binary buffer.",
+        ));
+    }
+    let mut cursor = 12usize;
+    let mut json_slice: Option<&[u8]> = None;
+    let mut bin_slice: Option<&[u8]> = None;
+    while cursor + 8 <= bytes.len() {
+        let chunk_len = read_u32_le(bytes, cursor).unwrap_or(0) as usize;
+        let chunk_type = read_u32_le(bytes, cursor + 4).unwrap_or(0);
+        let start = cursor + 8;
+        let end = start.saturating_add(chunk_len).min(bytes.len());
+        match chunk_type {
+            0x4E4F_534A => json_slice = Some(&bytes[start..end]),
+            0x004E_4942 => bin_slice = Some(&bytes[start..end]),
+            _ => {}
+        }
+        cursor = end;
+    }
+    let j_bytes = json_slice.ok_or_else(|| {
+        ZStudioError::invalid_arg("GLB missing JSON chunk", "Ensure the `.glb` is complete.")
+    })?;
+    let root: Value = serde_json::from_slice(j_bytes).map_err(|e| {
+        ZStudioError::invalid_arg(format!("GLB JSON parse failed: {e}"), "Check GLB file integrity.")
+    })?;
+    Ok((root, bin_slice.unwrap_or(&[])))
+}
+
+fn read_gltf_accessor_f32_flat(
+    accessors: &[Value],
+    buffer_views: &[Value],
+    bin: &[u8],
+    acc_idx: usize,
+) -> Option<(Vec<f32>, usize)> {
+    let acc = accessors.get(acc_idx)?;
+    let bv_idx = acc["bufferView"].as_u64()? as usize;
+    let bv = buffer_views.get(bv_idx)?;
+    let base_off = bv["byteOffset"].as_u64().unwrap_or(0) as usize
+        + acc["byteOffset"].as_u64().unwrap_or(0) as usize;
+    let count = acc["count"].as_u64()? as usize;
+    let comp_type = acc["componentType"].as_u64()? as u32;
+    let normalized = acc["normalized"].as_bool().unwrap_or(false);
+    let num_comps: usize = match acc["type"].as_str().unwrap_or("SCALAR") {
+        "SCALAR" => 1,
+        "VEC2" => 2,
+        "VEC3" => 3,
+        "VEC4" => 4,
+        "MAT4" => 16,
+        _ => return None,
+    };
+    let comp_bytes: usize = match comp_type {
+        5120 | 5121 => 1,
+        5122 | 5123 => 2,
+        5125 | 5126 => 4,
+        _ => return None,
+    };
+    let stride = bv["byteStride"]
+        .as_u64()
+        .map(|s| s as usize)
+        .filter(|&s| s > 0)
+        .unwrap_or(comp_bytes * num_comps);
+
+    let mut out = Vec::with_capacity(count * num_comps);
+    for i in 0..count {
+        let elem = base_off + i * stride;
+        for c in 0..num_comps {
+            let off = elem + c * comp_bytes;
+            let val = match comp_type {
+                5126 => read_f32_le(bin, off).unwrap_or(0.0),
+                5121 => {
+                    let b = f32::from(bin.get(off).copied().unwrap_or(0));
+                    if normalized { b / 255.0 } else { b }
+                }
+                5123 => {
+                    let u = f32::from(read_u16_le(bin, off).unwrap_or(0));
+                    if normalized { u / 65535.0 } else { u }
+                }
+                5120 => {
+                    let s = f32::from(bin.get(off).copied().unwrap_or(0) as i8);
+                    if normalized { (s / 127.0).max(-1.0) } else { s }
+                }
+                5122 => {
+                    let s = f32::from(read_u16_le(bin, off).unwrap_or(0) as i16);
+                    if normalized { (s / 32767.0).max(-1.0) } else { s }
+                }
+                5125 => read_u32_le(bin, off).unwrap_or(0) as f32,
+                _ => 0.0,
+            };
+            out.push(val);
+        }
+    }
+    Some((out, num_comps))
+}
+
+/// Imports all glTF 2.0 `animations[]` clips (`LINEAR`, `STEP`, `CUBICSPLINE` across translation,
+/// rotation, scale, and morph weights) directly into native `AnimationClip3D` structs!
+pub fn import_glb_animations(bytes: &[u8]) -> ZStudioResult<Vec<AnimationClip3D>> {
+    let (root, bin) = unpack_glb_chunks(bytes)?;
+    let accessors = root["accessors"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let buffer_views = root["bufferViews"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let nodes = root["nodes"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let anims = root["animations"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+
+    let mut out_clips = Vec::new();
+    for (ai, anim) in anims.iter().take(MAX_3D_ANIMATION_CLIPS).enumerate() {
+        let clip_name = anim["name"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| format!("clip_{ai}"));
+        let samplers = anim["samplers"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let channels = anim["channels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+
+        let mut tracks = Vec::new();
+        let mut max_dur = 0.0_f32;
+
+        for ch in channels {
+            let Some(node_idx) = ch["target"]["node"].as_u64().map(|v| v as usize) else {
+                continue;
+            };
+            let Some(sampler_idx) = ch["sampler"].as_u64().map(|v| v as usize) else {
+                continue;
+            };
+            let Some(sampler) = samplers.get(sampler_idx) else {
+                continue;
+            };
+            let property = match ch["target"]["path"].as_str().unwrap_or("") {
+                "translation" => AnimationTargetProperty3D::Translation,
+                "rotation" => AnimationTargetProperty3D::Rotation,
+                "scale" => AnimationTargetProperty3D::Scale,
+                "weights" => AnimationTargetProperty3D::MorphWeights,
+                _ => continue,
+            };
+            let Some(in_acc) = sampler["input"].as_u64().map(|v| v as usize) else {
+                continue;
+            };
+            let Some(out_acc) = sampler["output"].as_u64().map(|v| v as usize) else {
+                continue;
+            };
+            let Some((times, _)) = read_gltf_accessor_f32_flat(accessors, buffer_views, bin, in_acc)
+            else {
+                continue;
+            };
+            let Some((values, raw_comps)) =
+                read_gltf_accessor_f32_flat(accessors, buffer_views, bin, out_acc)
+            else {
+                continue;
+            };
+            if times.is_empty() {
+                continue;
+            }
+            let interp = match sampler["interpolation"].as_str().unwrap_or("LINEAR") {
+                "STEP" => KeyframeInterpolation3D::Step,
+                "CUBICSPLINE" => KeyframeInterpolation3D::CubicSpline,
+                _ => KeyframeInterpolation3D::Linear,
+            };
+
+            let k_count = times.len();
+            let stride = if matches!(property, AnimationTargetProperty3D::MorphWeights) {
+                let div = if matches!(interp, KeyframeInterpolation3D::CubicSpline) {
+                    k_count * 3
+                } else {
+                    k_count
+                };
+                (values.len() / div.max(1)).max(1)
+            } else {
+                raw_comps
+            };
+
+            let mut keyframes = Vec::with_capacity(k_count);
+            for ki in 0..k_count {
+                let t = times[ki];
+                max_dur = max_dur.max(t);
+                if matches!(interp, KeyframeInterpolation3D::CubicSpline) {
+                    let block = stride * 3;
+                    let base = ki * block;
+                    if base + block > values.len() {
+                        break;
+                    }
+                    keyframes.push(TrackKeyframe3D {
+                        time_sec: t,
+                        in_tangent: Some(values[base..base + stride].to_vec()),
+                        value: values[base + stride..base + 2 * stride].to_vec(),
+                        out_tangent: Some(values[base + 2 * stride..base + block].to_vec()),
+                        easing: Easing3D::Linear,
+                    });
+                } else {
+                    let base = ki * stride;
+                    if base + stride > values.len() {
+                        break;
+                    }
+                    keyframes.push(TrackKeyframe3D {
+                        time_sec: t,
+                        value: values[base..base + stride].to_vec(),
+                        in_tangent: None,
+                        out_tangent: None,
+                        easing: Easing3D::Linear,
+                    });
+                }
+            }
+
+            if !keyframes.is_empty() {
+                let target_name = nodes
+                    .get(node_idx)
+                    .and_then(|n| n["name"].as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| format!("node_{node_idx}"));
+                tracks.push(AnimationTrack3D {
+                    target: target_name,
+                    property,
+                    interpolation: interp,
+                    keyframes,
+                });
+            }
+        }
+
+        if !tracks.is_empty() {
+            out_clips.push(AnimationClip3D {
+                name: clip_name,
+                duration_sec: max_dur,
+                loop_mode: LoopMode3D::Loop,
+                tracks,
+            });
+        }
+    }
+    Ok(out_clips)
+}
+
+/// Imports all glTF 2.0 `skins[]` skeletons (joint hierarchy, rest TRS, and `inverseBindMatrices`)
+/// into native `Skeleton3D` structures!
+pub fn import_glb_skeletons(bytes: &[u8]) -> ZStudioResult<Vec<Skeleton3D>> {
+    let (root, bin) = unpack_glb_chunks(bytes)?;
+    let accessors = root["accessors"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let buffer_views = root["bufferViews"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let nodes = root["nodes"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let skins = root["skins"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+
+    // Build reverse parent map across glTF nodes
+    let mut node_parent = std::collections::HashMap::<usize, usize>::new();
+    for (ni, node) in nodes.iter().enumerate() {
+        if let Some(children) = node["children"].as_array() {
+            for ch in children {
+                if let Some(ci) = ch.as_u64().map(|v| v as usize) {
+                    node_parent.insert(ci, ni);
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for (si, skin) in skins.iter().enumerate() {
+        let Some(joints_arr) = skin["joints"].as_array() else {
+            continue;
+        };
+        let joint_node_ids: Vec<usize> = joints_arr
+            .iter()
+            .take(MAX_3D_BONES)
+            .filter_map(|v| v.as_u64().map(|u| u as usize))
+            .collect();
+        if joint_node_ids.is_empty() {
+            continue;
+        }
+        let node_to_bone: std::collections::HashMap<usize, usize> = joint_node_ids
+            .iter()
+            .enumerate()
+            .map(|(bi, &ni)| (ni, bi))
+            .collect();
+
+        let mut bones = Vec::with_capacity(joint_node_ids.len());
+        for (bi, &ni) in joint_node_ids.iter().enumerate() {
+            let node = nodes.get(ni);
+            let name = node
+                .and_then(|n| n["name"].as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| format!("bone_{bi}"));
+            let parent = node_parent
+                .get(&ni)
+                .and_then(|pni| node_to_bone.get(pni).copied());
+            let (t, _q, s) = node
+                .map(parse_gltf_node_matrix)
+                .unwrap_or(Mat4::IDENTITY)
+                .decompose_trs();
+            bones.push(Bone3D {
+                name,
+                parent,
+                rest_position: t.to_array(),
+                rest_scale: s.to_array(),
+                ..Default::default()
+            });
+        }
+
+        let mut inv_binds = Vec::new();
+        if let Some(ibm_acc) = skin["inverseBindMatrices"].as_u64().map(|v| v as usize)
+            && let Some((flat, comps)) =
+                read_gltf_accessor_f32_flat(accessors, buffer_views, bin, ibm_acc)
+            && comps == 16
+        {
+            for chunk in flat.chunks_exact(16).take(bones.len()) {
+                let mut arr = [0.0_f32; 16];
+                arr.copy_from_slice(chunk);
+                inv_binds.push(arr);
+            }
+        }
+
+        out.push(Skeleton3D {
+            name: skin["name"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| format!("skin_{si}")),
+            bones,
+            inverse_bind_matrices: inv_binds,
+            ik_chains: Vec::new(),
+        });
     }
     Ok(out)
 }

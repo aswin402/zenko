@@ -22,6 +22,7 @@ use super::postfx::{
     apply_dual_kawase_bloom, apply_gtao, apply_silhouette_outline, interleaved_gradient_noise,
     tonemap_and_downsample_rgba8,
 };
+use super::scene_extras::point_clipped_by_planes;
 use super::uv_unwrap::compute_mikktspace_tangents;
 use super::{
     FlattenedScene3D, ResolvedCamera, ResolvedLight, ResolvedMaterial3D, Scene3DSpec,
@@ -1565,50 +1566,68 @@ fn render_tiled_raster(
                                                 .scale(k0)
                                                 .add(st.wp[1].scale(k1))
                                                 .add(st.wp[2].scale(k2));
-                                            let wn = st.wn[0]
-                                                .scale(k0)
-                                                .add(st.wn[1].scale(k1))
-                                                .add(st.wn[2].scale(k2))
-                                                .scale(st.n_sign)
-                                                .normalize();
-                                            let wt = [
-                                                st.wt[0][0] * k0 + st.wt[1][0] * k1 + st.wt[2][0] * k2,
-                                                st.wt[0][1] * k0 + st.wt[1][1] * k1 + st.wt[2][1] * k2,
-                                                st.wt[0][2] * k0 + st.wt[1][2] * k1 + st.wt[2][2] * k2,
-                                                st.wt[0][3],
-                                            ];
-                                            let uv = Vec2::new(
-                                                st.uv[0].x * k0 + st.uv[1].x * k1 + st.uv[2].x * k2,
-                                                st.uv[0].y * k0 + st.uv[1].y * k1 + st.uv[2].y * k2,
-                                            );
-                                            let view_dir = cam.eye.sub(wp).normalize();
-                                            let (shaded, eff_alpha) = shade_fragment_full(
-                                                sctx,
-                                                mat,
-                                                wp,
-                                                wn,
-                                                wt,
-                                                uv,
-                                                view_dir,
-                                                gx as u32,
-                                                gy as u32,
-                                                true,
-                                            );
+                                            if spec.clipping_planes.is_empty()
+                                                || !point_clipped_by_planes(
+                                                    wp,
+                                                    &spec.clipping_planes,
+                                                )
+                                            {
+                                                let wn = st.wn[0]
+                                                    .scale(k0)
+                                                    .add(st.wn[1].scale(k1))
+                                                    .add(st.wn[2].scale(k2))
+                                                    .scale(st.n_sign)
+                                                    .normalize();
+                                                let wt = [
+                                                    st.wt[0][0] * k0
+                                                        + st.wt[1][0] * k1
+                                                        + st.wt[2][0] * k2,
+                                                    st.wt[0][1] * k0
+                                                        + st.wt[1][1] * k1
+                                                        + st.wt[2][1] * k2,
+                                                    st.wt[0][2] * k0
+                                                        + st.wt[1][2] * k1
+                                                        + st.wt[2][2] * k2,
+                                                    st.wt[0][3],
+                                                ];
+                                                let uv = Vec2::new(
+                                                    st.uv[0].x * k0
+                                                        + st.uv[1].x * k1
+                                                        + st.uv[2].x * k2,
+                                                    st.uv[0].y * k0
+                                                        + st.uv[1].y * k1
+                                                        + st.uv[2].y * k2,
+                                                );
+                                                let view_dir = cam.eye.sub(wp).normalize();
+                                                let (shaded, eff_alpha) = shade_fragment_full(
+                                                    sctx,
+                                                    mat,
+                                                    wp,
+                                                    wn,
+                                                    wt,
+                                                    uv,
+                                                    view_dir,
+                                                    gx as u32,
+                                                    gy as u32,
+                                                    true,
+                                                );
 
-                                            if eff_alpha <= 1e-4 {
-                                                // Discarded cutout (`alpha_cutoff`) or unshadowed `shadow_catcher`
-                                            } else if st.is_translucent {
-                                                let op = eff_alpha.clamp(0.0, 1.0);
-                                                t_hdr[tidx] =
-                                                    t_hdr[tidx].scale(1.0 - op).add(shaded.scale(op));
-                                                t_alpha[tidx] =
-                                                    (t_alpha[tidx] + op * (1.0 - t_alpha[tidx]))
+                                                if eff_alpha <= 1e-4 {
+                                                    // Discarded cutout (`alpha_cutoff`) or unshadowed `shadow_catcher`
+                                                } else if st.is_translucent {
+                                                    let op = eff_alpha.clamp(0.0, 1.0);
+                                                    t_hdr[tidx] = t_hdr[tidx]
+                                                        .scale(1.0 - op)
+                                                        .add(shaded.scale(op));
+                                                    t_alpha[tidx] = (t_alpha[tidx]
+                                                        + op * (1.0 - t_alpha[tidx]))
                                                         .clamp(0.0, 1.0);
-                                            } else {
-                                                t_depth[tidx] = z;
-                                                t_hdr[tidx] = shaded;
-                                                t_alpha[tidx] = 1.0;
-                                                t_nbuf[tidx] = wn;
+                                                } else {
+                                                    t_depth[tidx] = z;
+                                                    t_hdr[tidx] = shaded;
+                                                    t_alpha[tidx] = 1.0;
+                                                    t_nbuf[tidx] = wn;
+                                                }
                                             }
                                         }
                                     }

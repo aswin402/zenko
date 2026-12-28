@@ -15,6 +15,9 @@ use super::cad_ops::{
 use super::csg_exact::boolean_csg_exact;
 use super::io::{decode_base64_bytes, import_glb_bytes, import_obj_str, import_stl_bytes};
 use super::math::{Vec2, Vec3, rotate_around_axis};
+use super::scene_extras::{
+    build_fat_line2_mesh, build_heightfield_mesh, build_points_cloud_mesh, build_torus_knot_mesh,
+};
 use super::sdf::{
     BooleanOp3D, SdfNode3D, estimate_sdf_bounds, eval_sdf_node, polygonize_sdf_surface_nets,
 };
@@ -142,10 +145,11 @@ pub fn build_primitive_mesh(prim: &Primitive3D) -> RawMesh {
         } => build_plane_mesh(*width, *depth, *subdivisions),
         Primitive3D::Extrude2d {
             points,
+            holes,
             svg_path,
             depth,
             bevel,
-        } => build_extrude2d_mesh(points, svg_path.as_deref(), *depth, *bevel),
+        } => build_extrude2d_mesh(points, holes, svg_path.as_deref(), *depth, *bevel),
         Primitive3D::Lathe { profile, segments } => build_lathe_mesh(profile, *segments),
         Primitive3D::Tube {
             path,
@@ -236,6 +240,47 @@ pub fn build_primitive_mesh(prim: &Primitive3D) -> RawMesh {
             let raw = build_primitive_mesh(base);
             apply_mesh_ops(raw, ops)
         }
+        Primitive3D::TorusKnot {
+            radius,
+            tube,
+            p,
+            q,
+            tubular_segments,
+            radial_segments,
+        } => build_torus_knot_mesh(*radius, *tube, *p, *q, *tubular_segments, *radial_segments),
+        Primitive3D::Heightfield {
+            width,
+            depth,
+            subdivisions_x,
+            subdivisions_z,
+            height_scale,
+            noise_freq,
+            octaves,
+            seed,
+            heights,
+        } => build_heightfield_mesh(
+            *width,
+            *depth,
+            *subdivisions_x,
+            *subdivisions_z,
+            *height_scale,
+            *noise_freq,
+            *octaves,
+            *seed,
+            heights.as_deref(),
+        ),
+        Primitive3D::Points {
+            positions,
+            size,
+            shape,
+        } => build_points_cloud_mesh(positions, *size, *shape),
+        Primitive3D::Line2 {
+            points,
+            width,
+            closed,
+            smooth_catmull_rom,
+            subdivisions,
+        } => build_fat_line2_mesh(points, *width, *closed, *smooth_catmull_rom, *subdivisions),
     }
 }
 
@@ -1386,6 +1431,7 @@ fn ear_clip_polygon_2d(pts: &[[f32; 2]]) -> Vec<[usize; 3]> {
 
 fn build_extrude2d_mesh(
     points: &[[f32; 2]],
+    holes: &[Vec<[f32; 2]>],
     svg_path: Option<&str>,
     depth: f32,
     bevel: f32,
@@ -1408,6 +1454,79 @@ fn build_extrude2d_mesh(
 
     let half_d = depth.abs().max(0.02) * 0.5;
     let bev = bevel.clamp(0.0, half_d * 0.45);
+
+    // When explicit 2D holes are supplied, bridge them cleanly using Eberly hole-bridging!
+    let mut clean_holes: Vec<Vec<[f32; 2]>> = holes
+        .iter()
+        .filter_map(|h| {
+            let mut ring = h.clone();
+            clean_contour_2d(&mut ring);
+            if ring.len() < 3 || polygon_signed_area_2d(&ring).abs() <= 1e-6 {
+                return None;
+            }
+            if polygon_signed_area_2d(&ring) > 0.0 {
+                ring.reverse(); // Holes must be CW for inward walls & Eberly bridging
+            }
+            Some(ring)
+        })
+        .collect();
+
+    if !clean_holes.is_empty() {
+        let mut mesh = RawMesh::default();
+        let (min_x, max_x, min_y, max_y) = poly.iter().fold(
+            (
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+            ),
+            |acc, p| {
+                (
+                    acc.0.min(p[0]),
+                    acc.1.max(p[0]),
+                    acc.2.min(p[1]),
+                    acc.3.max(p[1]),
+                )
+            },
+        );
+        let span_x = (max_x - min_x).max(1e-4);
+        let span_y = (max_y - min_y).max(1e-4);
+
+        emit_extruded_wall(&mut mesh, &poly, half_d, bev);
+        for hole in &clean_holes {
+            emit_extruded_wall(&mut mesh, hole, half_d, 0.0);
+        }
+        let merged = merge_polygon_with_holes(poly, &mut clean_holes);
+        let cap_tris = ear_clip_polygon_2d(&merged);
+
+        let f_base = mesh.vertices.len() as u32;
+        let front_n = Vec3::new(0.0, 0.0, 1.0);
+        for p in &merged {
+            mesh.push_vert(
+                Vec3::new(p[0], p[1], half_d),
+                front_n,
+                Vec2::new((p[0] - min_x) / span_x, (p[1] - min_y) / span_y),
+            );
+        }
+        for &[a, b, c] in &cap_tris {
+            mesh.push_tri(f_base + a as u32, f_base + b as u32, f_base + c as u32);
+        }
+
+        let b_base = mesh.vertices.len() as u32;
+        let back_n = Vec3::new(0.0, 0.0, -1.0);
+        for p in &merged {
+            mesh.push_vert(
+                Vec3::new(p[0], p[1], -half_d),
+                back_n,
+                Vec2::new(1.0 - (p[0] - min_x) / span_x, (p[1] - min_y) / span_y),
+            );
+        }
+        for &[a, b, c] in &cap_tris {
+            mesh.push_tri(b_base + a as u32, b_base + c as u32, b_base + b as u32);
+        }
+        return mesh;
+    }
+
     let cap_tris = ear_clip_polygon_2d(&poly);
     let mut mesh = RawMesh::default();
 
@@ -1517,7 +1636,7 @@ fn build_gear_mesh(teeth: u16, module: f32, thickness: f32, bore_radius: f32) ->
     }
 
     if bore_r <= 1e-4 {
-        return build_extrude2d_mesh(&outer_pts, None, thickness, (thickness * 0.08).min(m * 0.2));
+        return build_extrude2d_mesh(&outer_pts, &[], None, thickness, (thickness * 0.08).min(m * 0.2));
     }
 
     let n = outer_pts.len();

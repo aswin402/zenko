@@ -26,6 +26,8 @@ pub mod math;
 pub mod pbr_extra;
 pub(crate) mod postfx;
 pub(crate) mod raster;
+pub mod rigging;
+pub mod scene_extras;
 pub mod sdf;
 pub mod session;
 pub mod uv_unwrap;
@@ -47,9 +49,24 @@ pub use invariants::{
     PartFeatureReport, SectionSliceReport, SymmetryReport, WallThicknessStats,
     analyze_part_features, compute_part_clearance, lint_assembly, section_slice_mesh,
 };
-pub use io::{import_glb_bytes, import_obj_str, import_stl_bytes};
+pub use io::{
+    import_glb_animations, import_glb_bytes, import_glb_skeletons, import_obj_str, import_stl_bytes,
+};
 pub use math::{Mat4, Vec2, Vec3, eval_catmull_rom_3d};
 pub use pbr_extra::Texture2D;
+pub use rigging::{
+    AnimationClip3D, AnimationTargetProperty3D, AnimationTrack3D, Bone3D, IkChain3D,
+    KeyframeInterpolation3D, MixerAction3D, MixerFrameState, MorphTarget3D, Skeleton3D,
+    SkinVertexInfluence, TrackKeyframe3D, apply_linear_blend_skinning, apply_morph_targets,
+    compute_automatic_bone_weights, evaluate_animation_mixer, evaluate_skeleton_skin_matrices,
+    quat_from_unit_vectors, quat_mul, quat_normalize, quat_slerp,
+};
+pub use scene_extras::{
+    ClippingPlane3D, Decal3D, InstanceTransform3D, LodLevel3D, PointShape3D, ScatterConfig3D,
+    apply_lod_if_needed, build_fat_line2_mesh, build_heightfield_mesh, build_points_cloud_mesh,
+    build_projected_decal_mesh, build_torus_knot_mesh, generate_scatter_instances,
+    point_clipped_by_planes,
+};
 pub use sdf::{BooleanOp3D, SdfNode3D};
 pub use session::{Scene3DObserveDelta, Scene3DSessionStore, Scene3DTxOp, TransactionalScene3D};
 pub use uv_unwrap::{compute_mikktspace_tangents, unwrap_lscm_in_place};
@@ -68,9 +85,10 @@ use constants::{
 use environment::PmremCubemap;
 use geometry::{Vertex3D, build_plane_mesh, build_primitive_mesh};
 use io::{
-    GlbNodeRestTrs, GlbNodeTrack, decode_base64_bytes, import_glb_scene_parts,
-    write_animated_scene_to_glb, write_scene_to_glb, write_scene_to_obj, write_scene_to_stl,
+    GlbExportClip, GlbMeshExtras, GlbNodeRestTrs, GlbNodeTrack, decode_base64_bytes,
+    import_glb_scene_parts, write_full_scene_to_glb, write_scene_to_obj, write_scene_to_stl,
 };
+use rigging::{TargetTransformOverride, eval_keyframe_quat_slerp, eval_keyframe_vec3_sl};
 use math::{resolve_linear_rgb, rotate_around_axis};
 use raster::{ShadowMap, render_single_view};
 use serde::{Deserialize, Serialize};
@@ -614,6 +632,9 @@ pub enum Primitive3D {
     Extrude2d {
         #[serde(default)]
         points: Vec<[f32; 2]>,
+        /// Optional inner 2D cutout holes bridged via Eberly hole-bridging triangulation.
+        #[serde(default)]
+        holes: Vec<Vec<[f32; 2]>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         svg_path: Option<String>,
         #[serde(default = "default_half")]
@@ -758,7 +779,72 @@ pub enum Primitive3D {
         base: Box<Primitive3D>,
         ops: Vec<MeshOp3D>,
     },
+    /// Three.js `TorusKnotGeometry` Frenet-frame procedural `(p, q)` knot.
+    TorusKnot {
+        #[serde(default = "default_one")]
+        radius: f32,
+        #[serde(default = "default_torus_minor")]
+        tube: f32,
+        #[serde(default = "default_knot_p")]
+        p: u16,
+        #[serde(default = "default_knot_q")]
+        q: u16,
+        #[serde(default = "default_knot_tub_seg")]
+        tubular_segments: u16,
+        #[serde(default = "default_torus_rad_seg")]
+        radial_segments: u16,
+    },
+    /// Three.js terrain heightfield mesh from explicit `heights` grid or multi-octave FBM noise.
+    Heightfield {
+        #[serde(default = "default_plane_size")]
+        width: f32,
+        #[serde(default = "default_plane_size")]
+        depth: f32,
+        #[serde(default = "default_hf_sub")]
+        subdivisions_x: u16,
+        #[serde(default = "default_hf_sub")]
+        subdivisions_z: u16,
+        #[serde(default = "default_one")]
+        height_scale: f32,
+        #[serde(default = "default_half")]
+        noise_freq: f32,
+        #[serde(default = "default_hf_oct")]
+        octaves: u8,
+        #[serde(default = "default_hf_seed")]
+        seed: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heights: Option<Vec<f32>>,
+    },
+    /// Three.js `Points` / 3D particle cloud geometry.
+    Points {
+        positions: Vec<[f32; 3]>,
+        #[serde(default = "default_point_size")]
+        size: f32,
+        #[serde(default)]
+        shape: PointShape3D,
+    },
+    /// Three.js `Line2` / fat 3D spline ribbon curve with optional Catmull-Rom smoothing.
+    Line2 {
+        points: Vec<[f32; 3]>,
+        #[serde(default = "default_line2_width")]
+        width: f32,
+        #[serde(default)]
+        closed: bool,
+        #[serde(default = "default_true")]
+        smooth_catmull_rom: bool,
+        #[serde(default = "default_tube_seg")]
+        subdivisions: u16,
+    },
 }
+
+fn default_knot_p() -> u16 { 2 }
+fn default_knot_q() -> u16 { 3 }
+fn default_knot_tub_seg() -> u16 { 96 }
+fn default_hf_sub() -> u16 { 32 }
+fn default_hf_oct() -> u8 { 4 }
+fn default_hf_seed() -> u32 { 7 }
+fn default_point_size() -> f32 { 0.08 }
+fn default_line2_width() -> f32 { 0.04 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LinearPattern3D {
@@ -877,18 +963,27 @@ impl PartMatchMode3D {
     }
 }
 
-/// Declarative keyframe stop on an `Object3D` or `PartAnimation3D` timeline.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Declarative keyframe stop on an `Object3D`, `Bone3D`, or `PartAnimation3D` timeline.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Keyframe3D {
     pub time_sec: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<[f32; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation_deg: Option<[f32; 3]>,
+    /// Optional explicit `[x, y, z, w]` unit quaternion for gimbal-free SLERP interpolation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_quat: Option<[f32; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<[f32; 3]>,
     #[serde(default)]
     pub easing: Easing3D,
+    #[serde(default)]
+    pub interpolation: KeyframeInterpolation3D,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_tangent: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_tangent: Option<[f32; 3]>,
 }
 
 /// Declarative animation track bound to named parts/nodes (including imported `.glb` sub-meshes!)
@@ -973,6 +1068,26 @@ pub struct Object3D {
     pub pattern_linear: Option<LinearPattern3D>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern_radial: Option<RadialPattern3D>,
+    /// True zero-duplication explicit instance list (`InstancedMesh`) with optional per-instance tints.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instances: Vec<InstanceTransform3D>,
+    /// Deterministic Halton/Poisson procedural scatter (`InstancedMesh` scatter).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scatter: Option<ScatterConfig3D>,
+    /// Optional skeleton rig name referencing `Scene3DSpec.skeletons` for Linear Blend Skinning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skeleton: Option<String>,
+    /// Optional explicit per-vertex 4-bone skin weights (auto-computed if omitted).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skin_weights: Vec<SkinVertexInfluence>,
+    /// Optional blend shapes / morph targets applied prior to skinning & world transforms.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub morph_targets: Vec<MorphTarget3D>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub morph_weights: Vec<f32>,
+    /// Optional distance-driven Level-of-Detail thresholds powered by QEM decimation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lod_levels: Vec<LodLevel3D>,
     #[serde(default = "default_true")]
     pub visible: bool,
     #[serde(default)]
@@ -1021,6 +1136,13 @@ impl Default for Object3D {
             loop_mode: LoopMode3D::Loop,
             pattern_linear: None,
             pattern_radial: None,
+            instances: Vec::new(),
+            scatter: None,
+            skeleton: None,
+            skin_weights: Vec::new(),
+            morph_targets: Vec::new(),
+            morph_weights: Vec::new(),
+            lod_levels: Vec::new(),
             visible: true,
             children: Vec::new(),
         }
@@ -1035,6 +1157,21 @@ pub struct Scene3DSpec {
     /// applied hierarchically in declaration order.
     #[serde(default)]
     pub part_animations: Vec<PartAnimation3D>,
+    /// Hierarchical bone skeletons & live FABRIK IK chains bound by name via `Object3D.skeleton`.
+    #[serde(default)]
+    pub skeletons: Vec<Skeleton3D>,
+    /// Multi-clip Three.js `AnimationClip` definitions (TRS, morph weights, material, light, camera).
+    #[serde(default)]
+    pub clips: Vec<AnimationClip3D>,
+    /// Weighted `AnimationMixer` actions for crossfading and layering `clips`.
+    #[serde(default)]
+    pub mixer_actions: Vec<MixerAction3D>,
+    /// Global cutaway clipping planes enforced in both tiled PBR rasterizer & SAH-BVH raytracer.
+    #[serde(default)]
+    pub clipping_planes: Vec<ClippingPlane3D>,
+    /// Projected `DecalGeometry` stickers clipped cleanly onto target meshes.
+    #[serde(default)]
+    pub decals: Vec<Decal3D>,
     #[serde(default)]
     pub camera: Camera3DSpec,
     #[serde(default)]
@@ -1064,8 +1201,13 @@ pub struct Scene3DSpec {
 
 impl Scene3DSpec {
     pub fn has_animations(&self) -> bool {
-        self.part_animations.iter().any(PartAnimation3D::is_animated)
+        !self.clips.is_empty()
+            || self.part_animations.iter().any(PartAnimation3D::is_animated)
             || self.objects.iter().any(Object3D::has_animations_recursive)
+            || self.skeletons.iter().any(|sk| {
+                sk.bones.iter().any(|b| !b.keyframes.is_empty())
+                    || sk.ik_chains.iter().any(|c| !c.target_keyframes.is_empty())
+            })
     }
 
     pub fn inferred_animation_duration_sec(&self) -> f32 {
@@ -1079,7 +1221,26 @@ impl Scene3DSpec {
             .iter()
             .flat_map(|p| p.keyframes.iter().map(|k| k.time_sec))
             .fold(max_obj, f32::max);
-        if max_part > 0.05 { max_part } else { 4.0 }
+        let max_clip = self
+            .clips
+            .iter()
+            .map(AnimationClip3D::effective_duration)
+            .fold(max_part, f32::max);
+        let max_skel = self
+            .skeletons
+            .iter()
+            .flat_map(|sk| {
+                sk.bones
+                    .iter()
+                    .flat_map(|b| b.keyframes.iter().map(|k| k.time_sec))
+                    .chain(
+                        sk.ik_chains
+                            .iter()
+                            .flat_map(|c| c.target_keyframes.iter().map(|k| k.time_sec)),
+                    )
+            })
+            .fold(max_clip, f32::max);
+        if max_skel > 0.05 { max_skel } else { 4.0 }
     }
 }
 
@@ -1372,11 +1533,16 @@ pub(crate) fn flatten_object_aabb_t0(obj: &Object3D) -> Option<(Vec3, Vec3)> {
     let mut tt = 0usize;
     let mut bmin = Vec3::splat(f32::INFINITY);
     let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+    let empty_mixer = MixerFrameState::default();
+    let empty_skels = std::collections::BTreeMap::new();
     flatten_object_recursive(
         obj,
         Mat4::IDENTITY,
         0.0,
         &[],
+        &empty_mixer,
+        &empty_skels,
+        Vec3::new(3.5, 2.8, 4.2),
         theme,
         0,
         "aabb_probe",
@@ -1408,6 +1574,23 @@ fn flatten_scene3d(
     time_sec: f64,
     theme: &DocumentTheme,
 ) -> ZStudioResult<FlattenedScene3D> {
+    let t = time_sec as f32;
+    let mixer = evaluate_animation_mixer(&spec.clips, &spec.mixer_actions, t);
+    let evaluated_skeletons: std::collections::BTreeMap<&str, (&Skeleton3D, Vec<Mat4>)> = spec
+        .skeletons
+        .iter()
+        .map(|sk| {
+            let mats = evaluate_skeleton_skin_matrices(sk, &mixer, t);
+            (sk.name.as_str(), (sk, mats))
+        })
+        .collect();
+    let cam_eye_hint = spec
+        .camera
+        .position
+        .map(Vec3::from_array)
+        .or(mixer.camera.position)
+        .unwrap_or_else(|| Vec3::new(3.5, 2.8, 4.2));
+
     let mut meshes = Vec::new();
     let mut total_tris = 0usize;
     let mut total_verts = 0usize;
@@ -1418,8 +1601,11 @@ fn flatten_scene3d(
         flatten_object_recursive(
             obj,
             Mat4::IDENTITY,
-            time_sec as f32,
+            t,
             &spec.part_animations,
+            &mixer,
+            &evaluated_skeletons,
+            cam_eye_hint,
             theme,
             0,
             &format!("obj_{idx}"),
@@ -1429,6 +1615,24 @@ fn flatten_scene3d(
             &mut bmin,
             &mut bmax,
         )?;
+    }
+
+    // Project `Decal3D` stickers onto the flattened meshes via OBB Sutherland-Hodgman clipping
+    if !spec.decals.is_empty() {
+        let mut projected_decals = Vec::new();
+        for decal in &spec.decals {
+            let dmat = resolve_material(&decal.material, theme);
+            if let Some(dmesh) = build_projected_decal_mesh(decal, &meshes, dmat) {
+                total_verts += dmesh.vertices.len();
+                total_tris += dmesh.indices.len();
+                for v in &dmesh.vertices {
+                    bmin = bmin.min(v.pos);
+                    bmax = bmax.max(v.pos);
+                }
+                projected_decals.push(dmesh);
+            }
+        }
+        meshes.extend(projected_decals);
     }
 
     if spec.ground_grid {
@@ -1515,37 +1719,6 @@ fn flatten_scene3d(
     })
 }
 
-fn eval_keyframe_channel_vec3(
-    sorted: &[&Keyframe3D],
-    t_wrapped: f32,
-    fallback: Vec3,
-    extract: impl Fn(&Keyframe3D) -> Option<[f32; 3]>,
-) -> Vec3 {
-    let mut prev: Option<(f32, Vec3, Easing3D)> = None;
-    for kf in sorted {
-        let Some(val) = extract(kf) else {
-            continue;
-        };
-        let v = Vec3::from_array(val);
-        if kf.time_sec >= t_wrapped {
-            return match prev {
-                None => v,
-                Some((t0, v0, ease)) => {
-                    let span = kf.time_sec - t0;
-                    if span <= 1e-6 {
-                        v
-                    } else {
-                        let u = ease.apply((t_wrapped - t0) / span);
-                        v0.lerp(v, u)
-                    }
-                }
-            };
-        }
-        prev = Some((kf.time_sec, v, kf.easing));
-    }
-    prev.map(|(_, v, _)| v).unwrap_or(fallback)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn eval_trs_matrix_at(
     base_pos: [f32; 3],
@@ -1560,12 +1733,14 @@ fn eval_trs_matrix_at(
     sway_freq: f32,
     keyframes: &[Keyframe3D],
     loop_mode: LoopMode3D,
+    mixer_override: Option<&TargetTransformOverride>,
     t: f32,
 ) -> Mat4 {
-    let (kf_pos, kf_rot, kf_scale) = if keyframes.is_empty() {
+    let base_quat = Mat4::euler_deg_to_quat(Vec3::from_array(base_rot));
+    let (mut kf_pos, mut kf_quat, mut kf_scale) = if keyframes.is_empty() {
         (
             Vec3::from_array(base_pos),
-            Vec3::from_array(base_rot),
+            base_quat,
             Vec3::from_array(base_scale),
         )
     } else {
@@ -1574,11 +1749,23 @@ fn eval_trs_matrix_at(
         let dur = sorted.last().map(|k| k.time_sec).unwrap_or(0.0);
         let tw = loop_mode.wrap(t, dur);
         (
-            eval_keyframe_channel_vec3(&sorted, tw, Vec3::from_array(base_pos), |k| k.position),
-            eval_keyframe_channel_vec3(&sorted, tw, Vec3::from_array(base_rot), |k| k.rotation_deg),
-            eval_keyframe_channel_vec3(&sorted, tw, Vec3::from_array(base_scale), |k| k.scale),
+            eval_keyframe_vec3_sl(&sorted, tw, Vec3::from_array(base_pos), |k| k.position),
+            eval_keyframe_quat_slerp(&sorted, tw, base_quat),
+            eval_keyframe_vec3_sl(&sorted, tw, Vec3::from_array(base_scale), |k| k.scale),
         )
     };
+
+    if let Some(ov) = mixer_override {
+        if let Some(tp) = ov.translation {
+            kf_pos = tp;
+        }
+        if let Some(rq) = ov.rotation_quat {
+            kf_quat = rq;
+        }
+        if let Some(sc) = ov.scale {
+            kf_scale = sc;
+        }
+    }
 
     let bob_y = if bob_amp.abs() > 1e-5 {
         bob_amp * (TAU * bob_freq * t + bob_phase).sin()
@@ -1587,12 +1774,17 @@ fn eval_trs_matrix_at(
     };
     let sway_phase = (TAU * sway_freq * t + bob_phase).sin();
     let pos = Vec3::new(kf_pos.x, kf_pos.y + bob_y, kf_pos.z);
-    let rot = Vec3::new(
-        kf_rot.x + spin_deg_per_sec[0] * t + sway_deg[0] * sway_phase,
-        kf_rot.y + spin_deg_per_sec[1] * t + sway_deg[1] * sway_phase,
-        kf_rot.z + spin_deg_per_sec[2] * t + sway_deg[2] * sway_phase,
+    let delta_rot = Vec3::new(
+        spin_deg_per_sec[0] * t + sway_deg[0] * sway_phase,
+        spin_deg_per_sec[1] * t + sway_deg[1] * sway_phase,
+        spin_deg_per_sec[2] * t + sway_deg[2] * sway_phase,
     );
-    Mat4::from_trs_pivot(pos, rot, kf_scale, Vec3::from_array(pivot))
+    let final_quat = if delta_rot.len_sq() > 1e-8 {
+        quat_mul(Mat4::euler_deg_to_quat(delta_rot), kf_quat)
+    } else {
+        kf_quat
+    };
+    Mat4::from_trs_quat_pivot(pos, final_quat, kf_scale, Vec3::from_array(pivot))
 }
 
 fn eval_part_animations_matrix(
@@ -1620,6 +1812,7 @@ fn eval_part_animations_matrix(
             pa.sway_freq,
             &pa.keyframes,
             pa.loop_mode,
+            None,
             t,
         );
         if !saw_pivot && Vec3::from_array(pa.pivot).len_sq() > 1e-10 {
@@ -1637,6 +1830,9 @@ fn flatten_object_recursive(
     parent_xform: Mat4,
     t: f32,
     part_anims: &[PartAnimation3D],
+    mixer: &MixerFrameState,
+    skeletons: &std::collections::BTreeMap<&str, (&Skeleton3D, Vec<Mat4>)>,
+    cam_eye_hint: Vec3,
     theme: &DocumentTheme,
     depth: usize,
     fallback_name: &str,
@@ -1655,6 +1851,7 @@ fn flatten_object_recursive(
         });
     }
 
+    let node_name = obj.id.as_deref().unwrap_or(fallback_name);
     let base_local = eval_trs_matrix_at(
         obj.position,
         obj.rotation_deg,
@@ -1668,16 +1865,17 @@ fn flatten_object_recursive(
         obj.sway_freq,
         &obj.keyframes,
         obj.loop_mode,
+        mixer.transforms.get(node_name),
         t,
     );
 
-    let mut instances = Vec::new();
+    let mut instances: Vec<(Mat4, Option<[f32; 3]>)> = Vec::new();
     if let Some(lp) = &obj.pattern_linear {
         let count = lp.count.clamp(1, MAX_3D_PATTERN_COPIES);
         let step = Vec3::from_array(lp.step);
         for k in 0..count {
             let offset = Mat4::from_translation(step.scale(f32::from(k)));
-            instances.push(parent_xform.mul(offset).mul(base_local));
+            instances.push((parent_xform.mul(offset).mul(base_local), None));
         }
     } else if let Some(rp) = &obj.pattern_radial {
         let count = rp.count.clamp(1, MAX_3D_PATTERN_COPIES);
@@ -1697,19 +1895,54 @@ fn flatten_object_recursive(
                     Vec3::new(rp.radius * angle.cos(), rp.radius * angle.sin(), 0.0),
                 ),
             };
-            instances.push(
+            instances.push((
                 parent_xform
                     .mul(Mat4::from_translation(offset_v))
                     .mul(rot_m)
                     .mul(base_local),
+                None,
+            ));
+        }
+    } else if !obj.instances.is_empty() || obj.scatter.is_some() {
+        let base_world = parent_xform.mul(base_local);
+        let scattered = obj
+            .scatter
+            .as_ref()
+            .map(generate_scatter_instances)
+            .unwrap_or_default();
+        for inst in obj.instances.iter().chain(scattered.iter()) {
+            let im = Mat4::from_trs(
+                Vec3::from_array(inst.position),
+                Vec3::from_array(inst.rotation_deg),
+                Vec3::from_array(inst.scale),
             );
+            instances.push((base_world.mul(im), inst.color_tint));
+        }
+        if instances.is_empty() {
+            instances.push((base_world, None));
         }
     } else {
-        instances.push(parent_xform.mul(base_local));
+        instances.push((parent_xform.mul(base_local), None));
     }
 
-    let mat = resolve_material(&obj.material, theme);
-    let node_name = obj.id.as_deref().unwrap_or(fallback_name);
+    let mut mat = resolve_material(&obj.material, theme);
+    if let Some(mov) = mixer.materials.get(node_name) {
+        if let Some(op) = mov.opacity {
+            mat.opacity = op;
+        }
+        if let Some(r) = mov.roughness {
+            mat.roughness = r;
+        }
+        if let Some(m) = mov.metallic {
+            mat.metallic = m;
+        }
+        if let Some(em) = mov.emissive {
+            mat.emissive = em;
+        }
+        if let Some(bc) = mov.base_color {
+            mat.base_color = bc;
+        }
+    }
 
     // Preserve multi-part & multi-material glTF 2.0 `.glb` imports losslessly!
     let imported_glb_parts = match &obj.geometry {
@@ -1726,10 +1959,50 @@ fn flatten_object_recursive(
     let base_mesh = if imported_glb_parts.is_some() {
         None
     } else {
-        obj.geometry.as_ref().map(build_primitive_mesh)
+        obj.geometry.as_ref().map(|geom| {
+            let mut built = build_primitive_mesh(geom);
+            if !obj.morph_targets.is_empty() {
+                let w_ov = mixer
+                    .morph_weights
+                    .get(node_name)
+                    .map(Vec::as_slice)
+                    .or_else(|| {
+                        if obj.morph_weights.is_empty() {
+                            None
+                        } else {
+                            Some(obj.morph_weights.as_slice())
+                        }
+                    });
+                apply_morph_targets(&mut built, &obj.morph_targets, w_ov);
+            }
+            if let Some(ref skel_name) = obj.skeleton
+                && let Some(&(skel, ref skin_mats)) = skeletons.get(skel_name.as_str())
+            {
+                let auto_weights;
+                let weights = if obj.skin_weights.len() == built.vertices.len() {
+                    obj.skin_weights.as_slice()
+                } else {
+                    auto_weights = compute_automatic_bone_weights(&built, skel);
+                    auto_weights.as_slice()
+                };
+                apply_linear_blend_skinning(&mut built, weights, skin_mats);
+            }
+            if !obj.lod_levels.is_empty()
+                && let Some((first_m, _)) = instances.first()
+            {
+                let world_center = first_m.transform_point(Vec3::ZERO);
+                let dist = cam_eye_hint.sub(world_center).length();
+                built = apply_lod_if_needed(built, dist, &obj.lod_levels);
+            }
+            built
+        })
     };
 
-    for (inst_idx, world_m) in instances.into_iter().enumerate() {
+    for (inst_idx, (world_m, tint)) in instances.into_iter().enumerate() {
+        let mut inst_mat = mat.clone();
+        if let Some(c) = tint {
+            inst_mat.base_color = inst_mat.base_color.mul(Vec3::from_array(c)).clamp01();
+        }
         if let Some(ref parts) = imported_glb_parts {
             for (p_idx, part) in parts.iter().enumerate() {
                 if *total_tris + part.mesh.indices.len() > MAX_3D_TRIANGLES {
@@ -1772,7 +2045,7 @@ fn flatten_object_recursive(
                     name: part_name,
                     vertices: world_verts,
                     indices,
-                    material: part.material.clone().unwrap_or_else(|| mat.clone()),
+                    material: part.material.clone().unwrap_or_else(|| inst_mat.clone()),
                 });
             }
         } else if let Some(ref raw) = base_mesh {
@@ -1812,7 +2085,7 @@ fn flatten_object_recursive(
                 name: mesh_name,
                 vertices: world_verts,
                 indices,
-                material: mat.clone(),
+                material: inst_mat,
             });
         }
 
@@ -1822,6 +2095,9 @@ fn flatten_object_recursive(
                 world_m,
                 t,
                 part_anims,
+                mixer,
+                skeletons,
+                cam_eye_hint,
                 theme,
                 depth + 1,
                 &format!("{node_name}_c{c_idx}"),
@@ -2084,15 +2360,54 @@ pub fn render_scene3d_to_rgba8(
     theme: &DocumentTheme,
 ) -> ZStudioResult<(Vec<u8>, Scene3DStats)> {
     let (w, h) = validate_3d_dims(width, height)?;
-    let flattened = flatten_scene3d(spec, time_sec, theme)?;
-    let env = PmremCubemap::build(&spec.environment);
-    let lights = resolve_lights(&spec.lights, &env, theme);
+    let mixer = evaluate_animation_mixer(&spec.clips, &spec.mixer_actions, time_sec as f32);
+    let mut effective_spec = spec.clone();
+    if let Some(fov) = mixer.camera.fov_deg {
+        effective_spec.camera.fov_deg = fov;
+    }
+    if let Some(pos) = mixer.camera.position {
+        effective_spec.camera.position = Some(pos.to_array());
+    }
+    if let Some(tgt) = mixer.camera.target {
+        effective_spec.camera.target = Some(tgt.to_array());
+    }
+    let flattened = flatten_scene3d(&effective_spec, time_sec, theme)?;
+    let env = PmremCubemap::build(&effective_spec.environment);
+    let mut lights = resolve_lights(&effective_spec.lights, &env, theme);
+    if !mixer.light_intensities.is_empty() {
+        for (li, light) in lights.iter_mut().enumerate() {
+            let key = format!("light_{li}");
+            let scale_target = mixer
+                .light_intensities
+                .get(&key)
+                .or_else(|| if li == 0 { mixer.light_intensities.get("key_light") } else { None });
+            if let Some(&new_intensity) = scale_target {
+                match light {
+                    ResolvedLight::Directional { color, .. }
+                    | ResolvedLight::Point { color, .. }
+                    | ResolvedLight::Spot { color, .. }
+                    | ResolvedLight::RectArea { color, .. }
+                    | ResolvedLight::Ambient { color } => {
+                        let cur = color.luminance().max(1e-4);
+                        *color = color.scale(new_intensity / cur);
+                    }
+                    ResolvedLight::Hemisphere { sky, ground } => {
+                        let cur = sky.luminance().max(1e-4);
+                        let fac = new_intensity / cur;
+                        *sky = sky.scale(fac);
+                        *ground = ground.scale(fac);
+                    }
+                }
+            }
+        }
+    }
+    let spec = &effective_spec;
 
     let needs_bvh = matches!(spec.shading, ShadingMode3D::PathTrace)
         || spec.post.raytraced_shadows
         || spec.post.raytraced_reflections
         || spec.post.raytraced_ao;
-    let bvh = needs_bvh.then(|| SceneBvh::build(&flattened.meshes));
+    let bvh = needs_bvh.then(|| SceneBvh::build_with_clipping(&flattened.meshes, &spec.clipping_planes));
 
     let shadow_map = if spec.post.shadows && !spec.post.raytraced_shadows {
         lights.iter().find_map(|l| match l {
@@ -2227,7 +2542,44 @@ pub fn export_scene3d_to_glb(
     theme: &DocumentTheme,
 ) -> ZStudioResult<(Vec<u8>, Scene3DStats)> {
     let flattened = flatten_scene3d(spec, time_sec, theme)?;
-    write_scene_to_glb(&flattened)
+    let mut extras = Vec::with_capacity(flattened.meshes.len());
+    for mesh in &flattened.meshes {
+        let mut ex = GlbMeshExtras::default();
+        if let Some(obj) = find_object_by_id(&spec.objects, &mesh.name) {
+            if !obj.morph_targets.is_empty() {
+                ex.morph_targets = obj.morph_targets.clone();
+                ex.morph_weights = obj.morph_weights.clone();
+            }
+            if let Some(ref skel_name) = obj.skeleton
+                && let Some(sk_idx) = spec.skeletons.iter().position(|s| s.name == *skel_name)
+            {
+                ex.skin_index = Some(sk_idx);
+                let raw_ref = geometry::RawMesh {
+                    vertices: mesh.vertices.clone(),
+                    indices: mesh.indices.clone(),
+                };
+                ex.skin_influences = if obj.skin_weights.len() == mesh.vertices.len() {
+                    obj.skin_weights.clone()
+                } else {
+                    compute_automatic_bone_weights(&raw_ref, &spec.skeletons[sk_idx])
+                };
+            }
+        }
+        extras.push(ex);
+    }
+    write_full_scene_to_glb(&flattened, &[], &extras, &spec.skeletons, &[])
+}
+
+fn find_object_by_id<'a>(objects: &'a [Object3D], id: &str) -> Option<&'a Object3D> {
+    for obj in objects {
+        if obj.id.as_deref() == Some(id) {
+            return Some(obj);
+        }
+        if let Some(found) = find_object_by_id(&obj.children, id) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 struct RestPartRecord {
@@ -2384,6 +2736,7 @@ fn sample_part_transforms_recursive(
         obj.sway_freq,
         &obj.keyframes,
         obj.loop_mode,
+        None,
         t,
     );
     let mut instances = Vec::new();
@@ -2580,6 +2933,7 @@ pub fn export_animated_scene3d_to_glb(
                 rotations,
                 scales,
                 emit_scale,
+                morph_weights: Vec::new(),
             });
         } else {
             let flip_winding = matrix_has_negative_det(m0);
@@ -2632,7 +2986,105 @@ pub fn export_animated_scene3d_to_glb(
         total_vertices: total_verts,
         total_triangles: total_mesh_tris,
     };
-    write_animated_scene_to_glb(&flattened, &rest_trs, &sample_times, &tracks)
+    let mut export_clips = Vec::new();
+    if sample_times.len() >= 2 && !tracks.is_empty() {
+        export_clips.push(GlbExportClip {
+            name: "StudioAnimation".into(),
+            sample_times,
+            tracks,
+        });
+    }
+    for clip in &spec.clips {
+        let c_dur = clip.effective_duration().clamp(0.1, 30.0);
+        let c_steps = ((c_dur * f32::from(eff_fps)).round() as usize).clamp(4, 120);
+        let c_times: Vec<f32> = (0..=c_steps)
+            .map(|k| c_dur * (k as f32) / (c_steps as f32))
+            .collect();
+        let single_act = [MixerAction3D {
+            clip_name: clip.name.clone(),
+            weight: 1.0,
+            time_scale: 1.0,
+            time_offset_sec: 0.0,
+            start_sec: 0.0,
+            fade_in_sec: 0.0,
+            fade_out_sec: 0.0,
+            end_sec: None,
+            enabled: true,
+        }];
+        let mut c_tracks = Vec::new();
+        for (mi, mesh) in flattened.meshes.iter().enumerate() {
+            let has_tr = clip.tracks.iter().any(|tr| tr.target == mesh.name);
+            if !has_tr {
+                continue;
+            }
+            let mut tr_pos = Vec::with_capacity(c_times.len());
+            let mut tr_rot = Vec::with_capacity(c_times.len());
+            let mut tr_scl = Vec::with_capacity(c_times.len());
+            let mut tr_mw = Vec::with_capacity(c_times.len());
+            let mut any_scale = false;
+            let mut any_mw = false;
+            for &ct in &c_times {
+                let mf = evaluate_animation_mixer(std::slice::from_ref(clip), &single_act, ct);
+                let ov = mf.transforms.get(&mesh.name);
+                let p = ov.and_then(|o| o.translation).unwrap_or(Vec3::ZERO);
+                let q = ov.and_then(|o| o.rotation_quat).unwrap_or([0.0, 0.0, 0.0, 1.0]);
+                let s = ov.and_then(|o| o.scale).unwrap_or(Vec3::ONE);
+                if (s.x - 1.0).abs() > 1e-4 || (s.y - 1.0).abs() > 1e-4 || (s.z - 1.0).abs() > 1e-4 {
+                    any_scale = true;
+                }
+                tr_pos.push(p.to_array());
+                tr_rot.push(q);
+                tr_scl.push(s.to_array());
+                if let Some(mw) = mf.morph_weights.get(&mesh.name) {
+                    any_mw = true;
+                    tr_mw.push(mw.clone());
+                } else {
+                    tr_mw.push(Vec::new());
+                }
+            }
+            c_tracks.push(GlbNodeTrack {
+                node_index: mi,
+                translations: tr_pos,
+                rotations: tr_rot,
+                scales: tr_scl,
+                emit_scale: any_scale,
+                morph_weights: if any_mw { tr_mw } else { Vec::new() },
+            });
+        }
+        if !c_tracks.is_empty() {
+            export_clips.push(GlbExportClip {
+                name: clip.name.clone(),
+                sample_times: c_times,
+                tracks: c_tracks,
+            });
+        }
+    }
+    let mut extras = Vec::with_capacity(flattened.meshes.len());
+    for mesh in &flattened.meshes {
+        let mut ex = GlbMeshExtras::default();
+        if let Some(obj) = find_object_by_id(&spec.objects, &mesh.name) {
+            if !obj.morph_targets.is_empty() {
+                ex.morph_targets = obj.morph_targets.clone();
+                ex.morph_weights = obj.morph_weights.clone();
+            }
+            if let Some(ref skel_name) = obj.skeleton
+                && let Some(sk_idx) = spec.skeletons.iter().position(|s| s.name == *skel_name)
+            {
+                ex.skin_index = Some(sk_idx);
+                let raw_ref = geometry::RawMesh {
+                    vertices: mesh.vertices.clone(),
+                    indices: mesh.indices.clone(),
+                };
+                ex.skin_influences = if obj.skin_weights.len() == mesh.vertices.len() {
+                    obj.skin_weights.clone()
+                } else {
+                    compute_automatic_bone_weights(&raw_ref, &spec.skeletons[sk_idx])
+                };
+            }
+        }
+        extras.push(ex);
+    }
+    write_full_scene_to_glb(&flattened, &rest_trs, &extras, &spec.skeletons, &export_clips)
 }
 
 pub fn export_scene3d_to_obj(
@@ -2959,6 +3411,7 @@ mod tests {
                 "extrude2d",
                 Primitive3D::Extrude2d {
                     points: vec![[-1.0, -0.5], [1.0, -0.5], [1.0, 0.5], [-1.0, 0.5]],
+                    holes: Vec::new(),
                     svg_path: None,
                     depth: 0.2,
                     bevel: 0.02,
@@ -3001,6 +3454,7 @@ mod tests {
                 id: Some("monarch-wing".into()),
                 geometry: Some(Primitive3D::Extrude2d {
                     points: vec![[-2.0, -1.2], [2.0, -1.2], [2.0, 1.2], [-2.0, 1.2]],
+                    holes: Vec::new(),
                     svg_path: None,
                     depth: 0.12,
                     bevel: 0.0,
@@ -3149,16 +3603,14 @@ mod tests {
                         Keyframe3D {
                             time_sec: 0.0,
                             position: Some([0.0, 0.0, 0.0]),
-                            rotation_deg: None,
-                            scale: None,
                             easing: Easing3D::EaseInOut,
+                            ..Default::default()
                         },
                         Keyframe3D {
                             time_sec: 1.0,
                             position: Some([0.0, 1.0, 0.0]),
-                            rotation_deg: None,
-                            scale: None,
                             easing: Easing3D::EaseInOut,
+                            ..Default::default()
                         },
                     ],
                     loop_mode: LoopMode3D::PingPong,
@@ -3710,5 +4162,419 @@ post(tone_mapping="pbr_neutral", pcss=true, ca=1.0, grain=0.04, fxaa=true, grade
             agx_bright.x > 0.75 && agx_bright.x <= 1.0,
             "exact AgX should compress HDR 10.0 smoothly: {agx_bright:?}"
         );
+    }
+
+    #[test]
+    fn threejs_p3_animation_mixer_slerp_cubicspline_and_gltf_anim_roundtrip() {
+        let theme = resolve_theme(None);
+        let clip_a = AnimationClip3D {
+            name: "walk".into(),
+            duration_sec: 2.0,
+            loop_mode: LoopMode3D::Loop,
+            tracks: vec![
+                AnimationTrack3D {
+                    target: "hero".into(),
+                    property: AnimationTargetProperty3D::Translation,
+                    interpolation: KeyframeInterpolation3D::CubicSpline,
+                    keyframes: vec![
+                        TrackKeyframe3D {
+                            time_sec: 0.0,
+                            value: vec![0.0, 0.0, 0.0],
+                            in_tangent: Some(vec![0.0, 0.0, 0.0]),
+                            out_tangent: Some(vec![2.0, 1.0, 0.0]),
+                            easing: Easing3D::Linear,
+                        },
+                        TrackKeyframe3D {
+                            time_sec: 2.0,
+                            value: vec![4.0, 0.0, 0.0],
+                            in_tangent: Some(vec![2.0, -1.0, 0.0]),
+                            out_tangent: Some(vec![0.0, 0.0, 0.0]),
+                            easing: Easing3D::Linear,
+                        },
+                    ],
+                },
+                AnimationTrack3D {
+                    target: "hero".into(),
+                    property: AnimationTargetProperty3D::MaterialRoughness,
+                    interpolation: KeyframeInterpolation3D::Linear,
+                    keyframes: vec![
+                        TrackKeyframe3D {
+                            time_sec: 0.0,
+                            value: vec![0.2],
+                            in_tangent: None,
+                            out_tangent: None,
+                            easing: Easing3D::Linear,
+                        },
+                        TrackKeyframe3D {
+                            time_sec: 2.0,
+                            value: vec![0.8],
+                            in_tangent: None,
+                            out_tangent: None,
+                            easing: Easing3D::Linear,
+                        },
+                    ],
+                },
+                AnimationTrack3D {
+                    target: "camera".into(),
+                    property: AnimationTargetProperty3D::CameraFov,
+                    interpolation: KeyframeInterpolation3D::Linear,
+                    keyframes: vec![
+                        TrackKeyframe3D {
+                            time_sec: 0.0,
+                            value: vec![35.0],
+                            in_tangent: None,
+                            out_tangent: None,
+                            easing: Easing3D::Linear,
+                        },
+                        TrackKeyframe3D {
+                            time_sec: 2.0,
+                            value: vec![65.0],
+                            in_tangent: None,
+                            out_tangent: None,
+                            easing: Easing3D::Linear,
+                        },
+                    ],
+                },
+            ],
+        };
+        let clip_b = AnimationClip3D {
+            name: "jump".into(),
+            duration_sec: 2.0,
+            loop_mode: LoopMode3D::Loop,
+            tracks: vec![AnimationTrack3D {
+                target: "hero".into(),
+                property: AnimationTargetProperty3D::Translation,
+                interpolation: KeyframeInterpolation3D::Linear,
+                keyframes: vec![
+                    TrackKeyframe3D {
+                        time_sec: 0.0,
+                        value: vec![0.0, 2.0, 0.0],
+                        in_tangent: None,
+                        out_tangent: None,
+                        easing: Easing3D::Linear,
+                    },
+                    TrackKeyframe3D {
+                        time_sec: 2.0,
+                        value: vec![0.0, 2.0, 0.0],
+                        in_tangent: None,
+                        out_tangent: None,
+                        easing: Easing3D::Linear,
+                    },
+                ],
+            }],
+        };
+
+        let actions = vec![
+            MixerAction3D {
+                clip_name: "walk".into(),
+                weight: 0.5,
+                time_scale: 1.0,
+                time_offset_sec: 0.0,
+                start_sec: 0.0,
+                fade_in_sec: 0.0,
+                fade_out_sec: 0.0,
+                end_sec: None,
+                enabled: true,
+            },
+            MixerAction3D {
+                clip_name: "jump".into(),
+                weight: 0.5,
+                time_scale: 1.0,
+                time_offset_sec: 0.0,
+                start_sec: 0.0,
+                fade_in_sec: 0.0,
+                fade_out_sec: 0.0,
+                end_sec: None,
+                enabled: true,
+            },
+        ];
+
+        // Verify 50/50 weighted blend at t=1.0: walk Hermite has x=2.0, y=0.5; jump has x=0, y=2.0 -> avg x=1.0, y=1.25
+        let mf = evaluate_animation_mixer(&[clip_a.clone(), clip_b.clone()], &actions, 1.0);
+        let tr = mf.transforms.get("hero").expect("hero transform missing");
+        let pos = tr.translation.expect("hero translation missing");
+        assert!((pos.x - 1.0).abs() < 0.05, "blended x={}", pos.x);
+        assert!((pos.y - 1.25).abs() < 0.05, "blended y={}", pos.y);
+        assert!(
+            (mf.materials["hero"].roughness.unwrap_or(0.0) - 0.5).abs() < 0.02,
+            "animated roughness mismatch"
+        );
+        assert!(
+            (mf.camera.fov_deg.unwrap_or(0.0) - 50.0).abs() < 0.5,
+            "animated camera FOV mismatch"
+        );
+
+        // Export multi-clip animated GLB and round-trip animations via `import_glb_animations`
+        let spec = Scene3DSpec {
+            objects: vec![Object3D {
+                id: Some("hero".into()),
+                geometry: Some(Primitive3D::Box {
+                    size: [0.8, 0.8, 0.8],
+                    bevel: 0.0,
+                }),
+                ..Default::default()
+            }],
+            clips: vec![clip_a, clip_b],
+            mixer_actions: actions,
+            ..Default::default()
+        };
+        let (glb, _) = export_animated_scene3d_to_glb(&spec, 2.0, 12, theme).unwrap();
+        let imported_clips = import_glb_animations(&glb).unwrap();
+        let names: Vec<&str> = imported_clips.iter().map(|c| c.name.as_str()).collect();
+        assert!(
+            names.contains(&"walk") && names.contains(&"jump"),
+            "expected both walk & jump clips in round-tripped GLB: {names:?}"
+        );
+    }
+
+    #[test]
+    fn threejs_p3_skeletal_skinning_fabrik_ik_and_morph_targets_glb_roundtrip() {
+        let theme = resolve_theme(None);
+        let skel = Skeleton3D {
+            name: "arm_rig".into(),
+            bones: vec![
+                Bone3D {
+                    name: "shoulder".into(),
+                    parent: None,
+                    rest_position: [0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                Bone3D {
+                    name: "elbow".into(),
+                    parent: Some(0),
+                    rest_position: [0.0, 1.0, 0.0],
+                    ..Default::default()
+                },
+                Bone3D {
+                    name: "wrist".into(),
+                    parent: Some(1),
+                    rest_position: [0.0, 1.0, 0.0],
+                    ..Default::default()
+                },
+            ],
+            inverse_bind_matrices: Vec::new(),
+            ik_chains: vec![IkChain3D {
+                name: "arm_ik".into(),
+                bone_indices: vec![0, 1, 2],
+                target: [1.5, 1.0, 0.0],
+                target_keyframes: Vec::new(),
+                pole_target: Some([0.5, 1.0, 1.0]),
+                iterations: 16,
+                tolerance: 0.001,
+            }],
+        };
+
+        let arm_obj = Object3D {
+            id: Some("arm_mesh".into()),
+            geometry: Some(Primitive3D::Cylinder {
+                radius_top: 0.14,
+                radius_bottom: 0.18,
+                height: 2.0,
+                segments: 16,
+                open_ended: false,
+            }),
+            position: [0.0, 0.0, 0.0],
+            skeleton: Some("arm_rig".into()),
+            morph_targets: vec![MorphTarget3D {
+                name: "bulge".into(),
+                position_deltas: Vec::new(),
+                normal_deltas: None,
+                uniform_scale_delta: Some([0.5, 0.0, 0.5]),
+                weight: 1.0,
+            }],
+            ..Default::default()
+        };
+
+        let spec = Scene3DSpec {
+            objects: vec![arm_obj],
+            skeletons: vec![skel],
+            ..Default::default()
+        };
+
+        let flat = flatten_scene3d(&spec, 0.0, theme).unwrap();
+        assert_eq!(flat.meshes.len(), 1);
+        // Live FABRIK IK bends the vertical arm cleanly toward +X target (x > 0.6)
+        assert!(
+            flat.bounds_max.x > 0.6,
+            "FABRIK IK skinning should bend arm toward +X target; bounds_max={:?}",
+            flat.bounds_max
+        );
+
+        // Export to GLB and verify `skins[]` + `targets[]` + `weights` survive round-trip!
+        let (glb, _) = export_scene3d_to_glb(&spec, 0.0, theme).unwrap();
+        let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
+        assert!(
+            doc["skins"].as_array().is_some_and(|s| s.len() == 1),
+            "GLB missing skins[] export"
+        );
+        assert!(
+            doc["meshes"][0]["primitives"][0]["targets"]
+                .as_array()
+                .is_some_and(|t| t.len() == 1),
+            "GLB missing morph targets[] export"
+        );
+
+        let imported_skels = import_glb_skeletons(&glb).unwrap();
+        assert_eq!(imported_skels.len(), 1);
+        assert_eq!(imported_skels[0].bones.len(), 3);
+        assert_eq!(imported_skels[0].inverse_bind_matrices.len(), 3);
+    }
+
+    #[test]
+    fn threejs_p3_instancing_scatter_clipping_decals_points_line2_lod_and_dsl() {
+        let theme = resolve_theme(None);
+
+        // 1. Poisson/Halton Scatter spacing invariant
+        let scattered = generate_scatter_instances(&ScatterConfig3D {
+            count: 20,
+            bounds_min: [-3.0, 0.0, -3.0],
+            bounds_max: [3.0, 0.0, 3.0],
+            min_spacing: 0.65,
+            scale_range: [0.8, 1.2],
+            random_yaw: true,
+            seed: 9,
+        });
+        assert!(scattered.len() >= 10);
+        for i in 0..scattered.len() {
+            for j in (i + 1)..scattered.len() {
+                let d = Vec3::from_array(scattered[i].position)
+                    .sub(Vec3::from_array(scattered[j].position))
+                    .length();
+                assert!(d >= 0.64, "scatter min_spacing violated: {d}");
+            }
+        }
+
+        // 2. ClippingPlane3D cleanly slices a solid red box in half (left clipped, right visible)
+        let clip_spec = Scene3DSpec {
+            objects: vec![Object3D {
+                id: Some("cut_box".into()),
+                geometry: Some(Primitive3D::Box {
+                    size: [3.0, 2.0, 2.0],
+                    bevel: 0.0,
+                }),
+                material: Material3D {
+                    color: "#e63922".into(),
+                    unlit: true,
+                    double_sided: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            clipping_planes: vec![ClippingPlane3D {
+                normal: [1.0, 0.0, 0.0], // Keep x >= 0, discard x < 0
+                constant: 0.0,
+                enabled: true,
+            }],
+            camera: Camera3DSpec {
+                position: Some([0.0, 0.0, 5.0]),
+                target: Some([0.0, 0.0, 0.0]),
+                fov_deg: 40.0,
+                ..Default::default()
+            },
+            background_top: Some("#050508".into()),
+            background_bottom: Some("#050508".into()),
+            ..Default::default()
+        };
+        let (rgba, _) = render_scene3d_to_rgba8(&clip_spec, 120, 80, 0.0, theme).unwrap();
+        let left_px = (40 * 120 + 36) * 4; // x < 0 (clipped!)
+        let right_px = (40 * 120 + 84) * 4; // x > 0 (visible red!)
+        assert!(
+            rgba[left_px] < 35 && rgba[right_px] > 140,
+            "ClippingPlane failed: left R={}, right R={}",
+            rgba[left_px],
+            rgba[right_px]
+        );
+
+        // 3. Extrude2d with cutout hole has strictly less volume than solid extrusion
+        let solid = build_primitive_mesh(&Primitive3D::Extrude2d {
+            points: vec![[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]],
+            holes: Vec::new(),
+            svg_path: None,
+            depth: 0.5,
+            bevel: 0.0,
+        });
+        let holed = build_primitive_mesh(&Primitive3D::Extrude2d {
+            points: vec![[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]],
+            holes: vec![vec![[-0.4, -0.4], [0.4, -0.4], [0.4, 0.4], [-0.4, 0.4]]],
+            svg_path: None,
+            depth: 0.5,
+            bevel: 0.0,
+        });
+        assert!(
+            mesh_signed_volume(&holed) > 0.0
+                && mesh_signed_volume(&holed) < mesh_signed_volume(&solid) * 0.9,
+            "Extrude2d hole cutout failed: solid={}, holed={}",
+            mesh_signed_volume(&solid),
+            mesh_signed_volume(&holed)
+        );
+
+        // 4. Distance-driven LOD QEM decimation reduces triangles when camera is far
+        let lod_obj = Object3D {
+            id: Some("lod_sphere".into()),
+            geometry: Some(Primitive3D::Icosphere {
+                radius: 1.0,
+                subdivisions: 3,
+            }),
+            lod_levels: vec![LodLevel3D {
+                min_distance: 8.0,
+                target_ratio: 0.35,
+            }],
+            ..Default::default()
+        };
+        let near_flat = flatten_scene3d(
+            &Scene3DSpec {
+                objects: vec![lod_obj.clone()],
+                camera: Camera3DSpec {
+                    position: Some([0.0, 0.0, 3.0]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            0.0,
+            theme,
+        )
+        .unwrap();
+        let far_flat = flatten_scene3d(
+            &Scene3DSpec {
+                objects: vec![lod_obj],
+                camera: Camera3DSpec {
+                    position: Some([0.0, 0.0, 15.0]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            0.0,
+            theme,
+        )
+        .unwrap();
+        assert!(
+            far_flat.total_triangles < near_flat.total_triangles,
+            "LOD should decimate distant mesh: near={} vs far={}",
+            near_flat.total_triangles,
+            far_flat.total_triangles
+        );
+
+        // 5. Full Phase 3 DSL script (`torus_knot`, `heightfield`, `points`, `line2`, `sdf`, `decal`, `scatter`, `morph`, `lod`, `clip_plane`, `ik_rig`)
+        let script = r##"
+            knot = torus_knot(0.8, 0.2, 2, 3) | at(-2, 0.8, 0) | morph("puff", [0.15, 0.15, 0.15], 0.5)
+            ground = heightfield(6, 6, 0.4, 0.6, sub=12, seed=3) | at(0, -1.2, 0)
+            stars = points([[0, 2, 0], [1, 2.2, -1], [-1, 2.1, 1]], 0.12)
+            path = line2([[-2, 0, 0], [0, 1.2, 0], [2, 0, 0]], 0.06)
+            blob = sdf("smooth_union", 0.5, k=0.2, res=16) | at(2, 0.5, 0)
+            pebble = sphere(0.12) | scatter(8, [-2, -0.5, -2], [2, -0.5, 2], spacing=0.4)
+            target_ball = sphere(0.9) | at(0, 0.6, 0) | lod(12, 0.4)
+            decal("target_ball", [0, 0.6, 0.85], [0.7, 0.7, 0.5], color="#ea5829")
+            ik_rig("tentacle", [[0, 0, 0], [0, 0.8, 0], [0, 1.6, 0]], [0.9, 1.1, 0])
+            clip_plane([0, 1, 0], 5.0)
+        "##;
+        let compiled = compile_zstudio_dsl(script, &std::collections::BTreeMap::new()).unwrap();
+        let dsl_spec = compiled.into_scene_spec(Scene3DSpec::default());
+        let dsl_flat = flatten_scene3d(&dsl_spec, 0.0, theme).unwrap();
+        assert!(
+            dsl_flat.meshes.iter().any(|m| m.name == "decal"),
+            "projected decal mesh missing from DSL scene"
+        );
+        assert!(dsl_flat.total_triangles > 400);
     }
 }

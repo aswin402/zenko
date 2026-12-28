@@ -2726,6 +2726,7 @@ LUT_3D_SIZE 2
                     id: Some("extrude_svg".into()),
                     geometry: Some(Primitive3D::Extrude2d {
                         points: Vec::new(),
+                        holes: Vec::new(),
                         svg_path: Some("M 0 0 L 1 0 L 0.5 1 Z".into()),
                         depth: 0.35,
                         bevel: 0.04,

@@ -20,12 +20,17 @@ use super::constants::{
 };
 use super::environment::{Environment3DSpec, EnvironmentPreset3D};
 use super::math::Vec3;
-use super::sdf::BooleanOp3D;
+use super::rigging::{
+    AnimationClip3D, Bone3D, IkChain3D, KeyframeInterpolation3D, MixerAction3D, MorphTarget3D,
+    Skeleton3D,
+};
+use super::scene_extras::{ClippingPlane3D, Decal3D, LodLevel3D, PointShape3D, ScatterConfig3D};
+use super::sdf::{BooleanOp3D, SdfNode3D};
 use super::{
-    Axis3D, Camera3DSpec, Easing3D, Fog3DSpec, Keyframe3D, Light3D, LinearPattern3D, LoopMode3D,
-    Material3D, Object3D, PartAnimation3D, PartMatchMode3D, PostFx3D, Primitive3D,
-    ProceduralTexture3D, RadialPattern3D, Scene3DSpec, ShadingMode3D, ToneMapping3D, ViewPreset3D,
-    flatten_object_aabb_t0,
+    Axis3D, Camera3DSpec, Easing3D, Export3DFormat, Fog3DSpec, Keyframe3D, Light3D,
+    LinearPattern3D, LoopMode3D, Material3D, Object3D, PartAnimation3D, PartMatchMode3D, PostFx3D,
+    Primitive3D, ProceduralTexture3D, RadialPattern3D, Scene3DSpec, ShadingMode3D, ToneMapping3D,
+    ViewPreset3D, flatten_object_aabb_t0,
 };
 use crate::error::{ZStudioError, ZStudioResult};
 use std::collections::BTreeMap;
@@ -773,6 +778,11 @@ pub struct CompiledDsl3D {
     pub named_parts: BTreeMap<String, Object3D>,
     pub anonymous_parts: Vec<Object3D>,
     pub part_animations: Vec<PartAnimation3D>,
+    pub skeletons: Vec<Skeleton3D>,
+    pub clips: Vec<AnimationClip3D>,
+    pub mixer_actions: Vec<MixerAction3D>,
+    pub clipping_planes: Vec<ClippingPlane3D>,
+    pub decals: Vec<Decal3D>,
     pub camera: Option<Camera3DSpec>,
     pub view: Option<ViewPreset3D>,
     pub shading: Option<ShadingMode3D>,
@@ -796,6 +806,11 @@ impl CompiledDsl3D {
         }
         base.objects.extend(self.anonymous_parts);
         base.part_animations.extend(self.part_animations);
+        base.skeletons.extend(self.skeletons);
+        base.clips.extend(self.clips);
+        base.mixer_actions.extend(self.mixer_actions);
+        base.clipping_planes.extend(self.clipping_planes);
+        base.decals.extend(self.decals);
         if let Some(c) = self.camera {
             base.camera = c;
         }
@@ -839,6 +854,11 @@ struct EvalCtx {
     named_parts: BTreeMap<String, Object3D>,
     anonymous_parts: Vec<Object3D>,
     part_animations: Vec<PartAnimation3D>,
+    skeletons: Vec<Skeleton3D>,
+    clips: Vec<AnimationClip3D>,
+    mixer_actions: Vec<MixerAction3D>,
+    clipping_planes: Vec<ClippingPlane3D>,
+    decals: Vec<Decal3D>,
     camera: Option<Camera3DSpec>,
     view: Option<ViewPreset3D>,
     shading: Option<ShadingMode3D>,
@@ -868,6 +888,11 @@ impl EvalCtx {
             named_parts: BTreeMap::new(),
             anonymous_parts: Vec::new(),
             part_animations: Vec::new(),
+            skeletons: Vec::new(),
+            clips: Vec::new(),
+            mixer_actions: Vec::new(),
+            clipping_planes: Vec::new(),
+            decals: Vec::new(),
             camera: None,
             view: None,
             shading: None,
@@ -1254,6 +1279,101 @@ impl EvalCtx {
                 );
                 return Ok(DslVal::Unit);
             }
+            "clip_plane" | "clipping_plane" => {
+                let normal = kw
+                    .get("normal")
+                    .or_else(|| pos.first())
+                    .and_then(DslVal::as_vec3)
+                    .unwrap_or([0.0, 1.0, 0.0]);
+                let constant = arg_f32(pos, kw, 1, "constant", 0.0);
+                self.clipping_planes.push(ClippingPlane3D {
+                    normal,
+                    constant,
+                    enabled: kw.get("enabled").and_then(DslVal::as_bool).unwrap_or(true),
+                });
+                return Ok(DslVal::Unit);
+            }
+            "decal" => {
+                let target_object = arg_str(pos, kw, 0, "target").unwrap_or("").to_string();
+                let position = kw
+                    .get("pos")
+                    .or_else(|| kw.get("position"))
+                    .or_else(|| pos.get(1))
+                    .and_then(DslVal::as_vec3)
+                    .unwrap_or([0.0, 0.0, 0.0]);
+                let size = kw
+                    .get("size")
+                    .or_else(|| pos.get(2))
+                    .and_then(DslVal::as_vec3)
+                    .unwrap_or([0.6, 0.6, 0.6]);
+                let rotation_deg = kw
+                    .get("rot")
+                    .or_else(|| kw.get("rotation_deg"))
+                    .and_then(DslVal::as_vec3)
+                    .unwrap_or([0.0, 0.0, 0.0]);
+                let mut material = Material3D::default();
+                apply_material_args(&mut material, &[], kw);
+                self.decals.push(Decal3D {
+                    name: kw
+                        .get("name")
+                        .and_then(DslVal::as_str)
+                        .unwrap_or("decal")
+                        .to_string(),
+                    target_object,
+                    position,
+                    rotation_deg,
+                    size,
+                    material,
+                    depth_bias: kw
+                        .get("bias")
+                        .and_then(DslVal::as_f32)
+                        .unwrap_or(0.0025),
+                });
+                return Ok(DslVal::Unit);
+            }
+            "ik_rig" | "skeleton" => {
+                let rig_name = arg_str(pos, kw, 0, "name").unwrap_or("rig").to_string();
+                let mut bones = Vec::new();
+                if let Some(DslVal::List(pts)) = kw.get("joints").or_else(|| pos.get(1)) {
+                    for (bi, item) in pts.iter().enumerate() {
+                        if let Some(p) = item.as_vec3() {
+                            let rest_pos = if bi == 0 {
+                                p
+                            } else {
+                                let prev = pts[bi - 1].as_vec3().unwrap_or([0.0, 0.0, 0.0]);
+                                [p[0] - prev[0], p[1] - prev[1], p[2] - prev[2]]
+                            };
+                            bones.push(Bone3D {
+                                name: format!("{rig_name}_bone_{bi}"),
+                                parent: if bi == 0 { None } else { Some(bi - 1) },
+                                rest_position: rest_pos,
+                                ..Default::default()
+                            });
+                        }
+                    }
+                }
+                let mut ik_chains = Vec::new();
+                if let Some(target) = kw.get("target").or_else(|| pos.get(2)).and_then(DslVal::as_vec3)
+                    && bones.len() >= 2
+                {
+                    ik_chains.push(IkChain3D {
+                        name: format!("{rig_name}_ik"),
+                        bone_indices: (0..bones.len()).collect(),
+                        target,
+                        target_keyframes: Vec::new(),
+                        pole_target: kw.get("pole").and_then(DslVal::as_vec3),
+                        iterations: kw.get("iters").and_then(DslVal::as_f32).unwrap_or(12.0).clamp(1.0, 32.0) as u8,
+                        tolerance: 0.002,
+                    });
+                }
+                self.skeletons.push(Skeleton3D {
+                    name: rig_name,
+                    bones,
+                    inverse_bind_matrices: Vec::new(),
+                    ik_chains,
+                });
+                return Ok(DslVal::Unit);
+            }
             "camera" => {
                 let mut cam = self.camera.clone().unwrap_or_default();
                 if let Some(p) = kw.get("pos").or_else(|| kw.get("position")).or_else(|| pos.first()).and_then(DslVal::as_vec3) {
@@ -1502,9 +1622,21 @@ fn eval_geometry_constructor(
             if let Some(d) = kw.get("svg_path").and_then(DslVal::as_str) {
                 svg_path = Some(d.to_string());
             }
+            let mut holes = Vec::new();
+            if let Some(DslVal::List(hole_list)) = kw.get("holes") {
+                for hval in hole_list {
+                    if let DslVal::List(hpts) = hval {
+                        let ring: Vec<[f32; 2]> = hpts.iter().filter_map(DslVal::as_vec2).collect();
+                        if ring.len() >= 3 {
+                            holes.push(ring);
+                        }
+                    }
+                }
+            }
             Ok(Object3D {
                 geometry: Some(Primitive3D::Extrude2d {
                     points: pts,
+                    holes,
                     svg_path,
                     depth: arg_f32(pos, kw, 1, "depth", 0.2),
                     bevel: arg_f32(pos, kw, 2, "bevel", 0.0),
@@ -1663,6 +1795,150 @@ fn eval_geometry_constructor(
             }),
             ..Default::default()
         }),
+        "torus_knot" | "knot" => Ok(Object3D {
+            geometry: Some(Primitive3D::TorusKnot {
+                radius: arg_f32(pos, kw, 0, "r", 1.0),
+                tube: arg_f32(pos, kw, 1, "tube", 0.28),
+                p: arg_f32(pos, kw, 2, "p", 2.0).clamp(1.0, 12.0) as u16,
+                q: arg_f32(pos, kw, 3, "q", 3.0).clamp(1.0, 12.0) as u16,
+                tubular_segments: kw.get("seg").and_then(DslVal::as_f32).unwrap_or(96.0).clamp(16.0, 256.0) as u16,
+                radial_segments: kw.get("rseg").and_then(DslVal::as_f32).unwrap_or(18.0).clamp(6.0, 48.0) as u16,
+            }),
+            ..Default::default()
+        }),
+        "heightfield" | "terrain" => {
+            let sub = kw.get("sub").and_then(DslVal::as_f32).unwrap_or(32.0).clamp(2.0, 128.0) as u16;
+            let heights = kw.get("heights").and_then(|v| match v {
+                DslVal::List(arr) => Some(arr.iter().filter_map(DslVal::as_f32).collect()),
+                _ => None,
+            });
+            Ok(Object3D {
+                geometry: Some(Primitive3D::Heightfield {
+                    width: arg_f32(pos, kw, 0, "w", 6.0),
+                    depth: arg_f32(pos, kw, 1, "d", 6.0),
+                    subdivisions_x: kw.get("sub_x").and_then(DslVal::as_f32).map(|x| x.clamp(2.0, 128.0) as u16).unwrap_or(sub),
+                    subdivisions_z: kw.get("sub_z").and_then(DslVal::as_f32).map(|z| z.clamp(2.0, 128.0) as u16).unwrap_or(sub),
+                    height_scale: arg_f32(pos, kw, 2, "scale", 1.0),
+                    noise_freq: arg_f32(pos, kw, 3, "freq", 0.55),
+                    octaves: kw.get("octaves").and_then(DslVal::as_f32).unwrap_or(4.0).clamp(1.0, 6.0) as u8,
+                    seed: kw.get("seed").and_then(DslVal::as_f32).unwrap_or(7.0).max(0.0) as u32,
+                    heights,
+                }),
+                ..Default::default()
+            })
+        }
+        "points" | "particles" => {
+            let mut positions = Vec::new();
+            if let Some(DslVal::List(arr)) = pos.first().or_else(|| kw.get("positions")) {
+                for item in arr {
+                    if let Some(p) = item.as_vec3() {
+                        positions.push(p);
+                    }
+                }
+            }
+            let shape = match kw.get("shape").and_then(DslVal::as_str).unwrap_or("octahedron") {
+                "cube" | "box" => PointShape3D::Cube,
+                "quad" | "cross_quad" | "billboard" => PointShape3D::CrossQuad,
+                _ => PointShape3D::Octahedron,
+            };
+            Ok(Object3D {
+                geometry: Some(Primitive3D::Points {
+                    positions,
+                    size: arg_f32(pos, kw, 1, "size", 0.08),
+                    shape,
+                }),
+                ..Default::default()
+            })
+        }
+        "line2" | "curve" => {
+            let mut points = Vec::new();
+            if let Some(DslVal::List(arr)) = pos.first().or_else(|| kw.get("points")) {
+                for item in arr {
+                    if let Some(p) = item.as_vec3() {
+                        points.push(p);
+                    }
+                }
+            }
+            Ok(Object3D {
+                geometry: Some(Primitive3D::Line2 {
+                    points,
+                    width: arg_f32(pos, kw, 1, "width", 0.05),
+                    closed: kw.get("closed").and_then(DslVal::as_bool).unwrap_or(false),
+                    smooth_catmull_rom: kw.get("smooth").and_then(DslVal::as_bool).unwrap_or(true),
+                    subdivisions: kw.get("seg").and_then(DslVal::as_f32).unwrap_or(40.0).clamp(8.0, 256.0) as u16,
+                }),
+                ..Default::default()
+            })
+        }
+        "sdf" => {
+            let kind = arg_str(pos, kw, 0, "kind").unwrap_or("sphere").to_ascii_lowercase();
+            let r = arg_f32(pos, kw, 1, "r", 0.8);
+            let k = kw.get("k").and_then(DslVal::as_f32).unwrap_or(0.25);
+            let res = kw.get("res").or_else(|| kw.get("resolution")).and_then(DslVal::as_f32).map(|v| v.clamp(12.0, 72.0) as u16);
+            let node = match kind.as_str() {
+                "box" => SdfNode3D::Box {
+                    size: kw.get("size").and_then(DslVal::as_vec3).unwrap_or([r * 2.0, r * 2.0, r * 2.0]),
+                    round: kw.get("bevel").or_else(|| kw.get("round")).and_then(DslVal::as_f32).unwrap_or(0.12),
+                    center: [0.0, 0.0, 0.0],
+                },
+                "torus" => SdfNode3D::Torus {
+                    major_radius: r,
+                    minor_radius: kw.get("minor").and_then(DslVal::as_f32).unwrap_or(r * 0.35),
+                    center: [0.0, 0.0, 0.0],
+                },
+                "metaballs" | "smooth_union" => {
+                    let r2 = kw.get("r2").and_then(DslVal::as_f32).unwrap_or(r * 0.8);
+                    let off = kw.get("offset").and_then(DslVal::as_vec3).unwrap_or([r * 0.9, 0.0, 0.0]);
+                    SdfNode3D::SmoothUnion {
+                        k,
+                        children: vec![
+                            SdfNode3D::Sphere {
+                                radius: r,
+                                center: [0.0, 0.0, 0.0],
+                            },
+                            SdfNode3D::Sphere {
+                                radius: r2,
+                                center: off,
+                            },
+                        ],
+                    }
+                }
+                _ => SdfNode3D::Sphere {
+                    radius: r,
+                    center: [0.0, 0.0, 0.0],
+                },
+            };
+            Ok(Object3D {
+                geometry: Some(Primitive3D::SdfTree {
+                    node: Box::new(node),
+                    resolution: res,
+                    bounds_min: None,
+                    bounds_max: None,
+                }),
+                ..Default::default()
+            })
+        }
+        "import" => {
+            let fmt_str = arg_str(pos, kw, 0, "format").unwrap_or("glb").to_ascii_lowercase();
+            let format = match fmt_str.as_str() {
+                "obj" => Export3DFormat::Obj,
+                "stl" => Export3DFormat::Stl,
+                _ => Export3DFormat::Glb,
+            };
+            let payload = arg_str(pos, kw, 1, "data").unwrap_or("").to_string();
+            let (data_base64, text_data) = match format {
+                Export3DFormat::Obj => (None, Some(payload)),
+                _ => (Some(payload), None),
+            };
+            Ok(Object3D {
+                geometry: Some(Primitive3D::ImportMesh {
+                    format,
+                    data_base64,
+                    text_data,
+                }),
+                ..Default::default()
+            })
+        }
         "group" => {
             let mut children = Vec::new();
             for item in pos {
@@ -1675,7 +1951,7 @@ fn eval_geometry_constructor(
         }
         other => Err(ZStudioError::invalid_arg(
             format!("unknown 3D DSL constructor `{other}`"),
-            "Use `box`, `sphere`, `ico`, `cyl`, `cone`, `capsule`, `torus`, `plane`, `extrude`, `lathe`, `tube`, `gear`, `text3d`, `loft`, `sweep`, `nurbs`, `thread`, or `group`.",
+            "Use `box`, `sphere`, `ico`, `cyl`, `cone`, `capsule`, `torus`, `torus_knot`, `plane`, `heightfield`, `extrude`, `lathe`, `tube`, `gear`, `text3d`, `loft`, `sweep`, `nurbs`, `thread`, `points`, `line2`, `sdf`, `import`, or `group`.",
         )),
     }
 }
@@ -2026,12 +2302,28 @@ fn eval_pipe_stage(
         }
         "kf" | "keyframe" => {
             let t = arg_f32(pos, kw, 0, "t", 0.0);
+            let interpolation = match kw
+                .get("interp")
+                .or_else(|| kw.get("interpolation"))
+                .and_then(DslVal::as_str)
+                .unwrap_or("linear")
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "step" => KeyframeInterpolation3D::Step,
+                "cubic" | "cubic_spline" | "cubicspline" => KeyframeInterpolation3D::CubicSpline,
+                _ => KeyframeInterpolation3D::Linear,
+            };
             let kf = Keyframe3D {
                 time_sec: t,
                 position: kw.get("pos").or_else(|| kw.get("position")).and_then(DslVal::as_vec3),
                 rotation_deg: kw.get("rot").or_else(|| kw.get("rotation_deg")).and_then(DslVal::as_vec3),
+                rotation_quat: None,
                 scale: kw.get("scale").and_then(DslVal::as_vec3),
                 easing: parse_easing_3d(kw.get("ease").or_else(|| kw.get("easing")).and_then(DslVal::as_str).unwrap_or("ease_in_out")),
+                interpolation,
+                in_tangent: kw.get("in_tan").and_then(DslVal::as_vec3),
+                out_tangent: kw.get("out_tan").and_then(DslVal::as_vec3),
             };
             obj.keyframes.push(kf);
         }
@@ -2039,10 +2331,53 @@ fn eval_pipe_stage(
             let lm = arg_str(pos, kw, 0, "mode").unwrap_or("loop");
             obj.loop_mode = parse_loop_mode(lm);
         }
+        "scatter" => {
+            let count = arg_f32(pos, kw, 0, "count", 24.0).clamp(1.0, 4096.0) as u32;
+            let bounds_min = kw.get("min").or_else(|| pos.get(1)).and_then(DslVal::as_vec3).unwrap_or([-3.0, 0.0, -3.0]);
+            let bounds_max = kw.get("max").or_else(|| pos.get(2)).and_then(DslVal::as_vec3).unwrap_or([3.0, 0.0, 3.0]);
+            let min_spacing = kw.get("spacing").and_then(DslVal::as_f32).unwrap_or(0.0);
+            let s_min = kw.get("scale_min").and_then(DslVal::as_f32).unwrap_or(0.85);
+            let s_max = kw.get("scale_max").and_then(DslVal::as_f32).unwrap_or(1.15);
+            let seed = kw.get("seed").and_then(DslVal::as_f32).unwrap_or(42.0).max(0.0) as u32;
+            obj.scatter = Some(ScatterConfig3D {
+                count,
+                bounds_min,
+                bounds_max,
+                min_spacing,
+                scale_range: [s_min, s_max],
+                random_yaw: kw.get("random_yaw").and_then(DslVal::as_bool).unwrap_or(true),
+                seed,
+            });
+        }
+        "morph" => {
+            let mname = arg_str(pos, kw, 0, "name").unwrap_or("morph").to_string();
+            let scale_delta = kw.get("scale").or_else(|| pos.get(1)).and_then(DslVal::as_vec3).unwrap_or([0.2, 0.2, 0.2]);
+            let weight = arg_f32(pos, kw, 2, "weight", 0.5);
+            obj.morph_targets.push(MorphTarget3D {
+                name: mname,
+                position_deltas: Vec::new(),
+                normal_deltas: None,
+                uniform_scale_delta: Some(scale_delta),
+                weight,
+            });
+        }
+        "lod" => {
+            let min_distance = arg_f32(pos, kw, 0, "dist", 8.0);
+            let target_ratio = arg_f32(pos, kw, 1, "ratio", 0.4);
+            obj.lod_levels.push(LodLevel3D {
+                min_distance,
+                target_ratio,
+            });
+        }
+        "bind_skeleton" | "rig" => {
+            if let Some(sname) = arg_str(pos, kw, 0, "skeleton") {
+                obj.skeleton = Some(sname.to_string());
+            }
+        }
         other => {
             return Err(ZStudioError::invalid_arg(
                 format!("unknown 3D DSL pipe stage `{other}`"),
-                "Valid stages: `at`, `move`, `rot`, `scale`, `pivot`, `mirror`, `on`, `align`, `array_linear`, `array_radial`, `union`, `cut`, `intersect`, `bevel`, `shell`, `solidify`, `subsurf`, `extrude_faces`, `inset`, `deform`, `decimate`, `simplify`, `unwrap_uv`, `mat`, `spin`, `bob`, `sway`, `kf`, `loop_mode`.",
+                "Valid stages: `at`, `move`, `rot`, `scale`, `pivot`, `mirror`, `on`, `align`, `array_linear`, `array_radial`, `scatter`, `morph`, `lod`, `rig`, `union`, `cut`, `intersect`, `bevel`, `shell`, `solidify`, `subsurf`, `extrude_faces`, `inset`, `deform`, `decimate`, `simplify`, `unwrap_uv`, `mat`, `spin`, `bob`, `sway`, `kf`, `loop_mode`.",
             ));
         }
     }
@@ -2343,6 +2678,11 @@ pub fn compile_zstudio_dsl(
         named_parts: ctx.named_parts,
         anonymous_parts: ctx.anonymous_parts,
         part_animations: ctx.part_animations,
+        skeletons: ctx.skeletons,
+        clips: ctx.clips,
+        mixer_actions: ctx.mixer_actions,
+        clipping_planes: ctx.clipping_planes,
+        decals: ctx.decals,
         camera: ctx.camera,
         view: ctx.view,
         shading: ctx.shading,

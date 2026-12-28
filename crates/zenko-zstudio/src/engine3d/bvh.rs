@@ -11,6 +11,7 @@
 use super::constants::{BVH_LEAF_MAX_TRIS, BVH_SAH_BINS, RAY_EPSILON};
 use super::geometry::RawMesh;
 use super::math::{Vec2, Vec3, build_onb, halton, hash_pixel_seed};
+use super::scene_extras::{ClippingPlane3D, point_clipped_by_planes};
 use super::WorldMesh;
 use std::f32::consts::TAU;
 
@@ -290,10 +291,15 @@ fn subdivide_node(
 pub struct SceneBvh {
     nodes: Vec<BvhNode>,
     tris: Vec<BvhTri>,
+    clipping_planes: Vec<ClippingPlane3D>,
 }
 
 impl SceneBvh {
     pub fn build(meshes: &[WorldMesh]) -> Self {
+        Self::build_with_clipping(meshes, &[])
+    }
+
+    pub fn build_with_clipping(meshes: &[WorldMesh], clipping_planes: &[ClippingPlane3D]) -> Self {
         let total: usize = meshes.iter().map(|m| m.indices.len()).sum();
         let mut tris = Vec::with_capacity(total);
         for (mi, mesh) in meshes.iter().enumerate() {
@@ -338,7 +344,11 @@ impl SceneBvh {
             }
         }
         let (nodes, tris) = build_flat_sah_bvh(tris);
-        Self { nodes, tris }
+        Self {
+            nodes,
+            tris,
+            clipping_planes: clipping_planes.to_vec(),
+        }
     }
 
     /// Returns `true` as soon as ANY shadow-casting triangle blocks `(origin, dir)` in `[t_min, t_max]`.
@@ -368,7 +378,13 @@ impl SceneBvh {
                     // Shadow rays test double-sided so closed thin geometry never leaks light
                     let mut st = *tri;
                     st.double_sided = true;
-                    if ray_tri_hit(&st, origin, dir, t_min, t_max).is_some() {
+                    if let Some((t, _, _, _)) = ray_tri_hit(&st, origin, dir, t_min, t_max)
+                        && (self.clipping_planes.is_empty()
+                            || !point_clipped_by_planes(
+                                origin.add(dir.scale(t)),
+                                &self.clipping_planes,
+                            ))
+                    {
                         return true;
                     }
                 }
@@ -407,7 +423,13 @@ impl SceneBvh {
                 let first = node.left_or_first as usize;
                 let end = first + node.tri_count as usize;
                 for (offset, tri) in self.tris[first..end].iter().enumerate() {
-                    if let Some((t, u, v, front)) = ray_tri_hit(tri, origin, dir, t_min, best_t) {
+                    if let Some((t, u, v, front)) = ray_tri_hit(tri, origin, dir, t_min, best_t)
+                        && (self.clipping_planes.is_empty()
+                            || !point_clipped_by_planes(
+                                origin.add(dir.scale(t)),
+                                &self.clipping_planes,
+                            ))
+                    {
                         best_t = t;
                         best = Some((first + offset, u, v, front));
                     }
@@ -516,7 +538,13 @@ impl SceneBvh {
                     }
                     let mut st = *tri;
                     st.double_sided = true;
-                    if ray_tri_hit(&st, origin, dir, t_min, t_max).is_some() {
+                    if let Some((t, _, _, _)) = ray_tri_hit(&st, origin, dir, t_min, t_max)
+                        && (self.clipping_planes.is_empty()
+                            || !point_clipped_by_planes(
+                                origin.add(dir.scale(t)),
+                                &self.clipping_planes,
+                            ))
+                    {
                         if tri.shadow_tint.len_sq() < 1e-6 {
                             return Vec3::ZERO;
                         }

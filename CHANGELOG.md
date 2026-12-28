@@ -4,6 +4,19 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.342] - 2026-12-28
+
+Shipped **Phase 3 (final phase) of the Three.js-grade 3D upgrade** for Zenko's native Rust `engine3d` (`zenko-zstudio`), delivering Three.js `AnimationMixer` multi-clip blending, skeletal `SkinnedMesh` + live FABRIK IK rigging, morph targets, full glTF 2.0 `animations[]`/`skins[]`/`targets[]` import & export, `InstancedMesh`/scatter, global `ClippingPlanes`, projected `DecalGeometry`, 3D `Points` & Fat `Line2` curves, distance-driven QEM `LOD`, and `TorusKnot`/`Heightfield`/`Extrude2d` holes.
+
+### Multi-Clip `AnimationMixer`, Skeletal Skinning, Morph Targets & Live FABRIK IK (`crates/zenko-zstudio/src/engine3d/rigging.rs`, `io.rs`, `mod.rs`)
+- **Gimbal-Free SLERP, Hermite `CubicSpline` & Multi-Clip `AnimationMixer`:** Upgraded `Keyframe3D` rotation interpolation to shortest-path quaternion SLERP + glTF 2.0 cubic Hermite splines (`in_tangent`/`out_tangent`), and added weighted multi-clip crossfading (`AnimationClip3D`, `AnimationTrack3D`, `MixerAction3D`) driving object/bone transforms, morph weights, material properties (`opacity`, `roughness`, `metallic`, `emissive`, `base_color`), light intensities, and camera FOV/position/target.
+- **Skeletal Skinning & Live FABRIK IK (`Bone3D`, `Skeleton3D`, `IkChain3D`):** Added hierarchical bone rest/pose/inverse-bind transforms, 4-bone Linear Blend Skinning (`apply_linear_blend_skinning`) with automatic capsule-distance weight generation (`compute_automatic_bone_weights`), and live `IkChain3D` wiring onto `solve_fabrik_chain_3d` with optional pole-vector bend alignment.
+- **Morph Targets & Full glTF 2.0 Rigging/Animation I/O:** Added `MorphTarget3D` blend shapes (`apply_morph_targets`), upgraded `.glb` export (`write_full_scene_to_glb`) to emit `skins[]` (`JOINTS_0`/`WEIGHTS_0`/`inverseBindMatrices`), morph `targets[]` + `weights`, and multiple named `animations[]` clips, and added `import_glb_animations` & `import_glb_skeletons`.
+
+### Instancing/Scatter, ClippingPlanes, Decals, Points, Line2, LOD & Advanced Primitives (`crates/zenko-zstudio/src/engine3d/scene_extras.rs`, `geometry.rs`, `raster.rs`, `bvh.rs`, `dsl.rs`, `session.rs`)
+- **Scene Graph Extras:** Added true zero-duplication `Object3D.instances` + deterministic Halton/Poisson-spaced `ScatterConfig3D`, global `ClippingPlane3D` cutaway enforcement across BOTH the tiled PBR rasterizer (`raster.rs`) AND SAH-BVH raytracer (`bvh.rs`), projected `Decal3D` (`DecalGeometry` via 6-plane Sutherland–Hodgman OBB clipping + planar UV projection), and distance-driven `LodLevel3D` QEM decimation.
+- **Three.js Geometry & `ZStudio-Pipe` DSL Parity:** Added `Primitive3D::TorusKnot`, `Heightfield` (explicit grid or multi-octave FBM terrain), `Points` (`Octahedron`/`Cube`/`CrossQuad`), fat Catmull-Rom `Line2` curves, and `Extrude2d.holes` (Eberly hole-bridging triangulation), plus new `ZStudio-Pipe` constructors/stages (`torus_knot`, `heightfield`, `points`, `line2`, `sdf`, `import`, `scatter`, `morph`, `lod`, `rig`, `clip_plane`, `decal`, `ik_rig`) persisted transactionally in `session.rs`.
+
 ## [0.1.341] - 2026-12-28
 
 Shipped **Phase 2 of the Three.js-grade 3D upgrade**: rebuilt Zenko's zero-dependency WebGL2 3D Preview Inspector (`ZenkoModel3DViewer`) into a modular Cook-Torrance GGX + PMREM IBL studio viewer supporting full glTF 2.0 `KHR_materials_*`, `.gltf` JSON, ASCII & binary `.stl`, multi-group `.obj`, and pure-TypeScript `.3mf` CAD preview (~31 kB gzipped, zero `three` npm dependency).

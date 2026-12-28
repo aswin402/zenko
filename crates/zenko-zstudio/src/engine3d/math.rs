@@ -346,6 +346,69 @@ impl Mat4 {
         }
     }
 
+    /// Exports this column-major 4x4 matrix as a flat 16-element glTF array.
+    pub const fn to_cols_array(self) -> [f32; 16] {
+        [
+            self.m[0][0], self.m[0][1], self.m[0][2], self.m[0][3],
+            self.m[1][0], self.m[1][1], self.m[1][2], self.m[1][3],
+            self.m[2][0], self.m[2][1], self.m[2][2], self.m[2][3],
+            self.m[3][0], self.m[3][1], self.m[3][2], self.m[3][3],
+        ]
+    }
+
+    /// Builds a TRS transform from translation, unit quaternion `[x, y, z, w]`, scale, and local pivot.
+    pub fn from_trs_quat_pivot(pos: Vec3, quat: [f32; 4], scale: Vec3, pivot: Vec3) -> Self {
+        let base = Self::from_translation(pos.add(pivot))
+            .mul(Self::from_quat(quat))
+            .mul(Self::from_scale(scale));
+        if pivot.len_sq() <= 1e-10 {
+            base
+        } else {
+            base.mul(Self::from_translation(pivot.scale(-1.0)))
+        }
+    }
+
+    /// Computes the general 4x4 matrix inverse via 2x2 sub-determinants (`None` if singular).
+    pub fn inverse(self) -> Option<Self> {
+        let a = self.to_cols_array();
+        let b00 = a[0] * a[5] - a[1] * a[4];
+        let b01 = a[0] * a[6] - a[2] * a[4];
+        let b02 = a[0] * a[7] - a[3] * a[4];
+        let b03 = a[1] * a[6] - a[2] * a[5];
+        let b04 = a[1] * a[7] - a[3] * a[5];
+        let b05 = a[2] * a[7] - a[3] * a[6];
+        let b06 = a[8] * a[13] - a[9] * a[12];
+        let b07 = a[8] * a[14] - a[10] * a[12];
+        let b08 = a[8] * a[15] - a[11] * a[12];
+        let b09 = a[9] * a[14] - a[10] * a[13];
+        let b10 = a[9] * a[15] - a[11] * a[13];
+        let b11 = a[10] * a[15] - a[11] * a[14];
+
+        let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+        if det.abs() < 1e-12 {
+            return None;
+        }
+        let inv = 1.0 / det;
+        Some(Self::from_cols_array([
+            (a[5] * b11 - a[6] * b10 + a[7] * b09) * inv,
+            (a[2] * b10 - a[1] * b11 - a[3] * b09) * inv,
+            (a[13] * b05 - a[14] * b04 + a[15] * b03) * inv,
+            (a[10] * b04 - a[9] * b05 - a[11] * b03) * inv,
+            (a[6] * b08 - a[4] * b11 - a[7] * b07) * inv,
+            (a[0] * b11 - a[2] * b08 + a[3] * b07) * inv,
+            (a[14] * b02 - a[12] * b05 - a[15] * b01) * inv,
+            (a[8] * b05 - a[10] * b02 + a[11] * b01) * inv,
+            (a[4] * b10 - a[5] * b08 + a[7] * b06) * inv,
+            (a[1] * b08 - a[0] * b10 - a[3] * b06) * inv,
+            (a[12] * b04 - a[13] * b02 + a[15] * b00) * inv,
+            (a[9] * b02 - a[8] * b04 - a[11] * b00) * inv,
+            (a[5] * b07 - a[4] * b09 - a[6] * b06) * inv,
+            (a[0] * b09 - a[1] * b07 + a[2] * b06) * inv,
+            (a[13] * b01 - a[12] * b03 - a[14] * b00) * inv,
+            (a[8] * b03 - a[9] * b01 + a[10] * b00) * inv,
+        ]))
+    }
+
     /// Builds a rotation matrix from a glTF `[x, y, z, w]` quaternion.
     pub fn from_quat(q: [f32; 4]) -> Self {
         let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();

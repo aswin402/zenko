@@ -10,6 +10,8 @@ use super::constants::{MAX_3D_SESSION_SCENES, MAX_3D_UNDO_DEPTH};
 use super::dsl::CompiledDsl3D;
 use super::environment::Environment3DSpec;
 use super::invariants::{AssemblyLintReport, MeshInvariants, lint_assembly};
+use super::rigging::{AnimationClip3D, MixerAction3D, Skeleton3D};
+use super::scene_extras::{ClippingPlane3D, Decal3D};
 use super::{
     Camera3DSpec, Fog3DSpec, Light3D, Object3D, PartAnimation3D, PostFx3D, Scene3DSpec,
     ShadingMode3D, ViewPreset3D, flatten_scene3d,
@@ -52,6 +54,11 @@ impl Scene3DTxOp {
 struct Scene3DSnapshot {
     parts: BTreeMap<String, Arc<Object3D>>,
     part_animations: Arc<Vec<PartAnimation3D>>,
+    skeletons: Vec<Skeleton3D>,
+    clips: Vec<AnimationClip3D>,
+    mixer_actions: Vec<MixerAction3D>,
+    clipping_planes: Vec<ClippingPlane3D>,
+    decals: Vec<Decal3D>,
     camera: Camera3DSpec,
     view: ViewPreset3D,
     shading: ShadingMode3D,
@@ -71,6 +78,11 @@ impl Default for Scene3DSnapshot {
         Self {
             parts: BTreeMap::new(),
             part_animations: Arc::new(Vec::new()),
+            skeletons: Vec::new(),
+            clips: Vec::new(),
+            mixer_actions: Vec::new(),
+            clipping_planes: Vec::new(),
+            decals: Vec::new(),
             camera: Camera3DSpec::default(),
             view: ViewPreset3D::default(),
             shading: ShadingMode3D::default(),
@@ -149,6 +161,11 @@ impl TransactionalScene3D {
         Scene3DSpec {
             objects: self.state.parts.values().map(|v| (**v).clone()).collect(),
             part_animations: (*self.state.part_animations).clone(),
+            skeletons: self.state.skeletons.clone(),
+            clips: self.state.clips.clone(),
+            mixer_actions: self.state.mixer_actions.clone(),
+            clipping_planes: self.state.clipping_planes.clone(),
+            decals: self.state.decals.clone(),
             camera: self.state.camera.clone(),
             view: self.state.view,
             shading: self.state.shading,
@@ -266,6 +283,21 @@ impl TransactionalScene3D {
             if !compiled.lights.is_empty() {
                 self.state.lights = compiled.lights;
             }
+            if !compiled.clipping_planes.is_empty() {
+                self.state.clipping_planes.extend(compiled.clipping_planes);
+            }
+            if !compiled.decals.is_empty() {
+                self.state.decals.extend(compiled.decals);
+            }
+            if !compiled.skeletons.is_empty() {
+                self.state.skeletons.extend(compiled.skeletons);
+            }
+            if !compiled.clips.is_empty() {
+                self.state.clips.extend(compiled.clips);
+            }
+            if !compiled.mixer_actions.is_empty() {
+                self.state.mixer_actions.extend(compiled.mixer_actions);
+            }
             if let Some(f) = compiled.fog {
                 self.state.fog = Some(f);
             }
@@ -298,6 +330,21 @@ impl TransactionalScene3D {
             }
             if !ov.part_animations.is_empty() {
                 self.state.part_animations = Arc::new(ov.part_animations.clone());
+            }
+            if !ov.skeletons.is_empty() {
+                self.state.skeletons = ov.skeletons.clone();
+            }
+            if !ov.clips.is_empty() {
+                self.state.clips = ov.clips.clone();
+            }
+            if !ov.mixer_actions.is_empty() {
+                self.state.mixer_actions = ov.mixer_actions.clone();
+            }
+            if !ov.clipping_planes.is_empty() {
+                self.state.clipping_planes = ov.clipping_planes.clone();
+            }
+            if !ov.decals.is_empty() {
+                self.state.decals = ov.decals.clone();
             }
         }
 
