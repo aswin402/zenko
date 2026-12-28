@@ -50,10 +50,10 @@ import {
 import type { UiCustomization } from '@/lib/types'
 import { resolveComponentChrome } from '@/lib/chrome'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
-import { ZenkoVideoPlayer } from '@/components/ui/ZenkoVideoPlayer'
 import { ZenkoModel3DViewer } from '@/components/preview/ZenkoModel3DViewer'
 import { ZenkoImageSvgInspector } from '@/components/preview/ZenkoImageSvgInspector'
-import type { VideoPlayerStyle } from '@/lib/media-generation'
+import { ZenkoVideoStudioInspector } from '@/components/preview/ZenkoVideoStudioInspector'
+import { ZenkoAudioStudioInspector } from '@/components/preview/ZenkoAudioStudioInspector'
 import { Markdown } from '@/components/ui/chatcn/markdown'
 import {
   ZCraftFileIcon,
@@ -644,10 +644,6 @@ export function GlobalPreviewSidebar({
   const iconStyle: ZCraftIconStyle = inlinePreview
     ? ((uiOverride?.components.chat_page.chatcn_zcraft_icon_style as ZCraftIconStyle) || 'colored')
     : ctx.iconStyle
-  const videoPlayerStyle: VideoPlayerStyle = inlinePreview
-    ? ((uiOverride?.components.chat_page.chatcn_video_player_style as VideoPlayerStyle) ||
-      'floating_pill')
-    : ctx.videoPlayerStyle
   const sidebarChrome = inlinePreview
     ? (uiOverride ? resolveComponentChrome(uiOverride.components.chat_page, 'preview_sidebar') : '')
     : ctx.sidebarChrome
@@ -1204,6 +1200,7 @@ export function GlobalPreviewSidebar({
     target.kind !== 'website' &&
     target.kind !== 'image' &&
     target.kind !== 'video' &&
+    target.kind !== 'audio' &&
     target.kind !== 'model3d' &&
     target.kind !== 'launcher'
   const desktopWidth = expanded ? '100%' : PREVIEW_WIDTH_DESKTOP[previewConfig.widthPreset]
@@ -1486,25 +1483,39 @@ export function GlobalPreviewSidebar({
 
     if (target.kind === 'video') {
       const videoUrl = filePath ? buildZCraftInlineMediaUrl(filePath) : null
-      return (
-        <div className="flex h-full flex-col items-center justify-center gap-3 overflow-auto p-5">
-          {videoUrl ? (
-            <div className="w-full max-w-3xl overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-sm">
-              <ZenkoVideoPlayer
-                key={videoUrl}
-                src={videoUrl}
-                playerStyle={videoPlayerStyle}
-                defaultMuted={false}
-                loop={false}
-                onFullscreenOverride={
-                  !inlinePreview ? () => void handleOpenFullscreenInZenkoBrowser() : undefined
-                }
-                videoClassName="max-h-[72vh] w-full object-contain"
-              />
-            </div>
-          ) : (
-            <div className="py-8 text-xs text-[var(--muted)]">Video source unavailable.</div>
-          )}
+      return videoUrl ? (
+        <ZenkoVideoStudioInspector
+          key={videoUrl}
+          src={videoUrl}
+          title={target.title}
+          fileBytes={fileMeta?.bytes ?? target.bytes}
+          onOpenFullscreenBrowser={
+            !inlinePreview ? () => void handleOpenFullscreenInZenkoBrowser() : undefined
+          }
+        />
+      ) : (
+        <div className="flex h-full items-center justify-center text-xs text-[var(--muted)]">
+          Video source unavailable.
+        </div>
+      )
+    }
+
+    if (target.kind === 'audio') {
+      const audioUrl = filePath ? buildZCraftInlineMediaUrl(filePath) : null
+      return audioUrl ? (
+        <ZenkoAudioStudioInspector
+          key={audioUrl}
+          src={audioUrl}
+          title={target.title}
+          ext={target.ext}
+          fileBytes={fileMeta?.bytes ?? target.bytes}
+          onOpenFullscreenBrowser={
+            !inlinePreview ? () => void handleOpenFullscreenInZenkoBrowser() : undefined
+          }
+        />
+      ) : (
+        <div className="flex h-full items-center justify-center text-xs text-[var(--muted)]">
+          Audio source unavailable.
         </div>
       )
     }

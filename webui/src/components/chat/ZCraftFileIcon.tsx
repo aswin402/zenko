@@ -17,6 +17,7 @@ type GlyphKind =
   | 'code'
   | 'image'
   | 'video'
+  | 'audio'
   | 'model3d'
   | 'launcher'
   | 'file'
@@ -311,6 +312,69 @@ const FORMAT_DESCRIPTORS: Readonly<Record<string, ZCraftFormatDescriptor>> = {
     coloredBg: '#ea5829',
     coloredFg: '#ffffff',
   },
+  mkv: {
+    kind: 'video',
+    label: 'Matroska Video',
+    shortTag: 'MKV',
+    coloredBg: '#ea5829',
+    coloredFg: '#ffffff',
+  },
+  wav: {
+    kind: 'audio',
+    label: 'Broadcast WAV Audio',
+    shortTag: 'WAV',
+    coloredBg: '#ea5829',
+    coloredFg: '#ffffff',
+  },
+  mp3: {
+    kind: 'audio',
+    label: 'MP3 Audio',
+    shortTag: 'MP3',
+    coloredBg: '#ea5829',
+    coloredFg: '#ffffff',
+  },
+  ogg: {
+    kind: 'audio',
+    label: 'OGG Audio',
+    shortTag: 'OGG',
+    coloredBg: '#ea5829',
+    coloredFg: '#ffffff',
+  },
+  opus: {
+    kind: 'audio',
+    label: 'Opus Audio',
+    shortTag: 'OPUS',
+    coloredBg: '#ea5829',
+    coloredFg: '#ffffff',
+  },
+  flac: {
+    kind: 'audio',
+    label: 'Lossless FLAC',
+    shortTag: 'FLAC',
+    coloredBg: '#ea5829',
+    coloredFg: '#ffffff',
+  },
+  m4a: {
+    kind: 'audio',
+    label: 'M4A Audio',
+    shortTag: 'M4A',
+    coloredBg: '#ea5829',
+    coloredFg: '#ffffff',
+  },
+  aac: {
+    kind: 'audio',
+    label: 'AAC Audio',
+    shortTag: 'AAC',
+    coloredBg: '#ea5829',
+    coloredFg: '#ffffff',
+  },
+  otio: {
+    kind: 'code',
+    label: 'OpenTimelineIO',
+    shortTag: 'OTIO',
+    coloredBg: '#475569',
+    coloredFg: '#ffffff',
+  },
 }
 
 export function getZCraftFormatDescriptor(ext: string): ZCraftFormatDescriptor {
@@ -397,6 +461,16 @@ function FormatGlyphSvg({ kind, className }: { kind: GlyphKind; className?: stri
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
           <rect x="3" y="5" width="18" height="14" rx="2" />
           <polygon points="10 9 16 12 10 15 10 9" fill="currentColor" stroke="none" />
+        </svg>
+      )
+    case 'audio':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
+          <path d="M4 10v4" />
+          <path d="M8 7v10" />
+          <path d="M12 4v16" />
+          <path d="M16 7v10" />
+          <path d="M20 10v4" />
         </svg>
       )
     case 'model3d':

@@ -12,6 +12,7 @@ export type GlobalPreviewKind =
   | 'code'
   | 'image'
   | 'video'
+  | 'audio'
   | 'model3d'
   | 'website'
   | 'launcher'
@@ -178,9 +179,10 @@ const DOCUMENT_EXTS: ReadonlySet<string> = new Set([
   'zip',
 ])
 const IMAGE_EXTS: ReadonlySet<string> = new Set(['png', 'jpg', 'jpeg', 'webp', 'svg', 'gif', 'apng'])
-const VIDEO_EXTS: ReadonlySet<string> = new Set(['mp4', 'm4v', 'webm', 'mov'])
+const VIDEO_EXTS: ReadonlySet<string> = new Set(['mp4', 'm4v', 'webm', 'mov', 'mkv'])
+const AUDIO_EXTS: ReadonlySet<string> = new Set(['wav', 'mp3', 'ogg', 'opus', 'flac', 'm4a', 'aac'])
 const MODEL3D_EXTS: ReadonlySet<string> = new Set(['glb', 'gltf', 'obj', 'stl', '3mf'])
-const MEDIA_EXTS: ReadonlySet<string> = new Set([...IMAGE_EXTS, ...VIDEO_EXTS])
+const MEDIA_EXTS: ReadonlySet<string> = new Set([...IMAGE_EXTS, ...VIDEO_EXTS, ...AUDIO_EXTS])
 const CODE_AND_MD_EXTS: ReadonlySet<string> = new Set([
   'md',
   'markdown',
@@ -239,10 +241,10 @@ export const PREVIEW_CATEGORY_REGISTRY: readonly PreviewCategoryDescriptor[] = [
   },
   {
     id: 'media',
-    label: 'Images & Video',
+    label: 'Images, Video & Audio',
     shortLabel: 'Media',
-    description: 'Inspect generated PNG/SVG/WebP visuals and themed MP4/WebM videos.',
-    placeholder: 'Filter images & videos or enter path…',
+    description: 'Inspect PNG/SVG/WebP visuals, SMPTE/Scopes MP4/WebM videos, and LUFS/Waveform audio masters.',
+    placeholder: 'Filter images, videos & audio or enter path…',
     iconKey: 'image',
     exts: MEDIA_EXTS,
   },
@@ -308,6 +310,7 @@ export function previewKindToCategory(kind: GlobalPreviewKind): PreviewLauncherC
     document: 'document',
     image: 'media',
     video: 'media',
+    audio: 'media',
     sheet: 'sheet',
     markdown: 'code',
     code: 'code',
@@ -345,6 +348,7 @@ export function classifyFilePreviewKind(ext: string): GlobalPreviewKind {
   if (MARKDOWN_EXTS.has(lower)) return 'markdown'
   if (MODEL3D_EXTS.has(lower)) return 'model3d'
   if (VIDEO_EXTS.has(lower)) return 'video'
+  if (AUDIO_EXTS.has(lower)) return 'audio'
   if (IMAGE_EXTS.has(lower)) return 'image'
   if (DOCUMENT_EXTS.has(lower)) return 'document'
   return 'code'

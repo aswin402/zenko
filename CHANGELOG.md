@@ -4,6 +4,18 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.349] - 2026-12-28
+
+Shipped **Phase 4 (final phase) of the FilmCraft/EffectCraft Video, Audio & Preview upgrade**: replaced the 32 MiB full-file RAM buffer in Zenko's media file API with zero-copy `64 KiB` chunked HTTP `206 Range` streaming (up to 2 GiB), registered full broadcast audio MIMEs, and shipped zero-dependency 60/30/10 **Video & Audio Studio Inspectors** across the Right Preview Sidebar and ZBrowser Fullscreen Stage.
+
+### Zero-Copy Streamed HTTP `206 Range` Media Server & Full Audio MIMEs (`crates/zenko-webui/src/api/zcraft.rs`, `crates/zenko-zcraft/src/constants.rs`)
+- **Constant-RAM Async Byte-Range Streaming (`api_zcraft_file`):** Upgraded `/api/zcraft/file` from reading whole files into RAM (`MAX_DOC_FILE_BYTES = 32 MiB`) to seeking directly on `tokio::fs::File` and streaming exact HTTP `Range` (`206 Partial Content`) / `200 OK` slices in `64 KiB` chunks (`stream_file_byte_range`, supporting up to `2 GiB` binary media with ~500× lower per-request RAM) while preserving `nosniff`, `sandbox` CSP, and safe `Content-Disposition`.
+- **Full Audio/Video/NLE MIME Support (`constants.rs`, `zcraft.rs`, `zcraft-links.ts`):** Registered `ogg`, `opus`, `flac`, `m4a`, `aac`, `mkv`, `otio`, `srt`, and `vtt` across Zenko's backend MIME table, openable jail allowlist, and WebUI file classifiers.
+
+### Zero-Dependency Video & Audio Studio Inspectors (`webui/src/components/preview/{media/types.ts,media/audioAnalysis.ts,ZenkoVideoStudioInspector.tsx,ZenkoAudioStudioInspector.tsx}`)
+- **Video Studio Inspector (`ZenkoVideoStudioInspector.tsx`):** Replaced the bare `<video>` preview in `GlobalPreviewSidebar` and `FullscreenPreviewStage` with SMPTE timecode (`HH:MM:SS:FF` @ `24/25/30/60 fps`), frame-accurate stepping (`-1f`/`+1f`, `,`/`.`), NLE `J/K/L` shuttle, precision draggable timeline with A/B Loop markers (`I`/`O`/`X`), playback speed (`0.25×..2×`), SVG Safe-Zone & framing guides (`Action/Title 90%/80%`, `9:16 Vertical`, `1:1 Square`, `Rule of Thirds`), live Canvas2D Video Scopes HUD (`RGB Histogram`, `RGB Parade`, `CbCr Vectorscope` reusing Zenko's image scope engine), and 1-click lossless frame PNG Snapshot.
+- **Broadcast Audio Studio Inspector (`ZenkoAudioStudioInspector.tsx`, `GlobalPreviewKind: 'audio'`):** Added native `.wav`/`.mp3`/`.ogg`/`.opus`/`.flac`/`.m4a`/`.aac` inspection with HiDPI mirrored Peak+RMS waveform scrubbing (`1×..8×` zoom + A/B Loop), live 60fps Web Audio `AnalyserNode` 48-band logarithmic FFT Spectrum + Peak-Hold VU Meter, and broadcast loudness telemetry (`Integrated LUFS`, `Sample Peak dBFS`, `Crest Factor`, `-16 / -14 / -23 LUFS` target check) — zero extra npm packages, strict 60/30/10 theme token inheritance.
+
 ## [0.1.348] - 2026-12-28
 
 Shipped **Phase 3 of the FilmCraft/EffectCraft Video, VFX & NLE upgrade** for Zenko's native Rust `zenko-zstudio`, adding multitrack NLE editing (`V1/V2/V3..V8`), non-destructive edit algebra, Scene Edit Detection, Auto Reframe (16:9 → 9:16), pyramidal Lucas-Kanade Optical Flow & Morph Cut, streaming bounded-RAM frame encoding + pure-Rust LZ4 frame caching, alpha-channel video export, bidirectional `.otio` import, `probe_media`, and `Nle` project persistence (zero new external crate dependencies).

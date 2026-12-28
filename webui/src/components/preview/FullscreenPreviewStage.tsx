@@ -30,12 +30,14 @@ import {
 } from '@/lib/zcraft-links'
 import { ZCraftFileIcon, getZCraftFormatDescriptor } from '@/components/chat/ZCraftFileIcon'
 import { ZenkoModel3DViewer } from '@/components/preview/ZenkoModel3DViewer'
+import { ZenkoImageSvgInspector } from '@/components/preview/ZenkoImageSvgInspector'
+import { ZenkoVideoStudioInspector } from '@/components/preview/ZenkoVideoStudioInspector'
+import { ZenkoAudioStudioInspector } from '@/components/preview/ZenkoAudioStudioInspector'
 import {
   classifyFilePreviewKind,
   normalizeSafeWebsiteUrl,
   type GlobalPreviewKind,
 } from '@/components/preview/types'
-import { ZenkoVideoPlayer } from '@/components/ui/ZenkoVideoPlayer'
 import { Markdown } from '@/components/ui/chatcn/markdown'
 import { cn } from '@/lib/utils'
 
@@ -67,7 +69,7 @@ function parseFullscreenParams(): {
   const rawKind = (sp.get('kind') || '').trim() as GlobalPreviewKind
   const kind: GlobalPreviewKind =
     rawKind &&
-    (['document', 'sheet', 'markdown', 'code', 'image', 'video', 'model3d', 'website'] as const).includes(
+    (['document', 'sheet', 'markdown', 'code', 'image', 'video', 'audio', 'model3d', 'website'] as const).includes(
       rawKind as never,
     )
       ? rawKind
@@ -92,7 +94,6 @@ export function FullscreenPreviewStage() {
   const [activeSheet, setActiveSheet] = useState<string | null>(null)
   const [rawText, setRawText] = useState('')
   const [loading, setLoading] = useState(false)
-  const [imageZoomActual, setImageZoomActual] = useState(false)
 
   // Hydrate Zenko's active 60/30/10 theme immediately
   useEffect(() => {
@@ -252,16 +253,6 @@ export function FullscreenPreviewStage() {
             </div>
           ) : null}
 
-          {params.kind === 'image' ? (
-            <button
-              type="button"
-              onClick={() => setImageZoomActual((z) => !z)}
-              className="inline-flex h-7 items-center rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 font-mono text-[11px] text-[var(--muted)] transition-colors hover:border-[var(--accent)]/60 hover:text-[var(--fg)]"
-            >
-              {imageZoomActual ? 'Fit' : '100%'}
-            </button>
-          ) : null}
-
           {downloadUrl ? (
             <a
               href={downloadUrl}
@@ -295,34 +286,29 @@ export function FullscreenPreviewStage() {
             demoPreset={params.demo}
           />
         ) : params.kind === 'video' ? (
-          <div className="flex h-full w-full items-center justify-center p-4">
-            {mediaUrl ? (
-              <div className="h-full max-h-full w-full max-w-6xl overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
-                <ZenkoVideoPlayer
-                  src={mediaUrl}
-                  defaultMuted={false}
-                  loop={false}
-                  videoClassName="h-full w-full object-contain"
-                />
-              </div>
-            ) : (
-              <div className="text-xs text-[var(--muted)]">Video source unavailable.</div>
-            )}
-          </div>
+          mediaUrl ? (
+            <ZenkoVideoStudioInspector src={mediaUrl} title={params.title} />
+          ) : (
+            <div className="flex h-full items-center justify-center text-xs text-[var(--muted)]">
+              Video source unavailable.
+            </div>
+          )
+        ) : params.kind === 'audio' ? (
+          mediaUrl ? (
+            <ZenkoAudioStudioInspector src={mediaUrl} title={params.title} ext={params.ext} />
+          ) : (
+            <div className="flex h-full items-center justify-center text-xs text-[var(--muted)]">
+              Audio source unavailable.
+            </div>
+          )
         ) : params.kind === 'image' ? (
-          <div className="flex h-full w-full items-center justify-center overflow-auto p-6">
-            {mediaUrl ? (
-              <img
-                src={mediaUrl}
-                alt={params.title}
-                onClick={() => setImageZoomActual((z) => !z)}
-                className={cn(
-                  'cursor-zoom-in rounded-xl border border-[var(--border)] shadow-md',
-                  imageZoomActual ? 'max-h-none max-w-none cursor-zoom-out' : 'max-h-full max-w-full object-contain',
-                )}
-              />
-            ) : null}
-          </div>
+          mediaUrl ? (
+            <ZenkoImageSvgInspector src={mediaUrl} ext={params.ext} title={params.title} />
+          ) : (
+            <div className="flex h-full items-center justify-center text-xs text-[var(--muted)]">
+              Image source unavailable.
+            </div>
+          )
         ) : viewMode === 'source' ? (
           <div className="mx-auto w-full max-w-5xl p-6">
             {loading && !rawText ? (

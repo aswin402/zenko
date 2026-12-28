@@ -16,7 +16,7 @@ use std::path::{Component, Path as StdPath, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::watch;
 use zenko_zcraft::constants::MAX_DOC_FILE_BYTES;
 use zenko_zcraft::{
@@ -56,8 +56,9 @@ const ZCRAFT_PREVIEWABLE_EXTS: &[&str] = &["pdf", "docx", "xlsx", "pptx"];
 const ZCRAFT_OPENABLE_EXTS: &[&str] = &[
     "pdf", "docx", "doc", "odt", "rtf", "xlsx", "xls", "ods", "csv", "tsv", "pptx", "ppt", "odp",
     "md", "markdown", "txt", "json", "yaml", "yml", "toml", "xml", "html", "tex", "epub", "ipynb",
-    "png", "jpg", "jpeg", "webp", "gif", "apng", "svg", "mp3", "wav", "mp4", "m4v", "webm", "mov",
-    "glb", "gltf", "obj", "stl", "3mf", "zip",
+    "png", "jpg", "jpeg", "webp", "gif", "apng", "svg", "mp3", "wav", "ogg", "opus", "flac",
+    "m4a", "aac", "mp4", "m4v", "webm", "mov", "mkv", "otio", "srt", "vtt", "glb", "gltf", "obj",
+    "stl", "3mf", "zip",
 ];
 const ZCRAFT_URI_PREFIXES: &[&str] = &["file://localhost", "file://", "sandbox:", "computer://"];
 const PROXY_FORWARD_HEADERS: &[&str] = &[
@@ -419,13 +420,18 @@ fn ext_lower(path: &StdPath) -> String {
         .to_ascii_lowercase()
 }
 
+/// Maximum file size served via zero-copy async byte streaming for binary media (2 GiB).
+const MAX_STREAMED_MEDIA_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Constant per-request read buffer size (64 KiB) for O(1)-RAM HTTP `206 Range` media streaming.
+const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+
 /// Parses a single RFC 9110 HTTP `Range: bytes=...` header into an inclusive `(start, end)` pair.
 /// Multi-range specs return `None` (caller serves `200 OK` full response per spec); syntactically
 /// invalid or unsatisfiable single ranges return `Some(Err(()))` (caller serves `416`).
 pub(crate) fn parse_http_byte_range(
     header_val: &str,
-    total_len: usize,
-) -> Option<std::result::Result<(usize, usize), ()>> {
+    total_len: u64,
+) -> Option<std::result::Result<(u64, u64), ()>> {
     let spec = header_val.trim().strip_prefix("bytes=")?;
     if spec.contains(',') {
         return None;
@@ -437,14 +443,14 @@ pub(crate) fn parse_http_byte_range(
     let start_s = start_s.trim();
     let end_s = end_s.trim();
     if start_s.is_empty() {
-        let suffix: usize = match end_s.parse() {
+        let suffix: u64 = match end_s.parse() {
             Ok(n) if n > 0 => n,
             _ => return Some(Err(())),
         };
         let start = total_len.saturating_sub(suffix);
         return Some(Ok((start, total_len - 1)));
     }
-    let Ok(start) = start_s.parse::<usize>() else {
+    let Ok(start) = start_s.parse::<u64>() else {
         return Some(Err(()));
     };
     if start >= total_len {
@@ -453,7 +459,7 @@ pub(crate) fn parse_http_byte_range(
     let end = if end_s.is_empty() {
         total_len - 1
     } else {
-        match end_s.parse::<usize>() {
+        match end_s.parse::<u64>() {
             Ok(e) if e >= start => e.min(total_len - 1),
             _ => return Some(Err(())),
         }
@@ -471,10 +477,35 @@ fn is_safe_inline_media_mime(mime: &str) -> bool {
         )
 }
 
+/// Streams exactly `remaining` bytes from an already-seeked `tokio::fs::File` in `64 KiB` chunks
+/// with zero full-file RAM buffering.
+fn stream_file_byte_range(file: tokio::fs::File, remaining: u64) -> axum::body::Body {
+    let stream = futures_util::stream::unfold(
+        (file, remaining),
+        |(mut file, rem)| async move {
+            if rem == 0 {
+                return None;
+            }
+            let to_read = (rem as usize).min(STREAM_CHUNK_BYTES);
+            let mut chunk = vec![0u8; to_read];
+            match file.read(&mut chunk).await {
+                Ok(0) => None,
+                Ok(n) => {
+                    chunk.truncate(n);
+                    let next_rem = rem.saturating_sub(n as u64);
+                    Some((Ok::<Bytes, std::io::Error>(Bytes::from(chunk)), (file, next_rem)))
+                }
+                Err(err) => Some((Err(err), (file, 0))),
+            }
+        },
+    );
+    axum::body::Body::from_stream(stream)
+}
+
 /// `GET /api/zcraft/file?path=<workspace-or-hub-path>[&inline=true]`
-/// Supports HTTP `Range` (`206 Partial Content` + `Accept-Ranges: bytes`) for smooth native
-/// HTML5 `<video>` / `<audio>` scrubbing while enforcing `nosniff`, `sandbox` CSP, and safe
-/// `Content-Disposition` (inline only for non-scriptable binary media when `inline=true`).
+/// Zero-copy async streamed HTTP `Range` (`206 Partial Content` + `Accept-Ranges: bytes`) for
+/// instant scrubbing across large 4K videos and broadcast 48 kHz WAV/FLAC audio (constant 64 KiB RAM),
+/// while enforcing `nosniff`, `sandbox` CSP, and safe `Content-Disposition`.
 pub async fn api_zcraft_file(
     State(state): State<WebState>,
     headers: HeaderMap,
@@ -484,26 +515,63 @@ pub async fn api_zcraft_file(
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
-    let bytes = match read_jailed_bytes(&path).await {
-        Ok(b) => b,
-        Err(e) => return e.into_response(),
+    let mut file = match tokio::fs::File::open(&path).await {
+        Ok(f) => f,
+        Err(_) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "document not found" })),
+            )
+                .into_response();
+        }
+    };
+    let meta = match file.metadata().await {
+        Ok(m) => m,
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "failed to read file metadata" })),
+            )
+                .into_response();
+        }
     };
 
     let safe_name = sanitize_filename(&raw_name);
     let mime = zenko_zcraft::constants::lookup_document_mime(&ext_lower(&path));
+    let size_cap = if is_safe_inline_media_mime(mime) {
+        MAX_STREAMED_MEDIA_BYTES
+    } else {
+        MAX_DOC_FILE_BYTES
+    };
+    let total_len = meta.len();
+    if total_len > size_cap {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({
+                "error": format!(
+                    "file exceeds streaming size limit ({} MiB)",
+                    size_cap / (1024 * 1024)
+                )
+            })),
+        )
+            .into_response();
+    }
+
     let disposition = if q.inline == Some(true) && is_safe_inline_media_mime(mime) {
         format!("inline; filename=\"{safe_name}\"")
     } else {
         format!("attachment; filename=\"{safe_name}\"")
     };
-    let total_len = bytes.len();
 
     if let Some(range_raw) = headers.get(header::RANGE).and_then(|v| v.to_str().ok())
         && let Some(parsed) = parse_http_byte_range(range_raw, total_len)
     {
         return match parsed {
             Ok((start, end)) => {
-                let slice = bytes[start..=end].to_vec();
+                if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                }
+                let slice_len = end.saturating_sub(start).saturating_add(1);
                 Response::builder()
                     .status(StatusCode::PARTIAL_CONTENT)
                     .header(header::CONTENT_TYPE, mime)
@@ -513,11 +581,11 @@ pub async fn api_zcraft_file(
                         header::CONTENT_RANGE,
                         format!("bytes {start}-{end}/{total_len}"),
                     )
-                    .header(header::CONTENT_LENGTH, slice.len().to_string())
+                    .header(header::CONTENT_LENGTH, slice_len.to_string())
                     .header(header::CACHE_CONTROL, "private, no-cache")
                     .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
                     .header(header::CONTENT_SECURITY_POLICY, "sandbox; default-src 'none'")
-                    .body(axum::body::Body::from(slice))
+                    .body(stream_file_byte_range(file, slice_len))
                     .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
             }
             Err(()) => Response::builder()
@@ -538,7 +606,7 @@ pub async fn api_zcraft_file(
         .header(header::CACHE_CONTROL, "private, no-cache")
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::CONTENT_SECURITY_POLICY, "sandbox; default-src 'none'")
-        .body(axum::body::Body::from(bytes))
+        .body(stream_file_byte_range(file, total_len))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
@@ -2697,10 +2765,33 @@ mod range_tests {
         assert!(is_safe_inline_media_mime("video/mp4"));
         assert!(is_safe_inline_media_mime("video/webm"));
         assert!(is_safe_inline_media_mime("audio/wav"));
+        assert!(is_safe_inline_media_mime("audio/flac"));
+        assert!(is_safe_inline_media_mime("audio/ogg"));
+        assert!(is_safe_inline_media_mime("audio/opus"));
         assert!(is_safe_inline_media_mime("image/png"));
         assert!(is_safe_inline_media_mime("image/webp"));
         assert!(!is_safe_inline_media_mime("image/svg+xml"));
         assert!(!is_safe_inline_media_mime("text/html; charset=utf-8"));
         assert!(!is_safe_inline_media_mime("application/pdf"));
+    }
+
+    #[tokio::test]
+    async fn streamed_file_byte_range_returns_exact_slice_across_multiple_chunks() {
+        use axum::body::to_bytes;
+        use tokio::io::AsyncSeekExt;
+        let tmp = std::env::temp_dir().join(format!("zenko_stream_range_{}.bin", std::process::id()));
+        let payload: Vec<u8> = (0..(180 * 1024)).map(|i| (i % 251) as u8).collect();
+        tokio::fs::write(&tmp, &payload).await.expect("write test media");
+
+        let mut f = tokio::fs::File::open(&tmp).await.expect("open test media");
+        let start = 70_000u64;
+        let end = 160_000u64;
+        let len = end - start + 1;
+        f.seek(std::io::SeekFrom::Start(start)).await.expect("seek");
+        let body = super::stream_file_byte_range(f, len);
+        let collected = to_bytes(body, 256 * 1024).await.expect("collect streamed range");
+        assert_eq!(collected.len(), len as usize);
+        assert_eq!(&collected[..], &payload[start as usize..=end as usize]);
+        let _ = tokio::fs::remove_file(&tmp).await;
     }
 }
