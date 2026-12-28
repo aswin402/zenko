@@ -37,15 +37,16 @@ use zenko_zcraft::constants::{
 use zenko_zstudio::{
     AudioEnvelopeCurve, Axis3D, BLEND_MODE_NAMES, BlendMode, BrandKitSpec, CANVAS_PRESETS,
     CaptionStyle, DEFAULT_STUDIO_AUDIO_RATE, DIAGRAM_KIND_NAMES, DeckToVideoOptions, DiagramSpec,
-    Export3DFormat, HtmlCompileOptions, HtmlRenderEngineMode, MAX_ANIM_FRAMES, NleClip,
+    Export3DFormat, HtmlCompileOptions, HtmlRenderEngineMode, LinearImageF32, MAX_ANIM_FRAMES,
+    MaskSpec, NleClip,
     NleColorGrade, NleEditSpec, NleOverlay, PHOTO_LUT_PRESETS, PhotoOp, ProjectPatchOp,
     SOUNDTRACK_KINDS, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS, STUDIO_RECIPES, STUDIO_TEMPLATES,
     STUDIO_VIDEO_FORMATS, SafeZoneProfile, Scene3DSessionStore, Scene3DSpec, Scene3DTxOp,
     SceneTransitionKind, SfxEvent, SfxKind, SoundtrackKind, StudioAnimFormat, StudioCanvasSpec,
-    StudioImageFormat, StudioMotionSpec, StudioProjectFile, StudioProjectPayload,
+    StudioImageFormat, StudioMotionSpec, StudioPhotoSpec, StudioProjectFile, StudioProjectPayload,
     StudioVideoFormat, VideoEncoderMode, ZStudioError, analyze_part_features,
     analyze_reference_gif_bytes, analyze_reference_rgba_sequence, analyze_wav_audio,
-    apply_brand_kit_to_motion, apply_photo_pipeline, apply_project_patches, audit_3d_print_dfm,
+    apply_brand_kit_to_motion, apply_photo_pipeline_f32, apply_project_patches, audit_3d_print_dfm,
     compare_png_renders,
     compile_html_to_canvas, compile_html_to_motion, compile_markdown_to_motion_spec,
     compile_pdf_to_motion_spec, compile_pptx_to_motion_spec, compile_studio_recipe,
@@ -61,7 +62,8 @@ use zenko_zstudio::{
     lint_assembly, list_studio_recipes, list_studio_templates, mix_voice_bgm_and_sfx, parse_srt,
     parse_vtt, reflow_motion_spec_for_preset, render_motion_storyboard_with_safe_zone,
     render_nle_edit, render_scene3d_to_pixmap, render_scene3d_to_png, render_scene3d_to_rgba8,
-    render_snapshot_frames, render_studio_animation, render_studio_diagram, render_studio_scene,
+    render_scopes_rgba, render_snapshot_frames, render_studio_animation, render_studio_diagram,
+    render_studio_scene,
     render_studio_template, render_studio_video, resolve_canvas_preset, rgba8_to_premul_pixmap,
     sanitize_slug, section_slice_mesh, serialize_srt, split_text_to_caption_cues,
     synthesize_soundtrack_wav, wav_duration_sec, wrap_html_for_browser_capture,
@@ -142,9 +144,12 @@ impl Tool for ZStudioTool {
             ("time_sec", json!({ "type": "number", "description": "Optional evaluation timestamp in seconds for `create_3d` still renders." })),
             ("text", json!({ "type": "string", "description": "Spoken script text for standalone `synthesize_voice` (produces `.wav` + `.srt` + per-frame lip-sync `mouth_open_per_frame` without creating any dummy video)." })),
             ("model_id", json!({ "type": "string", "description": "Optional local TTS model ID for `synthesize_voice` (defaults to installed Kokoro TTS model)." })),
-            ("ops", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered non-destructive photo ops for `edit_image` (`resize`, `crop`, `trim`, `rotate`, `flip`, `adjust`, `curves`, `levels`, `auto_levels`, `color_grade` [presets: obsidian_cinema|vermilion_warm|arctic_cool|matte_film|high_contrast_bw|golden_hour], `lut_cube` [inline `cube_text` or `.cube` `path`], `blur`, `sharpen`, `vignette`, `grain`, `duotone`, `rounded_corners`, `border`, `chroma_key`, `overlay` [`path`, `x`, `y`, `opacity`, `blend_mode`])." })),
+            ("ops", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered non-destructive 32-bit float linear photo darkroom ops for `edit_image` (`tone_recovery` [highlights/shadows/whites/blacks + 4-split parametric curve], `hsl_mixer` [8-band OkLCh selective hue/sat/lum + skin_safe_vibrance], `color_wheels` [3-way luma-qualified shadows/midtones/highlights/global], `clarity_dehaze` [guided-filter clarity/texture + dark-channel dehaze], `denoise` [Oklab À-trous luma/chroma], `inpaint` [PatchMatch + Poisson membrane heal], `lens_correct` [radial k1/k2 + lateral CA + keystone], `straighten` [arbitrary angle + inscribed auto_crop], `resize_lanczos`, `smart_sharpen`, `pro_vignette`, `crystal_grain`, `masked_adjust` [composable linear/radial/luminance/color/rect/polygon local masks], `hdr_fuse` [Mertens multi-exposure brackets `paths`], `resize`, `crop`, `trim`, `rotate`, `flip`, `adjust`, `curves`, `levels`, `auto_levels`, `color_grade` [presets: obsidian_cinema|vermilion_warm|arctic_cool|matte_film|high_contrast_bw|golden_hour], `lut_cube`, `blur`, `sharpen`, `vignette`, `grain`, `duotone`, `rounded_corners`, `border`, `chroma_key` [with `despill`], `overlay` [`path`, `x`, `y`, `opacity`, `blend_mode`])." })),
+            ("bit_depth", json!({ "type": "integer", "enum": [8, 16], "description": "PNG output bit depth for `edit_image` / `patch_project` photo darkroom renders (`8` default with IGN dithering, `16` for true 16-bit-per-channel PNG export)." })),
+            ("render_scopes", json!({ "type": "boolean", "description": "When true on `edit_image` or `patch_project` photo render, writes a sibling 3-panel 60/30/10 RGB Parade / Luma Waveform / CbCr Vectorscope diagnostic PNG." })),
+            ("source_path", json!({ "type": "string", "description": "Source raster image path (PNG/JPEG+EXIF/WebP/GIF) when creating a non-destructive `photo` darkroom project via `patch_project` (`op: create`)." })),
             ("project", json!({ "type": "string", "description": "Project slug or `.zstudio.json` path for `patch_project` (defaults to `hub:zstudio/projects/<slug>.zstudio.json`)." })),
-            ("patches", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered surgical patch ops for `patch_project` (`set_theme`, `set_title`, `set_dimensions`, `set_fps`, `set_background`, `set_node`, `replace_node`, `add_layer`, `remove_node`, `add_scene`, `remove_scene`, `update_scene`, `reorder_scenes`, `add_track`, `remove_tracks`, `add_caption`, `clear_captions`)." })),
+            ("patches", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered surgical patch ops for `patch_project` (`set_theme`, `set_title`, `set_dimensions`, `set_fps`, `set_background`, `set_node`, `replace_node`, `add_layer`, `remove_node`, `add_scene`, `remove_scene`, `update_scene`, `reorder_scenes`, `add_track`, `remove_tracks`, `add_caption`, `clear_captions`, `add_photo_op`, `replace_photo_op`, `remove_photo_op`, `clear_photo_ops`, `set_photo_source`)." })),
             ("render", json!({ "type": "boolean", "description": "For `patch_project`: immediately render the created/patched/undone project to an image/SVG/PDF/video in the same call." })),
             ("steps", json!({ "type": "integer", "description": "Number of undo/redo steps for `patch_project` (`op: undo|redo`, default 1)." })),
             ("clips", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered video/GIF/image clips for `edit_video` (`path`, `start_sec`, `end_sec`, `duration_sec`, `speed` [0.25..4.0], `mute`, `volume_db`, `transition_in` [cut|crossfade|fade_black|wipe_left|wipe_up|slide_left|iris], `transition_sec`, `crop`, `rotate_deg`, `flip_h`, `flip_v`, `grade`)." })),
@@ -3260,7 +3265,7 @@ fn default_vault_output(stem_hint: &str, ext: &str) -> String {
     format!("hub:{HUB_SUBDIR_ZSTUDIO}/{final_stem}_{ts}.{ext}")
 }
 
-/// Decodes PNG/WebP/GIF directly in pure Rust, with an optional host `ffmpeg` fallback for JPEG/TIFF inputs.
+/// Decodes PNG/JPEG(+EXIF)/WebP/GIF directly in pure Rust, with optional host `ffmpeg` fallback for BMP/TIFF.
 async fn decode_jailed_raster_rgba(
     ctx: &ToolContext,
     raw_path: &str,
@@ -3307,48 +3312,14 @@ async fn decode_jailed_raster_rgba(
     }
 }
 
-async fn handle_edit_image(
-    ctx: &ToolContext,
-    args: &Value,
-) -> std::result::Result<ToolOutput, ZStudioError> {
-    let raw_path = args
-        .get("path")
-        .or_else(|| args.get("input"))
-        .or_else(|| args.get("source"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            ZStudioError::invalid_arg(
-                "missing `path` for `edit_image`",
-                "Pass `path` pointing to an existing PNG/WebP/GIF/JPEG image plus an `ops` array.",
-            )
-        })?;
-
-    let raw_ops = args
-        .get("ops")
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            ZStudioError::invalid_arg(
-                "missing `ops` array for `edit_image`",
-                format!(
-                    "Pass `ops: [...]` (supported: resize, crop, trim, rotate, flip, adjust, curves, levels, auto_levels, color_grade [presets: {}], lut_cube, blur, sharpen, vignette, grain, duotone, rounded_corners, border, chroma_key, overlay [blend_modes: {}]).",
-                    PHOTO_LUT_PRESETS.join(", "),
-                    BLEND_MODE_NAMES.join(", "),
-                ),
-            )
-        })?;
-    if raw_ops.is_empty() {
-        return Err(ZStudioError::invalid_arg(
-            "`ops` array must contain at least one photo operation",
-            "Add one or more operations such as `adjust`, `curves`, `color_grade`, `blur`, `sharpen`, `resize`, or `overlay`.",
-        ));
-    }
-
-    let (src_path, source_img) = decode_jailed_raster_rgba(ctx, raw_path).await?;
-    let mut parsed_ops: Vec<PhotoOp> = Vec::with_capacity(raw_ops.len());
-
-    for (idx, raw_item) in raw_ops.iter().enumerate() {
+fn parse_photo_op_item<'a>(
+    ctx: &'a ToolContext,
+    raw_item: &'a Value,
+    idx: usize,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = std::result::Result<PhotoOp, ZStudioError>> + Send + 'a>,
+> {
+    Box::pin(async move {
         let item = normalize_op_tag(raw_item);
         let op_name = item
             .get("op")
@@ -3378,13 +3349,13 @@ async fn handle_edit_image(
                     .get("blend_mode")
                     .and_then(|v| serde_json::from_value::<BlendMode>(v.clone()).ok())
                     .unwrap_or(BlendMode::Normal);
-                parsed_ops.push(PhotoOp::CompositeOverlay {
+                Ok(PhotoOp::CompositeOverlay {
                     overlay: overlay_img,
                     x,
                     y,
                     opacity,
                     blend_mode,
-                });
+                })
             }
             "lut_cube" | "lut" => {
                 let cube_text = if let Some(inline) = item
@@ -3414,39 +3385,151 @@ async fn handle_edit_image(
                     ));
                 };
                 let strength = item.get("strength").and_then(Value::as_f64).unwrap_or(1.0) as f32;
-                parsed_ops.push(PhotoOp::LutCube {
+                Ok(PhotoOp::LutCube {
                     cube_text,
                     strength,
-                });
+                })
             }
-            _ => {
-                let parsed: PhotoOp = serde_json::from_value(item.clone()).map_err(|e| {
+            "hdr_fuse" | "hdr_merge" => {
+                let raw_paths = item
+                    .get("paths")
+                    .or_else(|| item.get("brackets"))
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| {
+                        ZStudioError::invalid_arg(
+                            format!("ops[{idx}] (`hdr_fuse`) requires `paths: [...]`"),
+                            "Provide 1..=7 additional exposure bracket image paths to fuse with the base `path`.",
+                        )
+                    })?;
+                if raw_paths.is_empty() {
+                    return Err(ZStudioError::invalid_arg(
+                        format!("ops[{idx}] (`hdr_fuse`) `paths` must contain at least 1 bracket path"),
+                        "Pass additional exposure bracket paths in `paths`.",
+                    ));
+                }
+                let mut brackets = Vec::with_capacity(raw_paths.len().min(7));
+                for b_item in raw_paths.iter().take(7) {
+                    let b_path = b_item
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            ZStudioError::invalid_arg(
+                                format!("ops[{idx}] (`hdr_fuse`) contains non-string bracket path"),
+                                "Pass jailed string paths in `paths`.",
+                            )
+                        })?;
+                    let (_, img) = decode_jailed_raster_rgba(ctx, b_path).await?;
+                    brackets.push(img);
+                }
+                Ok(PhotoOp::HdrFuse { brackets })
+            }
+            "masked_adjust" | "local_adjust" => {
+                let mask_val = item.get("mask").cloned().ok_or_else(|| {
                     ZStudioError::invalid_arg(
-                        format!("invalid photo op at ops[{idx}]: {e}"),
-                        "Check op name and field types (`resize`, `crop`, `trim`, `rotate`, `flip`, `adjust`, `curves`, `levels`, `auto_levels`, `color_grade`, `lut_cube`, `blur`, `sharpen`, `vignette`, `grain`, `duotone`, `rounded_corners`, `border`, `chroma_key`, `overlay`).",
+                        format!("ops[{idx}] (`masked_adjust`) requires `mask`"),
+                        "Pass `mask: { layers: [{ kind: \"linear_gradient|radial_gradient|luminance_range|color_range|rect|polygon\", ... }] }`.",
                     )
                 })?;
-                parsed_ops.push(parsed);
+                let mask: MaskSpec = serde_json::from_value(mask_val).map_err(|e| {
+                    ZStudioError::invalid_arg(
+                        format!("invalid `mask` at ops[{idx}]: {e}"),
+                        "Check `mask.layers` shape fields (`linear_gradient`, `radial_gradient`, `luminance_range`, `color_range`, `rect`, `polygon`).",
+                    )
+                })?;
+                let sub_arr = item.get("ops").and_then(Value::as_array).ok_or_else(|| {
+                    ZStudioError::invalid_arg(
+                        format!("ops[{idx}] (`masked_adjust`) requires nested `ops` array"),
+                        "Pass one or more photo ops in `ops` to apply inside the mask.",
+                    )
+                })?;
+                let mut sub_ops = Vec::with_capacity(sub_arr.len());
+                for (sub_i, sub_item) in sub_arr.iter().enumerate() {
+                    sub_ops.push(parse_photo_op_item(ctx, sub_item, sub_i).await?);
+                }
+                Ok(PhotoOp::MaskedAdjust { mask, ops: sub_ops })
             }
+            _ => serde_json::from_value::<PhotoOp>(item).map_err(|e| {
+                ZStudioError::invalid_arg(
+                    format!("invalid photo op at ops[{idx}]: {e}"),
+                    "Check op name and field types (`tone_recovery`, `hsl_mixer`, `color_wheels`, `clarity_dehaze`, `denoise`, `inpaint`, `lens_correct`, `straighten`, `resize_lanczos`, `smart_sharpen`, `pro_vignette`, `crystal_grain`, `masked_adjust`, `hdr_fuse`, `resize`, `crop`, `trim`, `rotate`, `flip`, `adjust`, `curves`, `levels`, `auto_levels`, `color_grade`, `lut_cube`, `blur`, `sharpen`, `vignette`, `grain`, `duotone`, `rounded_corners`, `border`, `chroma_key`, `overlay`).",
+                )
+            }),
         }
+    })
+}
+
+async fn handle_edit_image(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    let raw_path = args
+        .get("path")
+        .or_else(|| args.get("input"))
+        .or_else(|| args.get("source"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ZStudioError::invalid_arg(
+                "missing `path` for `edit_image`",
+                "Pass `path` pointing to an existing PNG/JPEG/WebP/GIF image plus an `ops` array.",
+            )
+        })?;
+
+    let raw_ops = args
+        .get("ops")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            ZStudioError::invalid_arg(
+                "missing `ops` array for `edit_image`",
+                format!(
+                    "Pass `ops: [...]` (supported: tone_recovery, hsl_mixer, color_wheels, clarity_dehaze, denoise, inpaint, lens_correct, straighten, resize_lanczos, smart_sharpen, pro_vignette, crystal_grain, masked_adjust, hdr_fuse, resize, crop, trim, rotate, flip, adjust, curves, levels, auto_levels, color_grade [presets: {}], lut_cube, blur, sharpen, vignette, grain, duotone, rounded_corners, border, chroma_key, overlay [blend_modes: {}]).",
+                    PHOTO_LUT_PRESETS.join(", "),
+                    BLEND_MODE_NAMES.join(", "),
+                ),
+            )
+        })?;
+    if raw_ops.is_empty() {
+        return Err(ZStudioError::invalid_arg(
+            "`ops` array must contain at least one photo operation",
+            "Add one or more operations such as `tone_recovery`, `hsl_mixer`, `clarity_dehaze`, `adjust`, `curves`, `color_grade`, or `inpaint`.",
+        ));
     }
 
-    let theme_id = args
-        .get("theme")
-        .and_then(Value::as_str);
+    let (src_path, source_img) = decode_jailed_raster_rgba(ctx, raw_path).await?;
+    let mut parsed_ops: Vec<PhotoOp> = Vec::with_capacity(raw_ops.len());
+    for (idx, raw_item) in raw_ops.iter().enumerate() {
+        parsed_ops.push(parse_photo_op_item(ctx, raw_item, idx).await?);
+    }
+
+    let theme_id = args.get("theme").and_then(Value::as_str);
     let theme = resolve_theme(theme_id);
     let fmt = match resolve_format(args, StudioImageFormat::Png) {
         StudioImageFormat::Webp => StudioImageFormat::Webp,
         _ => StudioImageFormat::Png,
     };
+    let bit_depth_16 = matches!(fmt, StudioImageFormat::Png)
+        && args.get("bit_depth").and_then(Value::as_u64) == Some(16);
+    let want_scopes = args
+        .get("render_scopes")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
-    let (encoded, receipt) = tokio::task::spawn_blocking(move || {
-        let (edited, rcpt) = apply_photo_pipeline(source_img, &parsed_ops, theme)?;
+    let (encoded, scopes_png, receipt) = tokio::task::spawn_blocking(move || {
+        let lin_in = LinearImageF32::from_rgba8(&source_img);
+        let (edited_lin, rcpt) = apply_photo_pipeline_f32(lin_in, &parsed_ops, theme)?;
         let bytes = match fmt {
-            StudioImageFormat::Webp => edited.encode_webp()?,
-            _ => edited.encode_png()?,
+            StudioImageFormat::Webp => edited_lin.to_rgba8().encode_webp()?,
+            _ if bit_depth_16 => edited_lin.encode_png_16bit()?,
+            _ => edited_lin.to_rgba8().encode_png()?,
         };
-        Ok::<_, ZStudioError>((bytes, rcpt))
+        let scopes_bytes = if want_scopes {
+            Some(render_scopes_rgba(&edited_lin, 960, 320, theme).encode_png()?)
+        } else {
+            None
+        };
+        Ok::<_, ZStudioError>((bytes, scopes_bytes, rcpt))
     })
     .await
     .map_err(|e| ZStudioError::render(format!("edit_image worker failed: {e}")))??;
@@ -3468,12 +3551,23 @@ async fn handle_edit_image(
     let vault_ref = write_output_with_vault(ctx, args, &out_path, &encoded).await?;
     let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
 
+    let (scopes_display, scopes_vault) = if let Some(ref sbytes) = scopes_png {
+        let scopes_rel = default_vault_output(&format!("{default_stem}-scopes"), "png");
+        let scopes_path = resolve_output_path(ctx, &scopes_rel)?;
+        let sv = write_output_with_vault(ctx, args, &scopes_path, sbytes).await?;
+        let sd = format_display_rel_path(&scopes_path, &ctx.workspace_dir, &ctx.hub_dir, &scopes_rel);
+        (Some(sd), sv)
+    } else {
+        (None, None)
+    };
+
     let payload = json!({
         "success": true,
         "action": "edit_image",
         "output": display_out,
         "vault_path": vault_ref,
         "format": fmt.extension(),
+        "bit_depth": if bit_depth_16 { 16 } else { 8 },
         "mime_type": fmt.mime_type(),
         "width": receipt.width,
         "height": receipt.height,
@@ -3481,6 +3575,9 @@ async fn handle_edit_image(
         "ops_applied": receipt.ops_applied,
         "histogram_before": receipt.histogram_before,
         "histogram_after": receipt.histogram_after,
+        "scopes_after": receipt.scopes_after,
+        "scopes_output": scopes_display,
+        "scopes_vault_path": scopes_vault,
     })
     .to_string();
 
@@ -3794,6 +3891,114 @@ async fn render_project_payload(
                 Ok(out)
             }
         }
+        StudioProjectPayload::Photo(spec) => {
+            let (_, source_img) = decode_jailed_raster_rgba(ctx, &spec.source_path).await?;
+            let theme = resolve_theme(
+                args.get("theme")
+                    .and_then(Value::as_str)
+                    .or(spec.theme.as_deref()),
+            );
+            let fmt = match resolve_format(args, StudioImageFormat::Png) {
+                StudioImageFormat::Webp => StudioImageFormat::Webp,
+                _ => StudioImageFormat::Png,
+            };
+            let bit_depth_16 = matches!(fmt, StudioImageFormat::Png)
+                && (spec.bit_depth_16 || args.get("bit_depth").and_then(Value::as_u64) == Some(16));
+            let want_scopes = args
+                .get("render_scopes")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let ops = spec.ops.clone();
+
+            let (encoded, scopes_png, receipt) = tokio::task::spawn_blocking(move || {
+                let lin_in = LinearImageF32::from_rgba8(&source_img);
+                let (edited_lin, rcpt) = apply_photo_pipeline_f32(lin_in, &ops, theme)?;
+                let bytes = match fmt {
+                    StudioImageFormat::Webp => edited_lin.to_rgba8().encode_webp()?,
+                    _ if bit_depth_16 => edited_lin.encode_png_16bit()?,
+                    _ => edited_lin.to_rgba8().encode_png()?,
+                };
+                let scopes_bytes = if want_scopes {
+                    Some(render_scopes_rgba(&edited_lin, 960, 320, theme).encode_png()?)
+                } else {
+                    None
+                };
+                Ok::<_, ZStudioError>((bytes, scopes_bytes, rcpt))
+            })
+            .await
+            .map_err(|e| ZStudioError::render(format!("photo project render failed: {e}")))??;
+
+            let stem = spec.title.as_deref().unwrap_or(&file.name).to_string();
+            let raw_out = args
+                .get("output")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| default_vault_output(&stem, fmt.extension()));
+            let out_path = resolve_output_path(ctx, &raw_out)?;
+            let vault_ref = write_output_with_vault(ctx, args, &out_path, &encoded).await?;
+            let display_out =
+                format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+
+            let (scopes_display, scopes_vault) = if let Some(ref sbytes) = scopes_png {
+                let scopes_rel = default_vault_output(&format!("{stem}-scopes"), "png");
+                let scopes_path = resolve_output_path(ctx, &scopes_rel)?;
+                let sv = write_output_with_vault(ctx, args, &scopes_path, sbytes).await?;
+                let sd = format_display_rel_path(
+                    &scopes_path,
+                    &ctx.workspace_dir,
+                    &ctx.hub_dir,
+                    &scopes_rel,
+                );
+                (Some(sd), sv)
+            } else {
+                (None, None)
+            };
+
+            let attach_preview = args
+                .get("attach_preview")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let vision_attached =
+                attach_preview && !encoded.is_empty() && encoded.len() <= ZCRAFT_VISION_MAX_IMAGE_BYTES;
+
+            let mut obj = json!({
+                "success": true,
+                "action": "patch_project",
+                "project_path": project_display,
+                "project": file.name,
+                "revision": file.revision,
+                "rendered": true,
+                "output": display_out,
+                "vault_path": vault_ref,
+                "format": fmt.extension(),
+                "bit_depth": if bit_depth_16 { 16 } else { 8 },
+                "mime_type": fmt.mime_type(),
+                "width": receipt.width,
+                "height": receipt.height,
+                "bytes": encoded.len(),
+                "ops_applied": receipt.ops_applied,
+                "histogram_before": receipt.histogram_before,
+                "histogram_after": receipt.histogram_after,
+                "scopes_after": receipt.scopes_after,
+                "scopes_output": scopes_display,
+                "scopes_vault_path": scopes_vault,
+            });
+            if let (Some(dst), Some(src)) = (obj.as_object_mut(), extra_meta.as_object()) {
+                for (k, v) in src {
+                    dst.insert(k.clone(), v.clone());
+                }
+            }
+            let mut out = ToolOutput::ok(obj.to_string());
+            out.metadata = Some(json!({
+                "path": out_path.display().to_string(),
+                "hub_path": vault_ref,
+                "bytes": encoded.len(),
+                "vision_attached": vision_attached,
+            }));
+            Ok(out)
+        }
     }
 }
 
@@ -3814,7 +4019,9 @@ async fn handle_patch_project(
                 || args.get("root").is_some()
                 || args.get("layers").is_some()
                 || args.get("canvas").is_some()
-                || args.get("template").is_some() =>
+                || args.get("template").is_some()
+                || args.get("source_path").is_some()
+                || args.get("photo").is_some() =>
             {
                 "create".into()
             }
@@ -3865,7 +4072,52 @@ async fn handle_patch_project(
         }
         "create" | "save" => {
             let (name, path) = resolve_project_path(ctx, args, false)?;
-            let file = if args.get("scenes").and_then(Value::as_array).is_some() {
+            let file = if args.get("source_path").is_some() || args.get("photo").is_some() {
+                let photo_obj = args.get("photo").unwrap_or(args);
+                let source_path = photo_obj
+                    .get("source_path")
+                    .or_else(|| args.get("source_path"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ZStudioError::invalid_arg(
+                            "missing `source_path` for `photo` project creation",
+                            "Provide `source_path` pointing to a jailed workspace or `hub:` image.",
+                        )
+                    })?
+                    .to_string();
+                let mut ops = Vec::new();
+                if let Some(raw_ops) = photo_obj
+                    .get("ops")
+                    .or_else(|| args.get("ops"))
+                    .and_then(Value::as_array)
+                {
+                    for (idx, item) in raw_ops.iter().enumerate() {
+                        ops.push(parse_photo_op_item(ctx, item, idx).await?);
+                    }
+                }
+                let bit_depth_16 = photo_obj
+                    .get("bit_depth_16")
+                    .and_then(Value::as_bool)
+                    .unwrap_or_else(|| args.get("bit_depth").and_then(Value::as_u64) == Some(16));
+                let spec = StudioPhotoSpec {
+                    source_path,
+                    title: photo_obj
+                        .get("title")
+                        .or_else(|| args.get("title"))
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned),
+                    theme: photo_obj
+                        .get("theme")
+                        .or_else(|| args.get("theme"))
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned),
+                    bit_depth_16,
+                    ops,
+                };
+                StudioProjectFile::new_photo(name.clone(), spec)
+            } else if args.get("scenes").and_then(Value::as_array).is_some() {
                 let spec = parse_motion_spec(args)?;
                 StudioProjectFile::new_motion(name.clone(), spec)
             } else if let Some(tpl) = args

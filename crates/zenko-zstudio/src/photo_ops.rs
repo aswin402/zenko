@@ -12,6 +12,15 @@
 //!   and Oklab perceptual Chroma-Key background removal.
 
 use crate::constants::{MAX_CANVAS_DIM, MAX_CANVAS_PIXELS, Rgba8};
+use crate::darkroom::{
+    ColorWheelsSpec, HslColorMixerSpec, InpaintMode, InpaintRegion, LensCorrectionSpec,
+    LinearImageF32, MaskSpec, PhotoScopesReport, ToneRecoverySpec, apply_chroma_key_despill_f32,
+    apply_clarity_and_texture, apply_color_wheels_f32, apply_crystal_grain_f32, apply_dehaze,
+    apply_denoise_2d, apply_highlight_vignette_f32, apply_hsl_mixer_f32, apply_inpaint_regions,
+    apply_lens_correction_f32, apply_smart_sharpen_f32, apply_tone_recovery_f32,
+    compute_photo_scopes, decode_jpeg_rgba_pure_rust, evaluate_mask_f32,
+    fuse_exposure_bracket_mertens, resize_lanczos3_f32, rotate_arbitrary_f32,
+};
 use crate::error::{ZStudioError, ZStudioResult};
 use crate::motion::StudioRng;
 use crate::render_raster::encode_rgba8_to_webp;
@@ -239,6 +248,118 @@ pub enum PhotoOp {
         tolerance: f32,
         #[serde(default = "default_chroma_feather")]
         feather: f32,
+        #[serde(default)]
+        despill: f32,
+    },
+    /// Scene-referred 32-bit float tone recovery (Highlights/Shadows/Whites/Blacks + 4-split Parametric Curve).
+    ToneRecovery {
+        #[serde(flatten)]
+        spec: ToneRecoverySpec,
+    },
+    /// 8-band perceptual OkLCh selective Hue/Saturation/Luminance mixer + skin-safe vibrance.
+    HslMixer {
+        #[serde(flatten)]
+        spec: HslColorMixerSpec,
+    },
+    /// 3-way luminance-qualified Color Grading Wheels (Shadows / Midtones / Highlights / Global).
+    ColorWheels {
+        #[serde(flatten)]
+        spec: ColorWheelsSpec,
+    },
+    /// Edge-aware He et al. Guided Filter Clarity & Texture + Dark-Channel Prior Dehaze.
+    ClarityDehaze {
+        #[serde(default)]
+        clarity: f32,
+        #[serde(default)]
+        texture: f32,
+        #[serde(default)]
+        dehaze: f32,
+        #[serde(default = "default_clarity_radius")]
+        radius: u32,
+    },
+    /// Multi-scale edge-preserving Oklab À-trous luminance/chrominance noise reduction.
+    Denoise {
+        #[serde(default = "default_denoise_luma")]
+        luma: f32,
+        #[serde(default = "default_denoise_chroma")]
+        chroma: f32,
+        #[serde(default = "default_denoise_detail")]
+        detail: f32,
+    },
+    /// Content-aware PatchMatch texture fill + SOR Poisson membrane seamless spot healing.
+    Inpaint {
+        regions: Vec<InpaintRegion>,
+        #[serde(default)]
+        mode: InpaintMode,
+        #[serde(default = "default_inpaint_patch_radius")]
+        patch_radius: u32,
+        #[serde(default = "default_inpaint_iters")]
+        iterations: u32,
+        #[serde(default = "default_grain_seed")]
+        seed: u64,
+    },
+    /// Brown–Conrady radial lens distortion, lateral CA defringing, and keystone tilt warp.
+    LensCorrect {
+        #[serde(flatten)]
+        spec: LensCorrectionSpec,
+    },
+    /// Arbitrary-angle bicubic horizon straighten with optional inscribed auto-crop.
+    Straighten {
+        angle_deg: f32,
+        #[serde(default = "default_true_photo")]
+        auto_crop: bool,
+    },
+    /// High-precision separable Lanczos3 resampling in linear 32-bit float light.
+    ResizeLanczos {
+        width: u32,
+        height: u32,
+        #[serde(default)]
+        fit: Option<ImageFit>,
+    },
+    /// Halo-damped Smart Sharpen with smooth-surface edge masking.
+    SmartSharpen {
+        #[serde(default = "default_sharpen_amount")]
+        amount: f32,
+        #[serde(default = "default_sharpen_radius")]
+        radius: f32,
+        #[serde(default = "default_smart_detail")]
+        detail: f32,
+        #[serde(default = "default_smart_masking")]
+        masking: f32,
+    },
+    /// Highlight-priority post-crop vignette with midpoint, roundness, and feather control.
+    ProVignette {
+        #[serde(default = "default_vignette_strength")]
+        strength: f32,
+        #[serde(default = "default_vignette_midpoint")]
+        midpoint: f32,
+        #[serde(default)]
+        roundness: f32,
+        #[serde(default = "default_vignette_softness")]
+        feather: f32,
+        #[serde(default = "default_true_photo")]
+        highlight_priority: bool,
+    },
+    /// Resolution-independent multi-scale organic silver-halide film grain.
+    CrystalGrain {
+        #[serde(default = "default_grain_amount")]
+        amount: f32,
+        #[serde(default = "default_one_f32")]
+        size: f32,
+        #[serde(default = "default_vignette_midpoint")]
+        roughness: f32,
+        #[serde(default = "default_grain_seed")]
+        seed: u64,
+    },
+    /// Applies nested `ops` selectively through a composable Linear/Radial/Luminance/Color/Polygon mask.
+    MaskedAdjust {
+        mask: MaskSpec,
+        ops: Vec<PhotoOp>,
+    },
+    /// Mertens multi-exposure HDR fusion merging `self` + additional exposure brackets (populated by tool handler).
+    #[serde(skip)]
+    HdrFuse {
+        brackets: Vec<RgbaImage>,
     },
     /// Composites an embedded straight-RGBA8 layer (populated by the tool handler from a jailed path).
     #[serde(skip)]
@@ -249,6 +370,37 @@ pub enum PhotoOp {
         opacity: f32,
         blend_mode: BlendMode,
     },
+}
+
+fn default_true_photo() -> bool {
+    true
+}
+fn default_clarity_radius() -> u32 {
+    16
+}
+fn default_denoise_luma() -> f32 {
+    0.35
+}
+fn default_denoise_chroma() -> f32 {
+    0.55
+}
+fn default_denoise_detail() -> f32 {
+    0.5
+}
+fn default_inpaint_patch_radius() -> u32 {
+    2
+}
+fn default_inpaint_iters() -> u32 {
+    28
+}
+fn default_smart_detail() -> f32 {
+    0.4
+}
+fn default_smart_masking() -> f32 {
+    0.25
+}
+fn default_vignette_midpoint() -> f32 {
+    0.5
 }
 
 fn default_trim_tolerance() -> u8 {
@@ -314,6 +466,8 @@ pub struct PhotoEditReceipt {
     pub ops_applied: usize,
     pub histogram_before: ImageHistogram,
     pub histogram_after: ImageHistogram,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scopes_after: Option<PhotoScopesReport>,
 }
 
 impl RgbaImage {
@@ -474,8 +628,12 @@ fn validate_image_dims(width: u32, height: u32) -> ZStudioResult<()> {
     Ok(())
 }
 
-/// Decodes PNG, WebP, or GIF (frame 0) directly into straight RGBA8 in 100% pure Rust.
+/// Decodes PNG, JPEG (with EXIF auto-orient), WebP, or GIF (frame 0) directly into straight RGBA8 in 100% pure Rust.
 pub fn decode_image_rgba(bytes: &[u8]) -> ZStudioResult<RgbaImage> {
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return decode_jpeg_rgba_pure_rust(bytes);
+    }
+
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         let mut decoder = png::Decoder::new(Cursor::new(bytes));
         decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
@@ -585,29 +743,248 @@ pub fn decode_image_rgba(bytes: &[u8]) -> ZStudioResult<RgbaImage> {
     }
 
     Err(ZStudioError::render(
-        "unsupported raster input format (native decoder supports PNG, WebP, and GIF; pass PNG/WebP or enable ffmpeg for JPEG)",
+        "unsupported raster input format (native pure-Rust decoder supports PNG, JPEG, WebP, and GIF)",
     ))
+}
+
+/// Dual-mode working buffer: keeps legacy 8-bit pipelines zero-overhead and bit-exact, while
+/// keeping chained 32-bit float darkroom operations in full scene-referred linear light with zero
+/// intermediate 8-bit quantization.
+enum PipelineBuf {
+    U8(RgbaImage),
+    LinearF32(LinearImageF32),
+}
+
+impl PipelineBuf {
+    fn into_u8(self) -> RgbaImage {
+        match self {
+            Self::U8(img) => img,
+            Self::LinearF32(lin) => lin.to_rgba8(),
+        }
+    }
+
+    fn into_linear(self) -> LinearImageF32 {
+        match self {
+            Self::U8(img) => LinearImageF32::from_rgba8(&img),
+            Self::LinearF32(lin) => lin,
+        }
+    }
+}
+
+fn is_linear_darkroom_op(op: &PhotoOp) -> bool {
+    match op {
+        PhotoOp::ToneRecovery { .. }
+        | PhotoOp::HslMixer { .. }
+        | PhotoOp::ColorWheels { .. }
+        | PhotoOp::ClarityDehaze { .. }
+        | PhotoOp::Denoise { .. }
+        | PhotoOp::Inpaint { .. }
+        | PhotoOp::LensCorrect { .. }
+        | PhotoOp::Straighten { .. }
+        | PhotoOp::ResizeLanczos { .. }
+        | PhotoOp::SmartSharpen { .. }
+        | PhotoOp::ProVignette { .. }
+        | PhotoOp::CrystalGrain { .. }
+        | PhotoOp::MaskedAdjust { .. }
+        | PhotoOp::HdrFuse { .. } => true,
+        PhotoOp::ChromaKey { despill, .. } => *despill > 1e-4,
+        _ => false,
+    }
+}
+
+fn apply_ops_to_buf(
+    mut buf: PipelineBuf,
+    ops: &[PhotoOp],
+    theme: &DocumentTheme,
+) -> ZStudioResult<PipelineBuf> {
+    for op in ops {
+        if is_linear_darkroom_op(op) {
+            let mut lin = buf.into_linear();
+            lin = apply_single_linear_op(lin, op, theme)?;
+            buf = PipelineBuf::LinearF32(lin);
+        } else {
+            let u8_img = buf.into_u8();
+            let next = apply_single_photo_op(u8_img, op, theme)?;
+            buf = PipelineBuf::U8(next);
+        }
+    }
+    Ok(buf)
+}
+
+/// Applies an ordered list of non-destructive `PhotoOp` operations in 32-bit float linear space,
+/// returning full-precision `LinearImageF32` suitable for 16-bit PNG export and live scopes.
+pub fn apply_photo_pipeline_f32(
+    image: LinearImageF32,
+    ops: &[PhotoOp],
+    theme: &DocumentTheme,
+) -> ZStudioResult<(LinearImageF32, PhotoEditReceipt)> {
+    let histogram_before = image.to_rgba8().compute_histogram();
+    let final_lin = apply_ops_to_buf(PipelineBuf::LinearF32(image), ops, theme)?.into_linear();
+    let scopes_after = Some(compute_photo_scopes(&final_lin));
+    let histogram_after = final_lin.to_rgba8().compute_histogram();
+    let receipt = PhotoEditReceipt {
+        width: final_lin.width,
+        height: final_lin.height,
+        ops_applied: ops.len(),
+        histogram_before,
+        histogram_after,
+        scopes_after,
+    };
+    Ok((final_lin, receipt))
 }
 
 /// Applies an ordered list of non-destructive `PhotoOp` operations to an `RgbaImage`.
 pub fn apply_photo_pipeline(
-    mut image: RgbaImage,
+    image: RgbaImage,
     ops: &[PhotoOp],
     theme: &DocumentTheme,
 ) -> ZStudioResult<(RgbaImage, PhotoEditReceipt)> {
     let histogram_before = image.compute_histogram();
-    for op in ops {
-        image = apply_single_photo_op(image, op, theme)?;
-    }
-    let histogram_after = image.compute_histogram();
+    let final_buf = apply_ops_to_buf(PipelineBuf::U8(image), ops, theme)?;
+    let (out_u8, scopes_after) = match final_buf {
+        PipelineBuf::U8(u8_img) => {
+            let scopes = compute_photo_scopes(&LinearImageF32::from_rgba8(&u8_img));
+            (u8_img, Some(scopes))
+        }
+        PipelineBuf::LinearF32(lin) => {
+            let scopes = compute_photo_scopes(&lin);
+            (lin.to_rgba8(), Some(scopes))
+        }
+    };
+    let histogram_after = out_u8.compute_histogram();
     let receipt = PhotoEditReceipt {
-        width: image.width,
-        height: image.height,
+        width: out_u8.width,
+        height: out_u8.height,
         ops_applied: ops.len(),
         histogram_before,
         histogram_after,
+        scopes_after,
     };
-    Ok((image, receipt))
+    Ok((out_u8, receipt))
+}
+
+fn apply_single_linear_op(
+    mut img: LinearImageF32,
+    op: &PhotoOp,
+    theme: &DocumentTheme,
+) -> ZStudioResult<LinearImageF32> {
+    match op {
+        PhotoOp::ToneRecovery { spec } => {
+            apply_tone_recovery_f32(&mut img, spec);
+            Ok(img)
+        }
+        PhotoOp::HslMixer { spec } => {
+            apply_hsl_mixer_f32(&mut img, spec);
+            Ok(img)
+        }
+        PhotoOp::ColorWheels { spec } => {
+            apply_color_wheels_f32(&mut img, spec);
+            Ok(img)
+        }
+        PhotoOp::ClarityDehaze {
+            clarity,
+            texture,
+            dehaze,
+            radius,
+        } => {
+            apply_clarity_and_texture(&mut img, *clarity, *texture, *radius);
+            apply_dehaze(&mut img, *dehaze, *radius);
+            Ok(img)
+        }
+        PhotoOp::Denoise {
+            luma,
+            chroma,
+            detail,
+        } => {
+            apply_denoise_2d(&mut img, *luma, *chroma, *detail);
+            Ok(img)
+        }
+        PhotoOp::Inpaint {
+            regions,
+            mode,
+            patch_radius,
+            iterations,
+            seed,
+        } => {
+            apply_inpaint_regions(&mut img, regions, *mode, *patch_radius, *iterations, *seed);
+            Ok(img)
+        }
+        PhotoOp::LensCorrect { spec } => apply_lens_correction_f32(&img, spec),
+        PhotoOp::Straighten {
+            angle_deg,
+            auto_crop,
+        } => rotate_arbitrary_f32(&img, *angle_deg, *auto_crop),
+        PhotoOp::ResizeLanczos { width, height, fit } => {
+            resize_lanczos3_f32(&img, *width, *height, *fit)
+        }
+        PhotoOp::SmartSharpen {
+            amount,
+            radius,
+            detail,
+            masking,
+        } => {
+            apply_smart_sharpen_f32(&mut img, *amount, *radius, *detail, *masking);
+            Ok(img)
+        }
+        PhotoOp::ProVignette {
+            strength,
+            midpoint,
+            roundness,
+            feather,
+            highlight_priority,
+        } => {
+            apply_highlight_vignette_f32(
+                &mut img,
+                *strength,
+                *midpoint,
+                *roundness,
+                *feather,
+                *highlight_priority,
+            );
+            Ok(img)
+        }
+        PhotoOp::CrystalGrain {
+            amount,
+            size,
+            roughness,
+            seed,
+        } => {
+            apply_crystal_grain_f32(&mut img, *amount, *size, *roughness, *seed);
+            Ok(img)
+        }
+        PhotoOp::ChromaKey {
+            color,
+            tolerance,
+            feather,
+            despill,
+        } => {
+            let key = Rgba8::resolve(color, theme).unwrap_or(Rgba8::new(0, 255, 0, 255));
+            apply_chroma_key_despill_f32(&mut img, key, *tolerance, *feather, *despill);
+            Ok(img)
+        }
+        PhotoOp::MaskedAdjust { mask, ops } => {
+            if ops.is_empty() {
+                return Ok(img);
+            }
+            let mask_weights = evaluate_mask_f32(&img, mask, theme);
+            let edited = apply_ops_to_buf(PipelineBuf::LinearF32(img.clone()), ops, theme)?
+                .into_linear();
+            img.blend_with_mask(&edited, &mask_weights);
+            Ok(img)
+        }
+        PhotoOp::HdrFuse { brackets } => {
+            let mut all = Vec::with_capacity(brackets.len() + 1);
+            all.push(img);
+            for b in brackets {
+                all.push(LinearImageF32::from_rgba8(b));
+            }
+            fuse_exposure_bracket_mertens(&all)
+        }
+        other => {
+            let u8_res = apply_single_photo_op(img.to_rgba8(), other, theme)?;
+            Ok(LinearImageF32::from_rgba8(&u8_res))
+        }
+    }
 }
 
 fn apply_single_photo_op(
@@ -756,6 +1133,7 @@ fn apply_single_photo_op(
             color,
             tolerance,
             feather,
+            ..
         } => {
             let key = Rgba8::resolve(color, theme).unwrap_or(Rgba8::new(0, 255, 0, 255));
             apply_chroma_key_in_place(&mut img, key, *tolerance, *feather);
@@ -770,6 +1148,10 @@ fn apply_single_photo_op(
         } => {
             composite_layer(&mut img, overlay, *x, *y, *opacity, *blend_mode);
             Ok(img)
+        }
+        linear_op => {
+            let lin = apply_single_linear_op(LinearImageF32::from_rgba8(&img), linear_op, theme)?;
+            Ok(lin.to_rgba8())
         }
     }
 }

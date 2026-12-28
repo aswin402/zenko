@@ -17,7 +17,7 @@ members = [
 default-members = ["crates/zenko-cli"]
 
 [workspace.package]
-version = "0.1.342"
+version = "0.1.343"
 edition = "2024"
 license = "MIT"
 authors = ["Aswin <aswin402>"]
@@ -114,6 +114,7 @@ rustybuzz = "0.20.1"
 image-webp = "0.2.5"
 gif = "0.14.2"
 png = "0.18.1"
+zune-jpeg = "0.5.17"
 
 # CLI, TUI, Desktop & Allocator
 clap = { version = "4.5", features = ["derive", "env"] }

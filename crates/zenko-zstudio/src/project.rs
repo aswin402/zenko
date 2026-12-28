@@ -5,6 +5,7 @@
 //! projects (`hub:zstudio/projects/<slug>.zstudio.json`) without regenerating full scene trees.
 
 use crate::error::{ZStudioError, ZStudioResult};
+use crate::photo_ops::PhotoOp;
 use crate::scene::{BackgroundSpec, BoxStyle, PaintSpec, SceneNode, StudioCanvasSpec};
 use crate::timeline::{
     CaptionCue, EntrancePreset, MotionSceneSpec, MotionTrack, SceneTransitionKind, StudioMotionSpec,
@@ -15,12 +16,27 @@ use serde::{Deserialize, Serialize};
 pub const PROJECT_SCHEMA_VERSION: u32 = 1;
 pub const MAX_PROJECT_HISTORY: usize = 16;
 
-/// Persistent `.zstudio.json` project payload (either a single Canvas or a multi-scene Motion spec).
+/// Non-destructive photo darkroom project specification persisted inside `.zstudio.json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StudioPhotoSpec {
+    pub source_path: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub theme: Option<String>,
+    #[serde(default)]
+    pub bit_depth_16: bool,
+    #[serde(default)]
+    pub ops: Vec<PhotoOp>,
+}
+
+/// Persistent `.zstudio.json` project payload (Canvas, multi-scene Motion, or non-destructive Photo darkroom).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "spec", rename_all = "snake_case")]
 pub enum StudioProjectPayload {
     Canvas(StudioCanvasSpec),
     Motion(StudioMotionSpec),
+    Photo(StudioPhotoSpec),
 }
 
 /// Top-level serialized `.zstudio.json` project file with bounded undo/redo snapshots.
@@ -60,6 +76,17 @@ impl StudioProjectFile {
             name: name.into(),
             revision: 1,
             project: StudioProjectPayload::Motion(spec),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+        }
+    }
+
+    pub fn new_photo(name: impl Into<String>, spec: StudioPhotoSpec) -> Self {
+        Self {
+            schema_version: PROJECT_SCHEMA_VERSION,
+            name: name.into(),
+            revision: 1,
+            project: StudioProjectPayload::Photo(spec),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         }
@@ -287,6 +314,29 @@ pub enum ProjectPatchOp {
         #[serde(default)]
         scene_idx: Option<usize>,
     },
+    /// Appends or inserts a non-destructive `PhotoOp` into a `Photo` darkroom project.
+    AddPhotoOp {
+        #[serde(default)]
+        index: Option<usize>,
+        photo_op: PhotoOp,
+    },
+    /// Replaces a `PhotoOp` at `index` inside a `Photo` darkroom project.
+    ReplacePhotoOp {
+        index: usize,
+        photo_op: PhotoOp,
+    },
+    /// Removes a `PhotoOp` at `index` from a `Photo` darkroom project.
+    RemovePhotoOp {
+        index: usize,
+    },
+    /// Clears all `PhotoOp`s in a `Photo` darkroom project (resets to raw source image).
+    ClearPhotoOps,
+    /// Updates the source image path (and optional 16-bit PNG output toggle) on a `Photo` project.
+    SetPhotoSource {
+        source_path: String,
+        #[serde(default)]
+        bit_depth_16: Option<bool>,
+    },
 }
 
 /// Summary receipt returned after executing a batch of patches.
@@ -314,6 +364,10 @@ pub struct ProjectInspectSummary {
     pub fps: Option<u16>,
     pub scene_count: usize,
     pub node_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo_op_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<String>,
     pub undo_depth: usize,
     pub redo_depth: usize,
 }
@@ -376,6 +430,8 @@ pub fn inspect_project(file: &StudioProjectFile) -> ProjectInspectSummary {
                 fps: None,
                 scene_count: 1,
                 node_ids,
+                photo_op_count: None,
+                source_path: None,
                 undo_depth: file.undo_stack.len(),
                 redo_depth: file.redo_stack.len(),
             }
@@ -400,10 +456,28 @@ pub fn inspect_project(file: &StudioProjectFile) -> ProjectInspectSummary {
                 fps: m.fps,
                 scene_count: m.scenes.len(),
                 node_ids,
+                photo_op_count: None,
+                source_path: None,
                 undo_depth: file.undo_stack.len(),
                 redo_depth: file.redo_stack.len(),
             }
         }
+        StudioProjectPayload::Photo(p) => ProjectInspectSummary {
+            name: file.name.clone(),
+            kind: "photo".into(),
+            revision: file.revision,
+            theme: p.theme.clone(),
+            title: p.title.clone(),
+            width: None,
+            height: None,
+            fps: None,
+            scene_count: 1,
+            node_ids,
+            photo_op_count: Some(p.ops.len()),
+            source_path: Some(p.source_path.clone()),
+            undo_depth: file.undo_stack.len(),
+            redo_depth: file.redo_stack.len(),
+        },
     }
 }
 
@@ -411,6 +485,7 @@ fn project_kind_label(payload: &StudioProjectPayload) -> &'static str {
     match payload {
         StudioProjectPayload::Canvas(_) => "canvas",
         StudioProjectPayload::Motion(_) => "motion",
+        StudioProjectPayload::Photo(_) => "photo",
     }
 }
 
@@ -424,6 +499,7 @@ fn apply_single_patch(
             match payload {
                 StudioProjectPayload::Canvas(c) => c.theme = Some(theme.clone()),
                 StudioProjectPayload::Motion(m) => m.theme = Some(theme.clone()),
+                StudioProjectPayload::Photo(p) => p.theme = Some(theme.clone()),
             }
             Ok(0)
         }
@@ -431,6 +507,7 @@ fn apply_single_patch(
             match payload {
                 StudioProjectPayload::Canvas(c) => c.title = Some(title.clone()),
                 StudioProjectPayload::Motion(m) => m.title = Some(title.clone()),
+                StudioProjectPayload::Photo(p) => p.title = Some(title.clone()),
             }
             Ok(0)
         }
@@ -462,6 +539,14 @@ fn apply_single_patch(
                         m.height = *height;
                     }
                 }
+                StudioProjectPayload::Photo(_) => {
+                    return Err(ZStudioError::invalid_arg(
+                        format!(
+                            "patches[{op_idx}] (`set_dimensions`) only applies to `canvas`/`motion` projects"
+                        ),
+                        "Add a `resize_lanczos` or `crop` op via `add_photo_op` for `photo` projects.",
+                    ));
+                }
             }
             Ok(0)
         }
@@ -470,10 +555,12 @@ fn apply_single_patch(
                 m.fps = Some((*fps).clamp(1, 60));
                 Ok(0)
             }
-            StudioProjectPayload::Canvas(_) => Err(ZStudioError::invalid_arg(
-                format!("patches[{op_idx}] (`set_fps`) only applies to `motion` projects"),
-                "Create a `motion` project or remove `set_fps`.",
-            )),
+            StudioProjectPayload::Canvas(_) | StudioProjectPayload::Photo(_) => {
+                Err(ZStudioError::invalid_arg(
+                    format!("patches[{op_idx}] (`set_fps`) only applies to `motion` projects"),
+                    "Create a `motion` project or remove `set_fps`.",
+                ))
+            }
         },
         ProjectPatchOp::SetBackground {
             background,
@@ -488,6 +575,14 @@ fn apply_single_patch(
                     } else {
                         m.background = Some(background.clone());
                     }
+                }
+                StudioProjectPayload::Photo(_) => {
+                    return Err(ZStudioError::invalid_arg(
+                        format!(
+                            "patches[{op_idx}] (`set_background`) only applies to `canvas`/`motion` projects"
+                        ),
+                        "Use `add_photo_op` for `photo` darkroom projects.",
+                    ));
                 }
             }
             Ok(0)
@@ -536,20 +631,24 @@ fn apply_single_patch(
             }
             Ok(hits)
         }
-        ProjectPatchOp::AddLayer { scene_idx, node } => {
-            match payload {
-                StudioProjectPayload::Canvas(c) => {
-                    c.layers.push(node.clone());
-                    Ok(1)
-                }
-                StudioProjectPayload::Motion(m) => {
-                    let si = scene_idx.unwrap_or(0);
-                    let sc = scene_mut(&mut m.scenes, si, op_idx)?;
-                    sc.layers.push(node.clone());
-                    Ok(1)
-                }
+        ProjectPatchOp::AddLayer { scene_idx, node } => match payload {
+            StudioProjectPayload::Canvas(c) => {
+                c.layers.push(node.clone());
+                Ok(1)
             }
-        }
+            StudioProjectPayload::Motion(m) => {
+                let si = scene_idx.unwrap_or(0);
+                let sc = scene_mut(&mut m.scenes, si, op_idx)?;
+                sc.layers.push(node.clone());
+                Ok(1)
+            }
+            StudioProjectPayload::Photo(_) => Err(ZStudioError::invalid_arg(
+                format!(
+                    "patches[{op_idx}] (`add_layer`) only applies to `canvas`/`motion` projects"
+                ),
+                "Use `add_photo_op` to append darkroom operations on `photo` projects.",
+            )),
+        },
         ProjectPatchOp::RemoveNode {
             target_id,
             scene_idx,
@@ -726,6 +825,85 @@ fn apply_single_patch(
             }
             Ok(removed)
         }
+        ProjectPatchOp::AddPhotoOp { index, photo_op } => {
+            let StudioProjectPayload::Photo(p) = payload else {
+                return Err(ZStudioError::invalid_arg(
+                    format!("patches[{op_idx}] (`add_photo_op`) only applies to `photo` projects"),
+                    "Create a `photo` project with `source_path` to manage darkroom ops.",
+                ));
+            };
+            let pos = index.unwrap_or(p.ops.len()).min(p.ops.len());
+            p.ops.insert(pos, photo_op.clone());
+            Ok(1)
+        }
+        ProjectPatchOp::ReplacePhotoOp { index, photo_op } => {
+            let StudioProjectPayload::Photo(p) = payload else {
+                return Err(ZStudioError::invalid_arg(
+                    format!(
+                        "patches[{op_idx}] (`replace_photo_op`) only applies to `photo` projects"
+                    ),
+                    "Create a `photo` project with `source_path` to edit darkroom ops.",
+                ));
+            };
+            let len = p.ops.len();
+            let Some(slot) = p.ops.get_mut(*index) else {
+                return Err(ZStudioError::invalid_arg(
+                    format!("patches[{op_idx}] photo_op index {index} out of range"),
+                    format!("Valid photo_op indices: 0..{len}"),
+                ));
+            };
+            *slot = photo_op.clone();
+            Ok(1)
+        }
+        ProjectPatchOp::RemovePhotoOp { index } => {
+            let StudioProjectPayload::Photo(p) = payload else {
+                return Err(ZStudioError::invalid_arg(
+                    format!(
+                        "patches[{op_idx}] (`remove_photo_op`) only applies to `photo` projects"
+                    ),
+                    "Create a `photo` project with `source_path` to edit darkroom ops.",
+                ));
+            };
+            if *index >= p.ops.len() {
+                return Err(ZStudioError::invalid_arg(
+                    format!("patches[{op_idx}] photo_op index {index} out of range"),
+                    format!("Valid photo_op indices: 0..{}", p.ops.len()),
+                ));
+            }
+            p.ops.remove(*index);
+            Ok(1)
+        }
+        ProjectPatchOp::ClearPhotoOps => {
+            let StudioProjectPayload::Photo(p) = payload else {
+                return Err(ZStudioError::invalid_arg(
+                    format!(
+                        "patches[{op_idx}] (`clear_photo_ops`) only applies to `photo` projects"
+                    ),
+                    "Create a `photo` project with `source_path` to clear darkroom ops.",
+                ));
+            };
+            let removed = p.ops.len();
+            p.ops.clear();
+            Ok(removed)
+        }
+        ProjectPatchOp::SetPhotoSource {
+            source_path,
+            bit_depth_16,
+        } => {
+            let StudioProjectPayload::Photo(p) = payload else {
+                return Err(ZStudioError::invalid_arg(
+                    format!(
+                        "patches[{op_idx}] (`set_photo_source`) only applies to `photo` projects"
+                    ),
+                    "Create a `photo` project with `source_path` to update its source image.",
+                ));
+            };
+            p.source_path = source_path.clone();
+            if let Some(b16) = bit_depth_16 {
+                p.bit_depth_16 = *b16;
+            }
+            Ok(1)
+        }
     }
 }
 
@@ -754,6 +932,10 @@ where
             }
             Ok(())
         }
+        StudioProjectPayload::Photo(_) => Err(ZStudioError::invalid_arg(
+            format!("patches[{op_idx}] scene-node op does not apply to `photo` projects"),
+            "Use `add_photo_op`, `replace_photo_op`, `remove_photo_op`, `clear_photo_ops`, or `set_photo_source`.",
+        )),
     }
 }
 

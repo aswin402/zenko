@@ -15,6 +15,7 @@ pub mod audio_dsp;
 pub mod brand_recipes;
 pub mod captions;
 pub mod constants;
+pub mod darkroom;
 pub mod deck_video;
 pub mod diagram;
 pub mod encode_anim;
@@ -67,6 +68,17 @@ pub use constants::{
     MAX_ANIM_FRAMES, RankDirection, Rgba8, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS,
     STUDIO_TEMPLATES, STUDIO_VIDEO_FORMATS, StudioAnimFormat, StudioImageFormat,
     StudioTemplateDescriptor, StudioVideoFormat, VideoEncoderMode, resolve_canvas_preset,
+};
+pub use darkroom::{
+    ColorWheelAdjust, ColorWheelsSpec, HslBandAdjust, HslColorMixerSpec, InpaintMode,
+    InpaintRegion, LensCorrectionSpec, LinearImageF32, MaskCombineOp, MaskLayerSpec,
+    MaskShapeSpec, MaskSpec, PhotoScopesReport, ToneRecoverySpec, apply_chroma_key_despill_f32,
+    apply_clarity_and_texture, apply_color_wheels_f32, apply_crystal_grain_f32, apply_dehaze,
+    apply_denoise_2d, apply_exif_orientation, apply_highlight_vignette_f32, apply_hsl_mixer_f32,
+    apply_inpaint_regions, apply_lens_correction_f32, apply_smart_sharpen_f32,
+    apply_tone_recovery_f32, compute_photo_scopes, decode_jpeg_rgba_pure_rust, evaluate_mask_f32,
+    fuse_exposure_bracket_mertens, parse_jpeg_exif_orientation, render_scopes_rgba,
+    resize_lanczos3_f32, rotate_arbitrary_f32,
 };
 pub use deck_video::{
     CompiledDeckVideoPlan, DeckToVideoOptions, compile_markdown_to_motion_spec,
@@ -123,14 +135,14 @@ pub use nle::{
 };
 pub use photo_ops::{
     BLEND_MODE_NAMES, BlendMode, ImageHistogram, Lut3D, PHOTO_LUT_PRESETS, PhotoEditReceipt,
-    PhotoOp, RgbaImage, apply_photo_pipeline, blend_rgb, build_curve_lut, composite_layer,
-    composite_premul_source_over, decode_image_rgba, gaussian_blur_in_place, oklab_to_srgb,
-    pixmap_to_rgba_image, srgb_to_oklab,
+    PhotoOp, RgbaImage, apply_photo_pipeline, apply_photo_pipeline_f32, blend_rgb,
+    build_curve_lut, composite_layer, composite_premul_source_over, decode_image_rgba,
+    gaussian_blur_in_place, oklab_to_srgb, pixmap_to_rgba_image, srgb_to_oklab,
 };
 pub use project::{
     MAX_PROJECT_HISTORY, NodePatchFields, PROJECT_SCHEMA_VERSION, ProjectInspectSummary,
-    ProjectPatchOp, ProjectPatchReceipt, StudioProjectFile, StudioProjectPayload,
-    apply_project_patches, inspect_project,
+    ProjectPatchOp, ProjectPatchReceipt, StudioPhotoSpec, StudioProjectFile,
+    StudioProjectPayload, apply_project_patches, inspect_project,
 };
 pub use qa_diff::{
     ExtractedPalette603010, ReferencePacingReport, ReferenceShotSegment, SafeZoneAudit,
@@ -1484,6 +1496,7 @@ LUT_3D_SIZE 2
                     color: "#00ff00".into(),
                     tolerance: 0.15,
                     feather: 0.05,
+                    despill: 0.0,
                 },
                 PhotoOp::Trim {
                     tolerance: 10,
@@ -3183,6 +3196,363 @@ LUT_3D_SIZE 2
         assert!(
             re_str.contains("KHR_materials_clearcoat"),
             "multi-material GLB roundtrip must preserve per-part physical PBR extensions"
+        );
+    }
+
+    #[test]
+    fn darkroom_32bit_tone_recovery_hsl_mixer_and_color_wheels() {
+        let theme = zenko_zcraft::constants::resolve_theme(None);
+
+        // 1. Verify JSON serde round-trip for flattened darkroom ops
+        let ops_json = json!([
+            {
+                "op": "tone_recovery",
+                "highlights": -0.55,
+                "shadows": 0.65,
+                "whites": 0.1,
+                "blacks": 0.15,
+                "parametric_darks": 0.2
+            },
+            {
+                "op": "hsl_mixer",
+                "red": { "hue_deg": 25.0, "saturation": 0.35, "luminance": 0.1 },
+                "skin_safe_vibrance": 0.25
+            },
+            {
+                "op": "color_wheels",
+                "shadows": { "hue_deg": 225.0, "saturation": 0.35, "luminance": -0.05 },
+                "highlights": { "hue_deg": 48.0, "saturation": 0.25, "luminance": 0.05 },
+                "blending": 0.6,
+                "balance": 0.0
+            }
+        ]);
+        let ops: Vec<PhotoOp> = serde_json::from_value(ops_json).expect("deserialize darkroom ops");
+        assert_eq!(ops.len(), 3);
+
+        // Build synthetic 32x16 test chart: left half dark shadows (28,28,28), right half bright highlights (242,242,242)
+        let mut chart = RgbaImage::new_solid(32, 16, Rgba8::new(28, 28, 28, 255)).expect("chart");
+        for y in 0..16usize {
+            for x in 16..32usize {
+                let o = (y * 32 + x) * 4;
+                chart.pixels[o..o + 4].copy_from_slice(&[242, 242, 242, 255]);
+            }
+        }
+        let lin = LinearImageF32::from_rgba8(&chart);
+        let (toned_lin, rcpt) = apply_photo_pipeline_f32(lin, &ops[0..1], theme).expect("tone op");
+        let toned = toned_lin.to_rgba8();
+        // Shadows lifted cleanly (> 28) and highlights recovered (< 242)
+        assert!(toned.pixels[0] > 42, "shadows must lift: got {}", toned.pixels[0]);
+        let hi_off = (8 * 32 + 24) * 4;
+        assert!(toned.pixels[hi_off] < 230, "highlights must recover: got {}", toned.pixels[hi_off]);
+        assert!(rcpt.scopes_after.is_some());
+
+        // 2. Verify selective OkLCh HSL mixer shifts RED while leaving BLUE untouched
+        let mut rb = RgbaImage::new_solid(16, 8, Rgba8::new(220, 45, 40, 255)).expect("rb");
+        for y in 0..8usize {
+            for x in 8..16usize {
+                let o = (y * 16 + x) * 4;
+                rb.pixels[o..o + 4].copy_from_slice(&[35, 85, 225, 255]);
+            }
+        }
+        let mut rb_lin = LinearImageF32::from_rgba8(&rb);
+        apply_hsl_mixer_f32(
+            &mut rb_lin,
+            &HslColorMixerSpec {
+                red: HslBandAdjust {
+                    hue_deg: 45.0,
+                    saturation: 0.2,
+                    luminance: 0.0,
+                },
+                ..Default::default()
+            },
+        );
+        let rb_out = rb_lin.to_rgba8();
+        // Red pixel shifted toward warm orange/yellow (green channel increased sharply)
+        assert!(rb_out.pixels[1] > 65, "red pixel green channel should rise on +45deg hue shift: got {}", rb_out.pixels[1]);
+        // Blue pixel stayed essentially identical
+        let b_off = (4 * 16 + 12) * 4;
+        assert!(
+            (i32::from(rb_out.pixels[b_off]) - 35).abs() <= 6
+                && (i32::from(rb_out.pixels[b_off + 2]) - 225).abs() <= 6,
+            "blue pixel must remain unaffected by red band shift: got {:?}",
+            &rb_out.pixels[b_off..b_off + 3]
+        );
+
+        // 3. Verify 3-way Color Wheels + true 16-bit PNG encoding
+        let (graded_lin, _) = apply_photo_pipeline_f32(rb_lin, &ops[2..3], theme).expect("wheels");
+        let png16 = graded_lin.encode_png_16bit().expect("encode 16-bit png");
+        assert!(png16.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let dec = png::Decoder::new(std::io::Cursor::new(&png16));
+        let reader = dec.read_info().expect("read 16-bit png header");
+        assert_eq!(reader.info().bit_depth, png::BitDepth::Sixteen);
+        assert_eq!(reader.info().width, 16);
+        assert_eq!(reader.info().height, 8);
+    }
+
+    #[test]
+    fn darkroom_guided_clarity_dehaze_denoise_patchmatch_inpaint_and_optics() {
+        let theme = zenko_zcraft::constants::resolve_theme(None);
+
+        // 1. Dark-Channel Prior Dehaze increases dynamic contrast on foggy synthetic scene
+        let mut foggy = RgbaImage::new_solid(48, 32, Rgba8::new(150, 155, 165, 255)).expect("foggy");
+        for y in 0..32usize {
+            for x in 0..48usize {
+                let o = (y * 48 + x) * 4;
+                if x < 24 {
+                    foggy.pixels[o..o + 4].copy_from_slice(&[130, 138, 148, 255]);
+                } else {
+                    foggy.pixels[o..o + 4].copy_from_slice(&[205, 210, 218, 255]);
+                }
+            }
+        }
+        let mut fog_lin = LinearImageF32::from_rgba8(&foggy);
+        apply_dehaze(&mut fog_lin, 0.85, 8);
+        let fog_after = fog_lin.to_rgba8();
+        let left_luma = i32::from(fog_after.pixels[(16 * 48 + 8) * 4]);
+        let right_luma = i32::from(fog_after.pixels[(16 * 48 + 36) * 4]);
+        assert!(
+            (right_luma - left_luma) > (205 - 130) + 12,
+            "dehaze must expand hazy contrast: left={left_luma}, right={right_luma}"
+        );
+
+        // 2. Oklab À-trous 2D Denoise reduces flat noise variance while keeping sharp step edge
+        let mut noisy = RgbaImage::new_solid(40, 24, Rgba8::new(128, 128, 128, 255)).expect("noisy");
+        let mut rng = StudioRng::new(77);
+        for y in 0..24usize {
+            for x in 0..40usize {
+                let base = if x < 20 { 90i32 } else { 200i32 };
+                let jitter = ((rng.next_f32() - 0.5) * 44.0) as i32;
+                let v = (base + jitter).clamp(0, 255) as u8;
+                let o = (y * 40 + x) * 4;
+                noisy.pixels[o..o + 4].copy_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let calc_left_var = |im: &RgbaImage| -> f32 {
+            let mut vals = Vec::new();
+            for y in 3..21usize {
+                for x in 3..16usize {
+                    vals.push(f32::from(im.pixels[(y * 40 + x) * 4]));
+                }
+            }
+            let mean = vals.iter().sum::<f32>() / vals.len() as f32;
+            vals.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / vals.len() as f32
+        };
+        let var_before = calc_left_var(&noisy);
+        let mut den_lin = LinearImageF32::from_rgba8(&noisy);
+        apply_denoise_2d(&mut den_lin, 0.85, 0.8, 0.3);
+        let den_after = den_lin.to_rgba8();
+        let var_after = calc_left_var(&den_after);
+        assert!(
+            var_after < var_before * 0.5,
+            "denoise must sharply cut noise variance: before={var_before:.1}, after={var_after:.1}"
+        );
+        // Step edge remains crisp across x=18..22
+        let e_left = den_after.pixels[(12 * 40 + 17) * 4];
+        let e_right = den_after.pixels[(12 * 40 + 23) * 4];
+        assert!(e_right > e_left + 75, "denoise must preserve strong edge: {e_left} vs {e_right}");
+
+        // 3. PatchMatch + Poisson Membrane Inpainting removes bright magenta blemish cleanly
+        let mut grad = RgbaImage::new_solid(40, 40, Rgba8::new(100, 140, 180, 255)).expect("grad");
+        for y in 0..40usize {
+            for x in 0..40usize {
+                let o = (y * 40 + x) * 4;
+                let r = (70 + x * 2).min(255) as u8;
+                let g = (110 + y * 2).min(255) as u8;
+                grad.pixels[o..o + 4].copy_from_slice(&[r, g, 175, 255]);
+            }
+        }
+        // Stamp bright magenta blemish in center (20,20) radius 4
+        for y in 16..=24usize {
+            for x in 16..=24usize {
+                let o = (y * 40 + x) * 4;
+                grad.pixels[o..o + 4].copy_from_slice(&[255, 0, 255, 255]);
+            }
+        }
+        let mut inp_lin = LinearImageF32::from_rgba8(&grad);
+        apply_inpaint_regions(
+            &mut inp_lin,
+            &[InpaintRegion::Circle {
+                cx: 20.0,
+                cy: 20.0,
+                radius: 5.5,
+            }],
+            InpaintMode::PatchMatchFill,
+            2,
+            32,
+            42,
+        );
+        let inp_out = inp_lin.to_rgba8();
+        let center_o = (20 * 40 + 20) * 4;
+        // True clean center is approx (110, 150, 175); magenta spike (255, 0, 255) must be gone!
+        assert!(
+            inp_out.pixels[center_o] < 170 && inp_out.pixels[center_o + 1] > 100,
+            "inpainting must remove magenta blemish: got {:?}",
+            &inp_out.pixels[center_o..center_o + 3]
+        );
+
+        // 4. Full optics & finish pipeline: Clarity, Lanczos3 Resize, Straighten, LensCorrect, SmartSharpen, ProVignette, CrystalGrain
+        let optics_ops: Vec<PhotoOp> = serde_json::from_value(json!([
+            { "op": "clarity_dehaze", "clarity": 0.4, "texture": 0.3, "dehaze": 0.15, "radius": 6 },
+            { "op": "lens_correct", "distortion_k1": -0.08, "ca_red": 0.004, "vertical_tilt": 0.05, "auto_crop": true },
+            { "op": "straighten", "angle_deg": 8.0, "auto_crop": true },
+            { "op": "resize_lanczos", "width": 32, "height": 32 },
+            { "op": "smart_sharpen", "amount": 0.9, "radius": 1.0, "detail": 0.5, "masking": 0.2 },
+            { "op": "pro_vignette", "strength": 0.4, "midpoint": 0.5, "feather": 0.6, "highlight_priority": true },
+            { "op": "crystal_grain", "amount": 0.08, "size": 1.2, "roughness": 0.5, "seed": 99 }
+        ]))
+        .expect("deserialize optics ops");
+        let (final_lin, rcpt) =
+            apply_photo_pipeline_f32(inp_lin, &optics_ops, theme).expect("optics pipeline");
+        assert_eq!(final_lin.width, 32);
+        assert_eq!(final_lin.height, 32);
+        assert_eq!(rcpt.ops_applied, 7);
+        let final_u8 = final_lin.to_rgba8();
+        // Auto-cropped straighten must leave corner opaque (alpha == 255)
+        assert_eq!(final_u8.pixels[3], 255);
+    }
+
+    #[test]
+    fn darkroom_local_mask_hdr_fusion_scopes_exif_and_photo_project() {
+        let theme = zenko_zcraft::constants::resolve_theme(None);
+
+        // 1. Composable Local Mask (LinearGradient) modifies left half while preserving right half
+        let base = RgbaImage::new_solid(40, 20, Rgba8::new(110, 110, 110, 255)).expect("base");
+        let masked_op: PhotoOp = serde_json::from_value(json!({
+            "op": "masked_adjust",
+            "mask": {
+                "layers": [
+                    { "kind": "linear_gradient", "x0": 0.0, "y0": 0.5, "x1": 0.55, "y1": 0.5 }
+                ]
+            },
+            "ops": [
+                { "op": "tone_recovery", "shadows": 0.9, "highlights": 0.6 }
+            ]
+        }))
+        .expect("deserialize masked_adjust");
+        let (masked_lin, _) =
+            apply_photo_pipeline_f32(LinearImageF32::from_rgba8(&base), &[masked_op], theme)
+                .expect("masked_adjust");
+        let masked_u8 = masked_lin.to_rgba8();
+        let left_v = masked_u8.pixels[(10 * 40 + 2) * 4];
+        let right_v = masked_u8.pixels[(10 * 40 + 37) * 4];
+        assert!(left_v >= 140, "masked left side must brighten: got {left_v}");
+        assert!(
+            (i32::from(right_v) - 110).abs() <= 2,
+            "unmasked right side must stay untouched: got {right_v}"
+        );
+
+        // 2. Mertens Multi-Exposure HDR Fusion merges under-exposed + over-exposed brackets
+        let mut dark_b = RgbaImage::new_solid(32, 16, Rgba8::new(18, 18, 18, 255)).expect("dark");
+        let mut bright_b = RgbaImage::new_solid(32, 16, Rgba8::new(245, 245, 245, 255)).expect("bright");
+        for y in 0..16usize {
+            for x in 16..32usize {
+                let o = (y * 32 + x) * 4;
+                // Right half is properly exposed in dark bracket, blown in bright bracket
+                dark_b.pixels[o..o + 4].copy_from_slice(&[135, 130, 125, 255]);
+            }
+            for x in 0..16usize {
+                let o = (y * 32 + x) * 4;
+                // Left half is properly exposed in bright bracket, crushed in dark bracket
+                bright_b.pixels[o..o + 4].copy_from_slice(&[125, 135, 145, 255]);
+            }
+        }
+        let fused_lin = fuse_exposure_bracket_mertens(&[
+            LinearImageF32::from_rgba8(&dark_b),
+            LinearImageF32::from_rgba8(&bright_b),
+        ])
+        .expect("mertens hdr fuse");
+        let fused = fused_lin.to_rgba8();
+        let f_left = fused.pixels[(8 * 32 + 4) * 4];
+        let f_right = fused.pixels[(8 * 32 + 26) * 4];
+        assert!(
+            (70..=190).contains(&f_left) && (70..=190).contains(&f_right),
+            "Mertens HDR fusion must preserve well-exposed regions from both brackets: left={f_left}, right={f_right}"
+        );
+
+        // 3. Professional Photo Scopes (stats + 3-panel 60/30/10 RGB Parade / Waveform / Vectorscope PNG)
+        let scopes = compute_photo_scopes(&fused_lin);
+        assert_eq!(scopes.width, 32);
+        assert_eq!(scopes.height, 16);
+        let scopes_img = render_scopes_rgba(&fused_lin, 720, 240, theme);
+        let scopes_png = scopes_img.encode_png().expect("scopes png");
+        assert!(scopes_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        // 4. Pure-Rust EXIF APP1 Orientation tag parser (`0x0112` = 6 -> 90deg CW swap dims)
+        let mut fake_jpg = vec![0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x22];
+        fake_jpg.extend_from_slice(b"Exif\0\0");
+        fake_jpg.extend_from_slice(b"II"); // little-endian TIFF
+        fake_jpg.extend_from_slice(&42u16.to_le_bytes());
+        fake_jpg.extend_from_slice(&8u32.to_le_bytes()); // IFD0 offset = 8
+        fake_jpg.extend_from_slice(&1u16.to_le_bytes()); // 1 entry
+        fake_jpg.extend_from_slice(&0x0112u16.to_le_bytes()); // Orientation tag
+        fake_jpg.extend_from_slice(&3u16.to_le_bytes()); // SHORT
+        fake_jpg.extend_from_slice(&1u32.to_le_bytes()); // count
+        fake_jpg.extend_from_slice(&6u16.to_le_bytes()); // 90 deg CW
+        fake_jpg.extend_from_slice(&0u16.to_le_bytes());
+        fake_jpg.extend_from_slice(&0u32.to_le_bytes());
+        fake_jpg.extend_from_slice(&[0xFF, 0xD9]);
+        assert_eq!(parse_jpeg_exif_orientation(&fake_jpg), 6);
+        let rect = RgbaImage::new_solid(20, 10, Rgba8::new(234, 88, 41, 255)).expect("rect");
+        let rotated = apply_exif_orientation(rect, 6);
+        assert_eq!((rotated.width, rotated.height), (10, 20));
+
+        // 5. Non-destructive `StudioProjectPayload::Photo` CRUD + Undo/Redo round-trip
+        let mut proj = StudioProjectFile::new_photo(
+            "sunset-raw",
+            StudioPhotoSpec {
+                source_path: "hub:zstudio/sunset.jpg".into(),
+                title: Some("Sunset Darkroom".into()),
+                theme: None,
+                bit_depth_16: true,
+                ops: Vec::new(),
+            },
+        );
+        let rcpt1 = apply_project_patches(
+            &mut proj,
+            &[
+                ProjectPatchOp::AddPhotoOp {
+                    index: None,
+                    photo_op: PhotoOp::ToneRecovery {
+                        spec: ToneRecoverySpec {
+                            highlights: -0.4,
+                            shadows: 0.5,
+                            ..Default::default()
+                        },
+                    },
+                },
+                ProjectPatchOp::AddPhotoOp {
+                    index: None,
+                    photo_op: PhotoOp::Denoise {
+                        luma: 0.3,
+                        chroma: 0.5,
+                        detail: 0.5,
+                    },
+                },
+            ],
+        )
+        .expect("add photo ops");
+        assert_eq!(rcpt1.kind, "photo");
+        assert_eq!(inspect_project(&proj).photo_op_count, Some(2));
+
+        apply_project_patches(
+            &mut proj,
+            &[ProjectPatchOp::RemovePhotoOp { index: 0 }],
+        )
+        .expect("remove photo op");
+        assert_eq!(inspect_project(&proj).photo_op_count, Some(1));
+
+        proj.undo(1).expect("undo photo patch");
+        assert_eq!(inspect_project(&proj).photo_op_count, Some(2));
+        proj.redo(1).expect("redo photo patch");
+        assert_eq!(inspect_project(&proj).photo_op_count, Some(1));
+
+        let serialized = serde_json::to_string(&proj).expect("serialize photo project");
+        let reloaded: StudioProjectFile =
+            serde_json::from_str(&serialized).expect("deserialize photo project");
+        assert_eq!(inspect_project(&reloaded).kind, "photo");
+        assert_eq!(
+            inspect_project(&reloaded).source_path.as_deref(),
+            Some("hub:zstudio/sunset.jpg")
         );
     }
 }
