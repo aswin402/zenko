@@ -521,6 +521,8 @@ fn compile_sugiyama_diagram(spec: &DiagramSpec) -> ZStudioResult<StudioCanvasSpe
                 morph_progress: None,
                 trim_start: None,
                 trim_end: None,
+                operators: Vec::new(),
+                time_sec: None,
                 expand_stroke_px: None,
                 dashed: edge.dashed,
                 style: BoxStyle {
@@ -600,6 +602,8 @@ fn compile_sugiyama_diagram(spec: &DiagramSpec) -> ZStudioResult<StudioCanvasSpe
             morph_progress: None,
             trim_start: None,
             trim_end: None,
+            operators: Vec::new(),
+            time_sec: None,
             expand_stroke_px: None,
             dashed: edge.dashed,
             style: BoxStyle {
@@ -746,6 +750,8 @@ fn emit_diagram_node(
             morph_progress: None,
             trim_start: None,
             trim_end: None,
+            operators: Vec::new(),
+            time_sec: None,
             expand_stroke_px: None,
             dashed: false,
             style: BoxStyle {
@@ -1099,6 +1105,8 @@ fn compile_sequence_diagram(spec: &DiagramSpec) -> ZStudioResult<StudioCanvasSpe
                 morph_progress: None,
                 trim_start: None,
                 trim_end: None,
+                operators: Vec::new(),
+                time_sec: None,
                 expand_stroke_px: None,
                 dashed: msg.dashed,
                 style: BoxStyle {
@@ -1245,6 +1253,8 @@ fn compile_mindmap_diagram(spec: &DiagramSpec) -> ZStudioResult<StudioCanvasSpec
                 morph_progress: None,
                 trim_start: None,
                 trim_end: None,
+                operators: Vec::new(),
+                time_sec: None,
                 expand_stroke_px: None,
                 dashed: false,
                 style: BoxStyle {
@@ -1280,6 +1290,8 @@ fn compile_mindmap_diagram(spec: &DiagramSpec) -> ZStudioResult<StudioCanvasSpec
                         morph_progress: None,
                         trim_start: None,
                         trim_end: None,
+                        operators: Vec::new(),
+                        time_sec: None,
                         expand_stroke_px: None,
                         dashed: false,
                         style: BoxStyle {

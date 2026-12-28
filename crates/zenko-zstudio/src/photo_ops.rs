@@ -356,6 +356,14 @@ pub enum PhotoOp {
         mask: MaskSpec,
         ops: Vec<PhotoOp>,
     },
+    /// Applies a 32-bit linear-light Cinema VFX operation (`glow_halation`, `chromatic_aberration`,
+    /// `digital_glitch`, `turbulent_displace`, `directional_blur`, `radial_zoom_blur`, `ultra_key`,
+    /// `logo_cutout`, `auto_color_match`, etc.).
+    CinemaFx {
+        fx: Box<crate::compositor::CinemaFxOp>,
+        #[serde(default)]
+        time_sec: f64,
+    },
     /// Mertens multi-exposure HDR fusion merging `self` + additional exposure brackets (populated by tool handler).
     #[serde(skip)]
     HdrFuse {
@@ -786,6 +794,7 @@ fn is_linear_darkroom_op(op: &PhotoOp) -> bool {
         | PhotoOp::ProVignette { .. }
         | PhotoOp::CrystalGrain { .. }
         | PhotoOp::MaskedAdjust { .. }
+        | PhotoOp::CinemaFx { .. }
         | PhotoOp::HdrFuse { .. } => true,
         PhotoOp::ChromaKey { despill, .. } => *despill > 1e-4,
         _ => false,
@@ -971,6 +980,9 @@ fn apply_single_linear_op(
                 .into_linear();
             img.blend_with_mask(&edited, &mask_weights);
             Ok(img)
+        }
+        PhotoOp::CinemaFx { fx, time_sec } => {
+            crate::compositor::apply_cinema_fx_op_linear(img, fx, theme, *time_sec)
         }
         PhotoOp::HdrFuse { brackets } => {
             let mut all = Vec::with_capacity(brackets.len() + 1);

@@ -14,6 +14,7 @@ pub mod anime_motion;
 pub mod audio_dsp;
 pub mod brand_recipes;
 pub mod captions;
+pub mod compositor;
 pub mod constants;
 pub mod darkroom;
 pub mod deck_video;
@@ -63,6 +64,17 @@ pub use brand_recipes::{
 pub use captions::{
     CaptionPage, CaptionStyle, CaptionWord, align_cue_to_words, create_tiktok_caption_pages,
     parse_srt, parse_vtt, serialize_srt,
+};
+pub use compositor::{
+    CinemaFxOp, ColorMatchStats, EchoOperator, EchoSpec, Perspective25DSpec, ResponsiveTimeSpec,
+    ShapeOperator, SpatialKeyframe, SpatialMotionPath, SpatialSample, TextAnimatorSpec,
+    TextAnimatorUnitResult, TextRangeShape, TrackMatteKind, apply_adjustment_layer_to_pixmap,
+    apply_cinema_fx_op_linear, apply_cinema_fx_stack_linear, apply_cinema_fx_stack_pixmap,
+    apply_shape_operators, apply_track_matte_pixmaps, blend_pixmaps_linear_weighted,
+    composite_echo_stack_linear, encode_timeline_to_lottie_json, estimate_adaptive_blur_samples,
+    eval_responsive_time_sec, eval_text_animator_unit, extract_color_match_stats,
+    linear_f32_to_pixmap, pixmap_to_linear_f32, retime_roving_keyframes, retime_roving_spatial,
+    solve_and_apply_color_match, warp_pixmap_perspective_25d,
 };
 pub use constants::{
     CANVAS_PRESETS, CanvasPreset, DEFAULT_ANIM_FPS, DIAGRAM_KIND_NAMES, DiagramKind,
@@ -894,6 +906,8 @@ mod tests {
                                     morph_progress: Some(0.5),
                                     trim_start: None,
                                     trim_end: None,
+                                    operators: Vec::new(),
+                                    time_sec: None,
                                     expand_stroke_px: None,
                                     dashed: false,
                                     style: BoxStyle {
@@ -2474,6 +2488,7 @@ LUT_3D_SIZE 2
                 at: 0.0,
                 value: 0.0,
                 easing: None,
+                roving: false,
             },
             KeyframeStop {
                 at: 0.5,
@@ -2484,11 +2499,13 @@ LUT_3D_SIZE 2
                     x2: 0.3,
                     y2: 1.0,
                 }),
+                roving: false,
             },
             KeyframeStop {
                 at: 1.0,
                 value: 50.0,
                 easing: Some(CurveEasing::BounceOut),
+                roving: false,
             },
         ];
         assert!((eval_keyframes(&stops, 0.0, 2.0, EasingKind::Linear) - 0.0).abs() < 1e-4);
@@ -2587,6 +2604,7 @@ LUT_3D_SIZE 2
                     stagger: Some(StaggerSpec::default()),
                     distance_px: Some(24.0),
                     time_sec: Some(0.5),
+                    animator: None,
                     style: BoxStyle {
                         x: Some(20.0),
                         y: Some(120.0),
@@ -3925,5 +3943,471 @@ LUT_3D_SIZE 2
         let (png_bytes, _) =
             render_studio_scene(&outline_scene, StudioImageFormat::Png).expect("outline png");
         assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn phase1_linear_cinema_vfx_ultra_key_logo_cutout_and_color_match() {
+        let theme = zenko_zcraft::constants::resolve_theme(None);
+
+        // 1. GlowHalation + ChromaticAberration + DigitalGlitch + TurbulentDisplace + Directional/Radial Blur
+        let mut base = LinearImageF32::new_zeroed(64, 64).expect("base img");
+        for y in 22..42usize {
+            for x in 22..42usize {
+                base.pixels[y * 64 + x] = [1.0, 0.9, 0.7, 1.0];
+            }
+        }
+        let glowed = apply_cinema_fx_op_linear(
+            base.clone(),
+            &CinemaFxOp::GlowHalation {
+                threshold: 0.5,
+                radius: 8.0,
+                intensity: 0.9,
+                halation_strength: 0.5,
+                halation_tint: None,
+            },
+            theme,
+            0.0,
+        )
+        .expect("glow_halation");
+        // Pixels just outside the bright square should receive warm bloom + halation scatter
+        let halo_px = glowed.pixels[20 * 64 + 32];
+        assert!(halo_px[0] > 0.05, "expected linear bloom/halation outside bright core, got {halo_px:?}");
+        assert!(halo_px[0] > halo_px[2], "halation should warm red above blue, got {halo_px:?}");
+
+        let fx_stack = vec![
+            CinemaFxOp::ChromaticAberration {
+                amount_px: 3.0,
+                angle_deg: 0.0,
+                radial: true,
+            },
+            CinemaFxOp::DigitalGlitch {
+                amount: 0.5,
+                block_size: 8,
+                rgb_split_px: 4.0,
+                scanline_jitter: 0.4,
+                seed: 7,
+            },
+            CinemaFxOp::TurbulentDisplace {
+                amount_px: 6.0,
+                scale: 16.0,
+                evolution: 0.25,
+                octaves: 3,
+                seed: 9,
+            },
+            CinemaFxOp::DirectionalBlur {
+                length_px: 28.0,
+                angle_deg: 30.0,
+                samples: 9,
+            },
+            CinemaFxOp::RadialZoomBlur {
+                cx: 0.5,
+                cy: 0.5,
+                strength: 0.15,
+                spin_deg: 5.0,
+                samples: 7,
+            },
+        ];
+        let fx_out = apply_cinema_fx_stack_linear(base.clone(), &fx_stack, theme, 0.5)
+            .expect("cinema fx stack");
+        assert_eq!(fx_out.pixels.len(), 64 * 64);
+
+        // 2. UltraKey: green backdrop keys transparent while vermilion foreground stays opaque
+        let mut greenscreen = LinearImageF32::new_zeroed(32, 32).expect("gs");
+        for y in 0..32usize {
+            for x in 0..32usize {
+                greenscreen.pixels[y * 32 + x] = if (10..22).contains(&x) && (10..22).contains(&y) {
+                    [0.82, 0.10, 0.04, 1.0]
+                } else {
+                    [0.0, 0.45, 0.05, 1.0]
+                };
+            }
+        }
+        let keyed = apply_cinema_fx_op_linear(
+            greenscreen,
+            &CinemaFxOp::UltraKey {
+                color: "#00b140".into(),
+                tolerance: 0.28,
+                softness: 0.12,
+                choke_px: 0.0,
+                despill: 0.8,
+                bg_luma_preserve: true,
+            },
+            theme,
+            0.0,
+        )
+        .expect("ultra key");
+        assert!(keyed.pixels[2 * 32 + 2][3] < 0.05, "green backdrop must become transparent");
+        assert!(keyed.pixels[16 * 32 + 16][3] > 0.9, "subject foreground must remain opaque");
+
+        // 3. LogoCutout: white bg -> transparent while orange mark preserves clean alpha & RGB
+        let mut logo_on_white = LinearImageF32::new_zeroed(32, 32).expect("logo");
+        for y in 0..32usize {
+            for x in 0..32usize {
+                logo_on_white.pixels[y * 32 + x] = if (10..22).contains(&x) && (10..22).contains(&y) {
+                    [0.85, 0.12, 0.03, 1.0]
+                } else {
+                    [1.0, 1.0, 1.0, 1.0]
+                };
+            }
+        }
+        let cut = apply_cinema_fx_op_linear(
+            logo_on_white,
+            &CinemaFxOp::LogoCutout {
+                bg_color: "#ffffff".into(),
+                tolerance: 0.04,
+                softness: 0.08,
+            },
+            theme,
+            0.0,
+        )
+        .expect("logo cutout");
+        assert!(cut.pixels[1 * 32 + 1][3] < 0.02, "white background must cut to 0 alpha");
+        assert!(cut.pixels[16 * 32 + 16][3] > 0.95, "colored logo core must stay opaque");
+
+        // 4. Oklab Levenberg-Marquardt AutoColorMatch
+        let mut cool_shot = LinearImageF32::new_zeroed(32, 32).expect("cool");
+        let mut warm_ref = LinearImageF32::new_zeroed(32, 32).expect("warm");
+        for i in 0..(32 * 32) {
+            let ramp = (i as f32) / 1024.0;
+            cool_shot.pixels[i] = [0.10 + ramp * 0.35, 0.14 + ramp * 0.40, 0.24 + ramp * 0.55, 1.0];
+            warm_ref.pixels[i] = [0.24 + ramp * 0.55, 0.15 + ramp * 0.40, 0.08 + ramp * 0.25, 1.0];
+        }
+        let ref_stats = extract_color_match_stats(&warm_ref);
+        let before_stats = extract_color_match_stats(&cool_shot);
+        solve_and_apply_color_match(&mut cool_shot, &ref_stats, 1.0, true);
+        let after_stats = extract_color_match_stats(&cool_shot);
+        let dist_before = (before_stats.mid_lab[1] - ref_stats.mid_lab[1])
+            .hypot(before_stats.mid_lab[2] - ref_stats.mid_lab[2]);
+        let dist_after = (after_stats.mid_lab[1] - ref_stats.mid_lab[1])
+            .hypot(after_stats.mid_lab[2] - ref_stats.mid_lab[2]);
+        assert!(
+            dist_after < dist_before * 0.4,
+            "AutoColorMatch must converge Oklab midtone chroma toward reference ({dist_before} -> {dist_after})"
+        );
+    }
+
+    #[test]
+    fn phase1_adjustment_layer_track_matte_perspective_and_shape_ops() {
+        // 1. EffectCraft procedural shape operators
+        let square = parse_svg_path_d("M 20 20 L 120 20 L 120 120 L 20 120 Z");
+        let trimmed = apply_shape_operators(
+            &square,
+            &[ShapeOperator::TrimPaths {
+                start: 0.0,
+                end: 0.5,
+                offset_deg: 270.0,
+                individual: false,
+            }],
+            0.0,
+        );
+        assert!(!trimmed.elements().is_empty());
+
+        let stacked = apply_shape_operators(
+            &square,
+            &[
+                ShapeOperator::RoundCorners { radius: 14.0 },
+                ShapeOperator::PuckerBloat { amount_pct: 20.0 },
+                ShapeOperator::Twist {
+                    angle_deg: 60.0,
+                    center_x: None,
+                    center_y: None,
+                },
+                ShapeOperator::ZigZag {
+                    size: 5.0,
+                    ridges_per_seg: 2,
+                    smooth: true,
+                },
+                ShapeOperator::WigglePaths {
+                    size: 4.0,
+                    detail: 3.0,
+                    wiggles_per_sec: 1.5,
+                    correlation: 0.5,
+                    phase: 0.0,
+                    seed: 42,
+                },
+                ShapeOperator::PathRepeater {
+                    copies: 3,
+                    offset_x: 12.0,
+                    offset_y: 0.0,
+                    rotation_deg: 15.0,
+                    scale: 0.9,
+                    anchor_x: None,
+                    anchor_y: None,
+                },
+            ],
+            0.5,
+        );
+        assert!(stacked.elements().len() > square.elements().len() * 3);
+
+        // 2. Scene combining AdjustmentLayer, TrackMatteGroup (Alpha & Luma), and PerspectiveCard
+        let scene = StudioCanvasSpec {
+            width: Some(320),
+            height: Some(200),
+            background: Some(BackgroundSpec::Solid {
+                color: "#0a0a0b".into(),
+            }),
+            layers: vec![
+                SceneNode::TrackMatteGroup {
+                    matte: Box::new(SceneNode::Circle {
+                        cx: 80.0,
+                        cy: 100.0,
+                        r: 50.0,
+                        style: BoxStyle {
+                            fill: Some(PaintSpec::Color("#ffffff".into())),
+                            ..Default::default()
+                        },
+                    }),
+                    matte_kind: TrackMatteKind::Alpha,
+                    style: BoxStyle::default(),
+                    children: vec![SceneNode::Rect {
+                        dash: Vec::new(),
+                        style: BoxStyle {
+                            x: Some(20.0),
+                            y: Some(40.0),
+                            width: Some(120.0),
+                            height: Some(120.0),
+                            fill: Some(PaintSpec::Color("#ea5829".into())),
+                            ..Default::default()
+                        },
+                    }],
+                },
+                SceneNode::PerspectiveCard {
+                    perspective: Perspective25DSpec {
+                        rotate_x_deg: 12.0,
+                        rotate_y_deg: -28.0,
+                        rotate_z_deg: 0.0,
+                        fov_deg: 42.0,
+                        translate_z_px: 0.0,
+                        lighting_sheen: 0.45,
+                    },
+                    style: BoxStyle {
+                        x: Some(170.0),
+                        y: Some(40.0),
+                        width: Some(120.0),
+                        height: Some(120.0),
+                        radius: Some(14.0),
+                        fill: Some(PaintSpec::Color("#141417".into())),
+                        stroke: Some("#ea5829".into()),
+                        stroke_width: Some(2.0),
+                        ..Default::default()
+                    },
+                    children: vec![SceneNode::Badge {
+                        text: "2.5D".into(),
+                        accent: true,
+                        size: Some(16.0),
+                        style: BoxStyle {
+                            x: Some(196.0),
+                            y: Some(84.0),
+                            ..Default::default()
+                        },
+                    }],
+                },
+                SceneNode::AdjustmentLayer {
+                    ops: vec![CinemaFxOp::GlowHalation {
+                        threshold: 0.4,
+                        radius: 8.0,
+                        intensity: 0.5,
+                        halation_strength: 0.25,
+                        halation_tint: None,
+                    }],
+                    mask_path: None,
+                    reveal: None,
+                    progress: None,
+                    time_sec: Some(0.0),
+                    style: BoxStyle {
+                        opacity: Some(0.85),
+                        ..Default::default()
+                    },
+                },
+            ],
+            ..Default::default()
+        };
+
+        let resolved = resolve_scene(&scene).expect("resolve compositor scene");
+        let pm = render_scene_to_pixmap(&resolved).expect("render compositor scene");
+        let rgba = pm.data_as_u8_slice();
+        // Inside the alpha circle matte at (80, 100): must contain vermilion orange
+        let inside = (100 * 320 + 80) * 4;
+        assert!(rgba[inside] > 150, "inside track matte must be vermilion");
+        // Corner of rect outside the circle matte at (24, 44): must be dark canvas bg, not vermilion
+        let outside = (44 * 320 + 24) * 4;
+        assert!(rgba[outside] < 50, "outside track matte must be masked away");
+    }
+
+    #[test]
+    fn phase1_spatial_roving_text_animator_responsive_echo_and_lottie() {
+        // 1. Gauss-Legendre arc-length spatial path & roving retiming
+        let mut keys = vec![
+            SpatialKeyframe {
+                at: 0.0,
+                x: 0.0,
+                y: 0.0,
+                in_tangent: None,
+                out_tangent: Some([120.0, 0.0]),
+                roving: false,
+                easing: None,
+            },
+            SpatialKeyframe {
+                at: 0.2,
+                x: 150.0,
+                y: 100.0,
+                in_tangent: None,
+                out_tangent: None,
+                roving: true,
+                easing: None,
+            },
+            SpatialKeyframe {
+                at: 1.0,
+                x: 300.0,
+                y: 0.0,
+                in_tangent: Some([-120.0, 0.0]),
+                out_tangent: None,
+                roving: false,
+                easing: None,
+            },
+        ];
+        retime_roving_spatial(&mut keys);
+        assert!(
+            (keys[1].at - 0.5).abs() < 0.05,
+            "symmetric roving waypoint must retime near 0.5, got {}",
+            keys[1].at
+        );
+        let sp = SpatialMotionPath::from_spatial_keyframes(&keys);
+        let mid = sp.sample_at_fraction(0.5).expect("mid sample");
+        assert!((mid.x - 150.0).abs() < 5.0, "arc-length midpoint x must stay centered near 150, got {}", mid.x);
+
+        // 2. Responsive Design — Time preserves intro/outro at 1:1 speed when stretched 2s -> 5s
+        let rt = ResponsiveTimeSpec {
+            source_duration_sec: 2.0,
+            protected_intro_sec: 0.4,
+            protected_outro_sec: 0.4,
+        };
+        assert!((eval_responsive_time_sec(0.25, 5.0, rt) - 0.25).abs() < 1e-6);
+        assert!((eval_responsive_time_sec(4.85, 5.0, rt) - 1.85).abs() < 1e-6);
+        assert!((eval_responsive_time_sec(2.5, 5.0, rt) - 1.0).abs() < 1e-6);
+
+        // 3. Motion timeline with TextAnimatorSpec, keyframeable post_fx, Echo, Adaptive Motion Blur, and Lottie export
+        let motion = StudioMotionSpec {
+            width: Some(320),
+            height: Some(180),
+            fps: Some(12),
+            title: Some("Phase1Motion".into()),
+            motion_blur_samples: Some(4),
+            shutter_angle_deg: Some(180.0),
+            shutter_phase_deg: Some(-90.0),
+            adaptive_motion_blur: Some(true),
+            post_fx: vec![CinemaFxOp::GlowHalation {
+                threshold: 0.55,
+                radius: 6.0,
+                intensity: 0.4,
+                halation_strength: 0.2,
+                halation_tint: None,
+            }],
+            echo: Some(EchoSpec {
+                count: 2,
+                delay_sec: -0.08,
+                starting_intensity: 0.5,
+                decay: 0.5,
+                operator: EchoOperator::Add,
+            }),
+            scenes: vec![MotionSceneSpec {
+                duration_sec: Some(1.0),
+                entrance: EntrancePreset::None,
+                layers: vec![
+                    SceneNode::Path {
+                        d: "M 30 90 L 290 90".into(),
+                        morph_to: None,
+                        morph_progress: None,
+                        trim_start: None,
+                        trim_end: None,
+                        operators: vec![ShapeOperator::TrimPaths {
+                            start: 0.0,
+                            end: 1.0,
+                            offset_deg: 0.0,
+                            individual: false,
+                        }],
+                        time_sec: None,
+                        expand_stroke_px: None,
+                        dashed: false,
+                        style: BoxStyle {
+                            id: Some("line".into()),
+                            stroke: Some("#ea5829".into()),
+                            stroke_width: Some(4.0),
+                            ..Default::default()
+                        },
+                    },
+                    SceneNode::SplitText {
+                        text: "ZENKO FX".into(),
+                        mode: SplitTextMode::Chars,
+                        preset: SplitTextPreset::SlideUp,
+                        progress: Some(0.5),
+                        size: Some(28.0),
+                        bold: true,
+                        italic: false,
+                        mono: false,
+                        color: Some("#f5f5f6".into()),
+                        align: TextAlign::Center,
+                        stagger: None,
+                        distance_px: None,
+                        time_sec: None,
+                        animator: Some(TextAnimatorSpec {
+                            shape: TextRangeShape::RampUp,
+                            randomize_order: true,
+                            wiggly_freq: 2.0,
+                            wiggly_amp: 0.15,
+                            hue_shift_deg: 24.0,
+                            tracking_px: 2.0,
+                            ..Default::default()
+                        }),
+                        style: BoxStyle {
+                            id: Some("headline".into()),
+                            x: Some(20.0),
+                            y: Some(40.0),
+                            width: Some(280.0),
+                            height: Some(60.0),
+                            ..Default::default()
+                        },
+                    },
+                ],
+                tracks: vec![
+                    MotionTrack {
+                        target_id: "line".into(),
+                        property: MotionProperty::TrimEnd,
+                        from: 0.1,
+                        to: 1.0,
+                        start_sec: 0.0,
+                        duration_sec: 0.8,
+                        ..Default::default()
+                    },
+                    MotionTrack {
+                        target_id: "post_fx".into(),
+                        property: MotionProperty::FxIntensity,
+                        from: 0.1,
+                        to: 0.8,
+                        start_sec: 0.0,
+                        duration_sec: 1.0,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let tl = motion.compile().expect("compile phase1 motion");
+        let mut sess = StudioRasterSession::new(320, 180).expect("sess");
+        let f_mid = tl.render_frame_pixmap(&mut sess, 6).expect("render mid frame");
+        assert_eq!(f_mid.width(), 320);
+
+        // Verify Lottie Bodymovin JSON export
+        let (lottie_bytes, receipt) =
+            render_studio_animation(&motion, StudioAnimFormat::Lottie).expect("lottie export");
+        assert_eq!(receipt.format, "lottie.json");
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&lottie_bytes).expect("valid lottie json");
+        assert_eq!(parsed["v"], "5.9.6");
+        assert_eq!(parsed["w"], 320);
+        assert_eq!(parsed["h"], 180);
+        assert!(parsed["layers"].as_array().is_some_and(|l| !l.is_empty()));
     }
 }

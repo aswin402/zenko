@@ -43,6 +43,7 @@ pub enum StudioAnimFormat {
     Apng,
     Webp,
     AnimatedSvg,
+    Lottie,
 }
 
 impl StudioAnimFormat {
@@ -52,6 +53,7 @@ impl StudioAnimFormat {
             "apng" | "png" => Some(Self::Apng),
             "webp" | "animated_webp" => Some(Self::Webp),
             "svg" | "animated_svg" => Some(Self::AnimatedSvg),
+            "lottie" | "lottie.json" | "lottie_json" | "bodymovin" => Some(Self::Lottie),
             _ => None,
         }
     }
@@ -62,6 +64,7 @@ impl StudioAnimFormat {
             Self::Apng => "png",
             Self::Webp => "webp",
             Self::AnimatedSvg => "svg",
+            Self::Lottie => "lottie.json",
         }
     }
 
@@ -71,11 +74,12 @@ impl StudioAnimFormat {
             Self::Apng => "image/png",
             Self::Webp => "image/webp",
             Self::AnimatedSvg => "image/svg+xml",
+            Self::Lottie => "application/json",
         }
     }
 }
 
-pub const STUDIO_ANIM_FORMATS: &[&str] = &["gif", "apng", "webp", "animated_svg"];
+pub const STUDIO_ANIM_FORMATS: &[&str] = &["gif", "apng", "webp", "animated_svg", "lottie"];
 
 /// Supported Phase 3 video output formats & encoder modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

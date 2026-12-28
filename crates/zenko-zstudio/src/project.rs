@@ -997,7 +997,10 @@ fn node_box_style(node: &SceneNode) -> Option<&BoxStyle> {
         | SceneNode::ShapeBlend { style, .. }
         | SceneNode::TextOutline { style, .. }
         | SceneNode::MeshGradient { style, .. }
-        | SceneNode::Halftone { style, .. } => Some(style),
+        | SceneNode::Halftone { style, .. }
+        | SceneNode::AdjustmentLayer { style, .. }
+        | SceneNode::TrackMatteGroup { style, .. }
+        | SceneNode::PerspectiveCard { style, .. } => Some(style),
         SceneNode::Spacer { .. } => None,
     }
 }
@@ -1046,7 +1049,10 @@ fn node_box_style_mut(node: &mut SceneNode) -> Option<&mut BoxStyle> {
         | SceneNode::ShapeBlend { style, .. }
         | SceneNode::TextOutline { style, .. }
         | SceneNode::MeshGradient { style, .. }
-        | SceneNode::Halftone { style, .. } => Some(style),
+        | SceneNode::Halftone { style, .. }
+        | SceneNode::AdjustmentLayer { style, .. }
+        | SceneNode::TrackMatteGroup { style, .. }
+        | SceneNode::PerspectiveCard { style, .. } => Some(style),
         SceneNode::Spacer { .. } => None,
     }
 }
@@ -1071,7 +1077,16 @@ fn collect_node_ids(node: &SceneNode, out: &mut Vec<String>) {
         | SceneNode::Card { children, .. }
         | SceneNode::DeviceMockup { children, .. }
         | SceneNode::MaskedGroup { children, .. }
-        | SceneNode::TransformGroup { children, .. } => {
+        | SceneNode::TransformGroup { children, .. }
+        | SceneNode::PerspectiveCard { children, .. } => {
+            for ch in children {
+                collect_node_ids(ch, out);
+            }
+        }
+        SceneNode::TrackMatteGroup {
+            matte, children, ..
+        } => {
+            collect_node_ids(matte, out);
             for ch in children {
                 collect_node_ids(ch, out);
             }
@@ -1276,7 +1291,16 @@ fn patch_node_recursive(node: &mut SceneNode, target_id: &str, fields: &NodePatc
         | SceneNode::Card { children, .. }
         | SceneNode::DeviceMockup { children, .. }
         | SceneNode::MaskedGroup { children, .. }
-        | SceneNode::TransformGroup { children, .. } => {
+        | SceneNode::TransformGroup { children, .. }
+        | SceneNode::PerspectiveCard { children, .. } => {
+            for ch in children {
+                hits += patch_node_recursive(ch, target_id, fields);
+            }
+        }
+        SceneNode::TrackMatteGroup {
+            matte, children, ..
+        } => {
+            hits += patch_node_recursive(matte, target_id, fields);
             for ch in children {
                 hits += patch_node_recursive(ch, target_id, fields);
             }
@@ -1303,7 +1327,16 @@ fn replace_node_recursive(node: &mut SceneNode, target_id: &str, replacement: &S
         | SceneNode::Card { children, .. }
         | SceneNode::DeviceMockup { children, .. }
         | SceneNode::MaskedGroup { children, .. }
-        | SceneNode::TransformGroup { children, .. } => {
+        | SceneNode::TransformGroup { children, .. }
+        | SceneNode::PerspectiveCard { children, .. } => {
+            for ch in children {
+                hits += replace_node_recursive(ch, target_id, replacement);
+            }
+        }
+        SceneNode::TrackMatteGroup {
+            matte, children, ..
+        } => {
+            hits += replace_node_recursive(matte, target_id, replacement);
             for ch in children {
                 hits += replace_node_recursive(ch, target_id, replacement);
             }
@@ -1326,7 +1359,19 @@ fn remove_node_recursive(node: &mut SceneNode, target_id: &str) -> usize {
         | SceneNode::Card { children, .. }
         | SceneNode::DeviceMockup { children, .. }
         | SceneNode::MaskedGroup { children, .. }
-        | SceneNode::TransformGroup { children, .. } => {
+        | SceneNode::TransformGroup { children, .. }
+        | SceneNode::PerspectiveCard { children, .. } => {
+            let before = children.len();
+            children.retain(|c| !node_id_eq(c, target_id));
+            removed += before.saturating_sub(children.len());
+            for ch in children {
+                removed += remove_node_recursive(ch, target_id);
+            }
+        }
+        SceneNode::TrackMatteGroup {
+            matte, children, ..
+        } => {
+            removed += remove_node_recursive(matte, target_id);
             let before = children.len();
             children.retain(|c| !node_id_eq(c, target_id));
             removed += before.saturating_sub(children.len());

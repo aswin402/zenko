@@ -1,6 +1,9 @@
 //! Direct SIMD `vello_cpu` rasterizer for ZStudio `ResolvedScene` -> `Pixmap`, PNG, and WebP
 //! (zero headless browser, zero intermediate SVG round-trip).
 
+use crate::compositor::{
+    apply_adjustment_layer_to_pixmap, apply_track_matte_pixmaps, warp_pixmap_perspective_25d,
+};
 use crate::constants::Rgba8;
 use crate::error::{ZStudioError, ZStudioResult};
 use crate::layout::{DrawCmd, ResolvedScene};
@@ -97,6 +100,17 @@ impl StudioRasterSession {
             return Ok(cached.clone());
         }
 
+        // 1b. Segmented 32-bit linear compositor path when AdjustmentLayer / TrackMatte / Perspective25D present
+        if has_compositor_cmds(&scene.commands) {
+            let theme = zenko_zcraft::constants::resolve_theme(Some(scene.theme_id));
+            let pixmap = self.render_segmented_slice(&fonts, &scene.commands, &[], theme)?;
+            self.prefix_cache = None;
+            self.last_full_hash = Some(full_hash);
+            self.last_full_pixmap = Some(pixmap.clone());
+            self.last_cmd_hashes = cmd_hashes;
+            return Ok(pixmap);
+        }
+
         // 2. Compute longest unchanged command prefix against previous frame,
         //    clamped back to a balanced clip boundary (net clip_depth == 0) so
         //    a PushClip/PopClip pair is never split across cached prefix & dynamic overlay.
@@ -152,6 +166,157 @@ impl StudioRasterSession {
         self.last_cmd_hashes = cmd_hashes;
         Ok(pixmap)
     }
+
+    fn render_segmented_slice(
+        &mut self,
+        fonts: &StudioFontSet,
+        cmds: &[DrawCmd],
+        outer_transforms: &[[f64; 6]],
+        theme: &'static zenko_zcraft::constants::DocumentTheme,
+    ) -> ZStudioResult<Pixmap> {
+        let mut dst = Pixmap::new(self.width, self.height);
+        let mut pending: Vec<DrawCmd> = Vec::new();
+        let mut tf_stack: Vec<[f64; 6]> = outer_transforms.to_vec();
+
+        let flush_pending = |sess: &mut Self,
+                             dst_pm: &mut Pixmap,
+                             pend: &mut Vec<DrawCmd>,
+                             tfs: &[[f64; 6]]| {
+            if pend.is_empty() {
+                return;
+            }
+            let mut batch = Vec::with_capacity(pend.len() + tfs.len() * 2);
+            for &aff in tfs {
+                batch.push(DrawCmd::PushTransform { affine: aff });
+            }
+            batch.append(pend);
+            for _ in tfs {
+                batch.push(DrawCmd::PopTransform);
+            }
+            let seg = sess.rasterize_slice(fonts, &batch);
+            composite_premul_source_over(dst_pm, &seg);
+        };
+
+        let mut i = 0usize;
+        while i < cmds.len() {
+            match &cmds[i] {
+                DrawCmd::PushTransform { affine } => {
+                    flush_pending(self, &mut dst, &mut pending, &tf_stack);
+                    tf_stack.push(*affine);
+                    i += 1;
+                }
+                DrawCmd::PopTransform => {
+                    flush_pending(self, &mut dst, &mut pending, &tf_stack);
+                    let _ = tf_stack.pop();
+                    i += 1;
+                }
+                DrawCmd::AdjustmentLayer {
+                    ops,
+                    mask_path,
+                    blend_mode,
+                    opacity,
+                    time_sec,
+                } => {
+                    flush_pending(self, &mut dst, &mut pending, &tf_stack);
+                    apply_adjustment_layer_to_pixmap(
+                        &mut dst,
+                        ops,
+                        mask_path.as_ref(),
+                        *blend_mode,
+                        *opacity,
+                        theme,
+                        *time_sec,
+                    )?;
+                    i += 1;
+                }
+                DrawCmd::BeginTrackMatte { matte_kind } => {
+                    flush_pending(self, &mut dst, &mut pending, &tf_stack);
+                    let (split_idx, end_idx) = find_track_matte_span(cmds, i);
+                    let matte_slice = &cmds[(i + 1)..split_idx];
+                    let content_slice = if split_idx < end_idx {
+                        &cmds[(split_idx + 1)..end_idx]
+                    } else {
+                        &[]
+                    };
+                    let matte_pm =
+                        self.render_segmented_slice(fonts, matte_slice, &tf_stack, theme)?;
+                    let content_pm =
+                        self.render_segmented_slice(fonts, content_slice, &tf_stack, theme)?;
+                    let modulated = apply_track_matte_pixmaps(&content_pm, &matte_pm, *matte_kind);
+                    composite_premul_source_over(&mut dst, &modulated);
+                    i = (end_idx + 1).min(cmds.len());
+                }
+                DrawCmd::BeginPerspective25D { spec, bounds } => {
+                    flush_pending(self, &mut dst, &mut pending, &tf_stack);
+                    let end_idx = find_perspective_end(cmds, i);
+                    let inner_slice = &cmds[(i + 1)..end_idx];
+                    let card_pm =
+                        self.render_segmented_slice(fonts, inner_slice, &tf_stack, theme)?;
+                    let warped = warp_pixmap_perspective_25d(&card_pm, *bounds, spec);
+                    composite_premul_source_over(&mut dst, &warped);
+                    i = (end_idx + 1).min(cmds.len());
+                }
+                DrawCmd::TrackMatteContent | DrawCmd::EndTrackMatte | DrawCmd::EndPerspective25D => {
+                    i += 1;
+                }
+                other => {
+                    pending.push(other.clone());
+                    i += 1;
+                }
+            }
+        }
+        flush_pending(self, &mut dst, &mut pending, &tf_stack);
+        Ok(dst)
+    }
+}
+
+fn has_compositor_cmds(cmds: &[DrawCmd]) -> bool {
+    cmds.iter().any(|c| {
+        matches!(
+            c,
+            DrawCmd::AdjustmentLayer { .. }
+                | DrawCmd::BeginTrackMatte { .. }
+                | DrawCmd::BeginPerspective25D { .. }
+        )
+    })
+}
+
+fn find_track_matte_span(cmds: &[DrawCmd], begin_idx: usize) -> (usize, usize) {
+    let mut depth = 0usize;
+    let mut split_idx = cmds.len();
+    for (idx, c) in cmds.iter().enumerate().skip(begin_idx + 1) {
+        match c {
+            DrawCmd::BeginTrackMatte { .. } => depth += 1,
+            DrawCmd::TrackMatteContent if depth == 0 && split_idx == cmds.len() => {
+                split_idx = idx;
+            }
+            DrawCmd::EndTrackMatte => {
+                if depth == 0 {
+                    return (split_idx.min(idx), idx);
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    (split_idx.min(cmds.len()), cmds.len())
+}
+
+fn find_perspective_end(cmds: &[DrawCmd], begin_idx: usize) -> usize {
+    let mut depth = 0usize;
+    for (idx, c) in cmds.iter().enumerate().skip(begin_idx + 1) {
+        match c {
+            DrawCmd::BeginPerspective25D { .. } => depth += 1,
+            DrawCmd::EndPerspective25D => {
+                if depth == 0 {
+                    return idx;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    cmds.len()
 }
 
 /// Renders a `ResolvedScene` directly to a premultiplied RGBA8 `vello_cpu::Pixmap`.
@@ -1104,6 +1269,49 @@ fn hash_draw_cmd(cmd: &DrawCmd) -> u64 {
         DrawCmd::PopLayer => {
             h.u8(17);
         }
+        DrawCmd::AdjustmentLayer {
+            ops,
+            mask_path,
+            blend_mode,
+            opacity,
+            time_sec,
+        } => {
+            h.u8(18);
+            h.u32(ops.len() as u32);
+            h.u8(*blend_mode as u8);
+            h.f32(*opacity);
+            h.f64(*time_sec);
+            h.u32(mask_path.as_ref().map_or(0, |p| p.elements().len() as u32));
+            if let Ok(json_bytes) = serde_json::to_vec(ops) {
+                h.bytes(&json_bytes);
+            }
+        }
+        DrawCmd::BeginTrackMatte { matte_kind } => {
+            h.u8(19);
+            h.u8(*matte_kind as u8);
+        }
+        DrawCmd::TrackMatteContent => {
+            h.u8(20);
+        }
+        DrawCmd::EndTrackMatte => {
+            h.u8(21);
+        }
+        DrawCmd::BeginPerspective25D { spec, bounds } => {
+            h.u8(22);
+            h.f32(spec.rotate_x_deg);
+            h.f32(spec.rotate_y_deg);
+            h.f32(spec.rotate_z_deg);
+            h.f32(spec.fov_deg);
+            h.f32(spec.translate_z_px);
+            h.f32(spec.lighting_sheen);
+            h.f32(bounds.0);
+            h.f32(bounds.1);
+            h.f32(bounds.2);
+            h.f32(bounds.3);
+        }
+        DrawCmd::EndPerspective25D => {
+            h.u8(23);
+        }
     }
     h.0
 }
@@ -1470,6 +1678,12 @@ fn draw_command_slice(
                     clip_depth -= 1;
                 }
             }
+            DrawCmd::AdjustmentLayer { .. }
+            | DrawCmd::BeginTrackMatte { .. }
+            | DrawCmd::TrackMatteContent
+            | DrawCmd::EndTrackMatte
+            | DrawCmd::BeginPerspective25D { .. }
+            | DrawCmd::EndPerspective25D => {}
         }
     }
     while clip_depth > 0 {

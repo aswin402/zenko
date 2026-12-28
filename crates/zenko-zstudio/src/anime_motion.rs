@@ -153,6 +153,10 @@ pub struct KeyframeStop {
     /// Optional easing curve governing the segment ending at this stop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub easing: Option<CurveEasing>,
+    /// When true, automatically retimes this intermediate stop proportionally to value distance
+    /// between surrounding anchor stops (EffectCraft Roving Keyframe parity).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub roving: bool,
 }
 
 /// Evaluates an arbitrary multi-keyframe array at normalized progress `t in [0, 1]`.
@@ -165,7 +169,17 @@ pub fn eval_keyframes(
     if stops.is_empty() {
         return 0.0;
     }
-    let mut sorted: Vec<&KeyframeStop> = stops.iter().collect();
+    let retimed_owned;
+    let slice: &[KeyframeStop] = if stops.iter().any(|s| s.roving) {
+        let mut owned = stops.to_vec();
+        crate::compositor::retime_roving_keyframes(&mut owned);
+        retimed_owned = owned;
+        &retimed_owned
+    } else {
+        stops
+    };
+
+    let mut sorted: Vec<&KeyframeStop> = slice.iter().collect();
     sorted.sort_by(|a, b| a.at.total_cmp(&b.at));
 
     let tc = (t as f32).clamp(0.0, 1.0);

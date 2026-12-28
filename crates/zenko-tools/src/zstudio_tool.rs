@@ -36,9 +36,9 @@ use zenko_zcraft::constants::{
 };
 use zenko_zstudio::{
     AudioEnvelopeCurve, Axis3D, BLEND_MODE_NAMES, BlendMode, BrandKitSpec, CANVAS_PRESETS,
-    CaptionStyle, DEFAULT_STUDIO_AUDIO_RATE, DIAGRAM_KIND_NAMES, DeckToVideoOptions, DiagramSpec,
-    Export3DFormat, HtmlCompileOptions, HtmlRenderEngineMode, ImageTraceOptions, LinearImageF32,
-    MAX_ANIM_FRAMES, MaskSpec, NleClip,
+    CaptionStyle, CinemaFxOp, DEFAULT_STUDIO_AUDIO_RATE, DIAGRAM_KIND_NAMES, DeckToVideoOptions,
+    DiagramSpec, Export3DFormat, HtmlCompileOptions, HtmlRenderEngineMode, ImageTraceOptions,
+    LinearImageF32, MAX_ANIM_FRAMES, MaskSpec, NleClip,
     NleColorGrade, NleEditSpec, NleOverlay, PHOTO_LUT_PRESETS, PhotoOp, ProjectPatchOp,
     SOUNDTRACK_KINDS, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS, STUDIO_RECIPES, STUDIO_TEMPLATES,
     STUDIO_VIDEO_FORMATS, SafeZoneProfile, Scene3DSessionStore, Scene3DSpec, Scene3DTxOp,
@@ -58,7 +58,7 @@ use zenko_zstudio::{
     export_motion_to_otio_json, export_nle_to_otio_json, export_scene3d_to_3mf,
     export_scene3d_to_blueprint_svg, export_scene3d_to_glb, export_scene3d_to_obj,
     export_scene3d_to_step, export_scene3d_to_stl, extract_brand_from_html_or_css,
-    ffmpeg_is_available, flatten_scene3d_public, html_has_scene_blocks, inspect_project,
+    extract_color_match_stats, ffmpeg_is_available, flatten_scene3d_public, html_has_scene_blocks, inspect_project,
     lint_assembly, list_studio_recipes, list_studio_templates, mix_voice_bgm_and_sfx,
     optimize_svg, parse_srt,
     parse_vtt, reflow_motion_spec_for_preset, render_motion_storyboard_with_safe_zone,
@@ -146,7 +146,7 @@ impl Tool for ZStudioTool {
             ("time_sec", json!({ "type": "number", "description": "Optional evaluation timestamp in seconds for `create_3d` still renders." })),
             ("text", json!({ "type": "string", "description": "Spoken script text for standalone `synthesize_voice` (produces `.wav` + `.srt` + per-frame lip-sync `mouth_open_per_frame` without creating any dummy video)." })),
             ("model_id", json!({ "type": "string", "description": "Optional local TTS model ID for `synthesize_voice` (defaults to installed Kokoro TTS model)." })),
-            ("ops", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered non-destructive 32-bit float linear photo darkroom ops for `edit_image` (`tone_recovery` [highlights/shadows/whites/blacks + 4-split parametric curve], `hsl_mixer` [8-band OkLCh selective hue/sat/lum + skin_safe_vibrance], `color_wheels` [3-way luma-qualified shadows/midtones/highlights/global], `clarity_dehaze` [guided-filter clarity/texture + dark-channel dehaze], `denoise` [Oklab À-trous luma/chroma], `inpaint` [PatchMatch + Poisson membrane heal], `lens_correct` [radial k1/k2 + lateral CA + keystone], `straighten` [arbitrary angle + inscribed auto_crop], `resize_lanczos`, `smart_sharpen`, `pro_vignette`, `crystal_grain`, `masked_adjust` [composable linear/radial/luminance/color/rect/polygon local masks], `hdr_fuse` [Mertens multi-exposure brackets `paths`], `resize`, `crop`, `trim`, `rotate`, `flip`, `adjust`, `curves`, `levels`, `auto_levels`, `color_grade` [presets: obsidian_cinema|vermilion_warm|arctic_cool|matte_film|high_contrast_bw|golden_hour], `lut_cube`, `blur`, `sharpen`, `vignette`, `grain`, `duotone`, `rounded_corners`, `border`, `chroma_key` [with `despill`], `overlay` [`path`, `x`, `y`, `opacity`, `blend_mode`])." })),
+            ("ops", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered non-destructive 32-bit float linear photo darkroom & Cinema VFX ops for `edit_image` (`tone_recovery`, `hsl_mixer`, `color_wheels`, `clarity_dehaze`, `denoise`, `inpaint`, `lens_correct`, `straighten`, `resize_lanczos`, `smart_sharpen`, `pro_vignette`, `crystal_grain`, `masked_adjust`, `hdr_fuse`, `glow_halation`, `chromatic_aberration`, `digital_glitch`, `turbulent_displace`, `directional_blur`, `radial_zoom_blur`, `ultra_key`, `logo_cutout`, `auto_color_match` [`reference_path`, `strength`, `skin_protect`], `resize`, `crop`, `trim`, `rotate`, `flip`, `adjust`, `curves`, `levels`, `auto_levels`, `color_grade`, `lut_cube`, `blur`, `sharpen`, `vignette`, `grain`, `duotone`, `rounded_corners`, `border`, `chroma_key`, `overlay`)." })),
             ("bit_depth", json!({ "type": "integer", "enum": [8, 16], "description": "PNG output bit depth for `edit_image` / `patch_project` photo darkroom renders (`8` default with IGN dithering, `16` for true 16-bit-per-channel PNG export)." })),
             ("render_scopes", json!({ "type": "boolean", "description": "When true on `edit_image` or `patch_project` photo render, writes a sibling 3-panel 60/30/10 RGB Parade / Luma Waveform / CbCr Vectorscope diagnostic PNG." })),
             ("source_path", json!({ "type": "string", "description": "Source raster image path (PNG/JPEG+EXIF/WebP/GIF) when creating a non-destructive `photo` darkroom project via `patch_project` (`op: create`)." })),
@@ -161,7 +161,7 @@ impl Tool for ZStudioTool {
             ("engine", json!({ "type": "string", "enum": ["auto", "pure_rust", "browser"], "description": "Execution engine for `render_html`: `auto` compiles standard HTML/CSS/Tailwind in pure Rust (~5-15ms, zero browser) and routes `<canvas>`/`<script>`/`backdrop-filter`/3D CSS/`@keyframes` through headless `zenko-browser`; `pure_rust` forces pure-Rust compilation; `browser` forces headless `zenko-browser` capture." })),
             ("duration_sec", json!({ "type": "number", "description": "Total duration in seconds for browser-captured animated `render_html` (when HTML uses JS/CSS animations instead of `<section data-scene data-duration>`)." })),
             ("output", json!({ "type": "string", "description": "Optional output path (defaults to `hub:zstudio/<slug>_<timestamp>.<ext>`). Extension infers format (`svg`, `png`, `webp`, `pdf`, `gif`, `mp4`, `webm`)." })),
-            ("format", json!({ "type": "string", "enum": ["svg", "png", "webp", "pdf", "gif", "apng", "animated_svg", "mp4", "webm", "otio", "glb", "obj", "stl", "3mf", "step", "stp", "blueprint_svg", "blueprint", "wav"], "description": "Explicit output format (`svg`, `png`, `webp`, `pdf` for 2D stills; `glb`, `obj`, `stl`, `3mf`, `step`, `blueprint_svg`, `png`, `webp`, `mp4`, `webm`, `gif`, `apng` for `create_3d`; `wav` for `synthesize_voice`; `gif`, `apng`, `webp`, `animated_svg` for animations; `mp4`, `webm` for videos; `otio` for OpenTimelineIO)." })),
+            ("format", json!({ "type": "string", "enum": ["svg", "png", "webp", "pdf", "gif", "apng", "animated_svg", "lottie", "mp4", "webm", "otio", "glb", "obj", "stl", "3mf", "step", "stp", "blueprint_svg", "blueprint", "wav"], "description": "Explicit output format (`svg`, `png`, `webp`, `pdf` for 2D stills; `glb`, `obj`, `stl`, `3mf`, `step`, `blueprint_svg`, `png`, `webp`, `mp4`, `webm`, `gif`, `apng` for `create_3d`; `wav` for `synthesize_voice`; `gif`, `apng`, `webp`, `animated_svg`, `lottie` [Bodymovin v5.9.6 JSON] for animations; `mp4`, `webm` for videos; `otio` for OpenTimelineIO)." })),
             ("encoder", json!({ "type": "string", "enum": ["auto", "pure_rust", "ffmpeg"], "description": "Video encoder mode (`auto` uses host ffmpeg when available and pure-Rust H.264 Baseline MP4 otherwise; `pure_rust` forces zero-external-dep pure-Rust MP4)." })),
             ("voiceover", json!({ "type": "boolean", "description": "Synthesize local Kokoro TTS narration audio per scene and auto-sync scene durations (gracefully falls back to silent + captions if Kokoro weights are not downloaded)." })),
             ("narration", json!({ "description": "Optional narration text (`string` for scene 0 or `string[]` mapped 1:1 to scenes) used for Kokoro TTS voiceover and/or burned captions." })),
@@ -171,12 +171,16 @@ impl Tool for ZStudioTool {
             ("markdown", json!({ "type": "string", "description": "Inline Markdown brief for `deck_to_video` when `path` is omitted." })),
             ("sec_per_slide", json!({ "type": "number", "description": "Override duration per slide/page in seconds for `deck_to_video`." })),
             ("transition", json!({ "type": "string", "enum": ["cut", "crossfade", "slide_left", "slide_up", "zoom_in", "wipe_left", "wipe_up", "clock_wipe", "iris", "flip", "blur_dissolve"], "description": "Default inter-slide transition for `deck_to_video` (default `crossfade`)." })),
-            ("motion_blur_samples", json!({ "type": "integer", "description": "Optional temporal motion blur sub-frame samples (`1` = off, `2..=8` = smooth shutter blur)." })),
+            ("motion_blur_samples", json!({ "type": "integer", "description": "Optional temporal motion blur sub-frame samples (`1` = off, `2..=12` = linear-light adaptive shutter blur)." })),
             ("shutter_angle_deg", json!({ "type": "number", "description": "Optional camera shutter angle in degrees (`0..=360`, default `180`)." })),
+            ("shutter_phase_deg", json!({ "type": "number", "description": "Optional shutter phase offset in degrees (`-180..=180`, default `-90` centered)." })),
+            ("adaptive_motion_blur", json!({ "type": "boolean", "description": "Use EffectCraft 8-probe adaptive motion blur sampler (default true: static frames render 1 sample)." })),
+            ("post_fx", json!({ "type": "array", "items": { "type": "object" }, "description": "Global 32-bit linear-light Cinema VFX & Darkroom post-FX stack for `create_video` / `create_animation` (`glow_halation`, `chromatic_aberration`, `digital_glitch`, `turbulent_displace`, `directional_blur`, `radial_zoom_blur`, `ultra_key`, `logo_cutout`, `auto_color_match`, or `{op: \"darkroom\", photo_op: <PhotoOp>}`). Keyframeable via tracks targeting `\"post_fx\"`." })),
+            ("echo", json!({ "type": "object", "description": "Temporal Echo trail compositor (`count`: 1..=16, `delay_sec`, `starting_intensity`, `decay`, `operator`: `add|screen|max|composite_front|composite_back`)." })),
             ("burn_notes_captions", json!({ "type": "boolean", "description": "Burn PPTX speaker notes / Markdown narration as lower-third captions (default true)." })),
             ("max_slides", json!({ "type": "integer", "description": "Max slides/pages to compile in `deck_to_video` (1..=32, default 24)." })),
             ("fps", json!({ "type": "integer", "description": "Animation or video frames per second (1..=60, default 24)." })),
-            ("scenes", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered motion scenes for `create_animation` / `create_video` / `render_storyboard` (`duration_sec`, `template`, `data`, `diagram`, `root`, `layers`, `camera`, `entrance`, `transition_in`, `transition_sec`, `tracks` [with `target_id`, `property` (`opacity|translate_x|translate_y|rotation_deg|scale|scale_x|scale_y|skew_x|skew_y|split_progress|follow_path|camera_zoom|camera_pan_x|camera_pan_y|camera_rotate|orbit_yaw|orbit_pitch|time3d|...`), `keyframes`, `curve` (`cubic_bezier|spring|steps|elastic_out|back_out|bounce_out`), `stagger` (`step_sec`, `from`, `grid`, `axis`), `follow_path_d`, `auto_orient`, `loop_mode`, `expression`: `{kind: wiggle|sine|bounce|beat_pulse|linear_rate|audio_envelope, ...}`], `captions`)." })),
+            ("scenes", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered motion scenes for `create_animation` / `create_video` / `render_storyboard` (`duration_sec`, `template`, `data`, `diagram`, `root`, `layers`, `camera`, `post_fx`, `echo`, `responsive_time` [`source_duration_sec`, `protected_intro_sec`, `protected_outro_sec`], `entrance`, `transition_in`, `transition_sec`, `tracks` [with `target_id`, `property` (`opacity|translate_x|translate_y|rotation_deg|scale|scale_x|scale_y|skew_x|skew_y|trim_start|trim_end|trim_offset|split_progress|follow_path|camera_zoom|camera_pan_x|camera_pan_y|camera_rotate|orbit_yaw|orbit_pitch|time3d|perspective_rx|perspective_ry|perspective_z|fx_intensity|fx_radius|fx_amount|fx_threshold|fx_evolution|fx_angle|fx_strength`), `keyframes` (with `roving`), `spatial_keyframes` (with `roving` + Gauss-Legendre arc-length), `curve`, `stagger`, `follow_path_d`, `auto_orient`, `loop_mode`, `expression`], `captions`)." })),
             ("cols", json!({ "type": "integer", "description": "Storyboard contact sheet columns (1..=5, default 3)." })),
             ("rows", json!({ "type": "integer", "description": "Storyboard contact sheet rows (1..=5, default 3)." })),
             ("template", json!({ "type": "string", "enum": templates, "description": "Named 60/30/10 template for `render_template` (or optional shortcut on `create_image`/`create_svg`)." })),
@@ -189,7 +193,7 @@ impl Tool for ZStudioTool {
             ("subtitle", json!({ "type": "string", "description": "Optional diagram subtitle." })),
             ("background", json!({ "type": "object", "description": "Background spec (`kind`: `solid|linear_gradient|radial_gradient|dot_grid|line_grid`)." })),
             ("padding", json!({ "type": "number", "description": "Outer canvas padding in pixels." })),
-            ("root", json!({ "type": "object", "description": "Root `SceneNode` tree (`kind`: `row|column|grid|stack|card|spacer|text|badge|stat_tile|progress_bar|code_block|terminal|rect|circle|ellipse|line|path|path_boolean|repeater|text_on_path|star|polygon|arc|spiral|arrow|variable_stroke|envelope_warp|shape_blend|text_outline|mesh_gradient|halftone|particles|masked_group|transform_group|split_text|viewport_3d|chart|qr_code|svg_embed|image|animated_counter|device_mockup|spotlight_callout|audio_visualizer`). Nodes support 16 `blend_mode`s, live `filter` (`gaussian_blur|drop_shadow|offset`), `conic`/`pattern` fills, gradient `stroke_paint`, and `stroke_cap`/`stroke_join`/`fill_rule`." })),
+            ("root", json!({ "type": "object", "description": "Root `SceneNode` tree (`kind`: `row|column|grid|stack|card|spacer|text|badge|stat_tile|progress_bar|code_block|terminal|rect|circle|ellipse|line|path` [supports `operators`: `trim_paths|round_corners|pucker_bloat|twist|zig_zag|wiggle_paths|path_repeater`]|`path_boolean|repeater|text_on_path|star|polygon|arc|spiral|arrow|variable_stroke|envelope_warp|shape_blend|text_outline|mesh_gradient|halftone|particles|masked_group|adjustment_layer|track_matte_group|perspective_card|transform_group|split_text` [supports EffectCraft Range & Wiggly `animator`]|`viewport_3d|chart|qr_code|svg_embed|image|animated_counter|device_mockup|spotlight_callout|audio_visualizer`). Nodes support 16 `blend_mode`s, live `filter`, `conic`/`pattern` fills, gradient `stroke_paint`, and `stroke_cap`/`stroke_join`/`fill_rule`." })),
             ("trace_image_path", json!({ "type": "string", "description": "For `create_svg`: raster PNG/JPEG/WebP/GIF path vectorized in pure Rust (Oklab K-Means++ or Otsu monochrome + crack-edge contours + Schneider cubic Bézier refitting) into clean multi-layer SVG." })),
             ("trace", json!({ "type": "object", "description": "Optional Image Trace settings for `trace_image_path` (`colors`: 2..=32, `monochrome`: bool, `speckle_area`, `corner_threshold_deg`, `curve_tolerance_px`, `precision`)." })),
             ("optimize", json!({ "type": "boolean", "description": "For `create_svg`: run pure-Rust SVGO-class optimizer (strips editor metadata/comments, compacts `<path d>`, rounds decimals, minifies `#rrggbb` -> `#rgb`)." })),
@@ -2050,7 +2054,7 @@ impl HtmlTargetKind {
         matches!(
             self,
             Self::Still(StudioImageFormat::Svg | StudioImageFormat::Pdf)
-                | Self::Anim(StudioAnimFormat::AnimatedSvg)
+                | Self::Anim(StudioAnimFormat::AnimatedSvg | StudioAnimFormat::Lottie)
         )
     }
 }
@@ -2080,6 +2084,9 @@ fn resolve_html_target(args: &Value, is_multi_frame_hint: bool) -> HtmlTargetKin
         Some("gif") => HtmlTargetKind::Anim(StudioAnimFormat::Gif),
         Some("apng") => HtmlTargetKind::Anim(StudioAnimFormat::Apng),
         Some("animated_svg" | "asvg") => HtmlTargetKind::Anim(StudioAnimFormat::AnimatedSvg),
+        Some("lottie" | "lottie_json" | "bodymovin") => {
+            HtmlTargetKind::Anim(StudioAnimFormat::Lottie)
+        }
         Some("mp4" | "m4v") => HtmlTargetKind::Video(StudioVideoFormat::Mp4),
         Some("webm") => HtmlTargetKind::Video(StudioVideoFormat::Webm),
         _ => {
@@ -2657,8 +2664,8 @@ async fn finalize_browser_html_capture(
                     StudioAnimFormat::Webp => {
                         encode_pixmaps_to_animated_webp(&pixmaps, width, height, fps)
                     }
-                    StudioAnimFormat::AnimatedSvg => Err(ZStudioError::invalid_arg(
-                        "animated SVG cannot be encoded from browser pixel capture",
+                    StudioAnimFormat::AnimatedSvg | StudioAnimFormat::Lottie => Err(ZStudioError::invalid_arg(
+                        "vector/Lottie animation cannot be encoded from browser pixel capture",
                         "Use `engine: \"pure_rust\"`.",
                     )),
                 }
@@ -3630,6 +3637,55 @@ fn parse_photo_op_item<'a>(
                 }
                 Ok(PhotoOp::MaskedAdjust { mask, ops: sub_ops })
             }
+            "auto_color_match" | "color_match" => {
+                let ref_path = item
+                    .get("reference_path")
+                    .or_else(|| item.get("path"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ZStudioError::invalid_arg(
+                            format!("ops[{idx}] (`auto_color_match`) requires `reference_path`"),
+                            "Provide a jailed reference image path whose Oklab look should be matched.",
+                        )
+                    })?;
+                let (_, ref_img) = decode_jailed_raster_rgba(ctx, ref_path).await?;
+                let stats = extract_color_match_stats(&LinearImageF32::from_rgba8(&ref_img));
+                let strength = item.get("strength").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+                let skin_protect = item
+                    .get("skin_protect")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                Ok(PhotoOp::CinemaFx {
+                    fx: Box::new(CinemaFxOp::AutoColorMatch {
+                        reference: stats,
+                        strength,
+                        skin_protect,
+                    }),
+                    time_sec: 0.0,
+                })
+            }
+            "glow_halation"
+            | "chromatic_aberration"
+            | "digital_glitch"
+            | "turbulent_displace"
+            | "directional_blur"
+            | "radial_zoom_blur"
+            | "ultra_key"
+            | "logo_cutout" => {
+                let time_sec = item.get("time_sec").and_then(Value::as_f64).unwrap_or(0.0);
+                let fx: CinemaFxOp = serde_json::from_value(item).map_err(|e| {
+                    ZStudioError::invalid_arg(
+                        format!("invalid cinema VFX op at ops[{idx}]: {e}"),
+                        "Check Cinema VFX fields (`glow_halation`, `chromatic_aberration`, `digital_glitch`, `turbulent_displace`, `directional_blur`, `radial_zoom_blur`, `ultra_key`, `logo_cutout`).",
+                    )
+                })?;
+                Ok(PhotoOp::CinemaFx {
+                    fx: Box::new(fx),
+                    time_sec,
+                })
+            }
             _ => serde_json::from_value::<PhotoOp>(item).map_err(|e| {
                 ZStudioError::invalid_arg(
                     format!("invalid photo op at ops[{idx}]: {e}"),
@@ -3963,11 +4019,15 @@ async fn render_project_payload(
                 .map(|s| s.trim().to_ascii_lowercase())
                 .unwrap_or_else(|| "mp4".into());
 
-            if matches!(raw_fmt.as_str(), "gif" | "apng" | "webp" | "animated_svg") {
+            if matches!(
+                raw_fmt.as_str(),
+                "gif" | "apng" | "webp" | "animated_svg" | "lottie"
+            ) {
                 let anim_fmt = match raw_fmt.as_str() {
                     "apng" => StudioAnimFormat::Apng,
                     "webp" => StudioAnimFormat::Webp,
                     "animated_svg" => StudioAnimFormat::AnimatedSvg,
+                    "lottie" => StudioAnimFormat::Lottie,
                     _ => StudioAnimFormat::Gif,
                 };
                 let (bytes, receipt) = tokio::task::spawn_blocking(move || {

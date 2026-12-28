@@ -433,6 +433,12 @@ pub fn render_scene_to_svg(scene: &ResolvedScene) -> String {
                     body.push_str("  </g>\n");
                 }
             }
+            DrawCmd::AdjustmentLayer { .. }
+            | DrawCmd::BeginTrackMatte { .. }
+            | DrawCmd::TrackMatteContent
+            | DrawCmd::EndTrackMatte
+            | DrawCmd::BeginPerspective25D { .. }
+            | DrawCmd::EndPerspective25D => {}
         }
     }
     while let Some(pushed) = clip_stack.pop() {

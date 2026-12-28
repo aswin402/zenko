@@ -1152,6 +1152,12 @@ fn draw_cmd_to_pdf_surface(
                 surface.pop();
             }
         }
+        DrawCmd::AdjustmentLayer { .. }
+        | DrawCmd::BeginTrackMatte { .. }
+        | DrawCmd::TrackMatteContent
+        | DrawCmd::EndTrackMatte
+        | DrawCmd::BeginPerspective25D { .. }
+        | DrawCmd::EndPerspective25D => {}
     }
 }
 

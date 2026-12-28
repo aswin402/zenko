@@ -32,6 +32,9 @@ pub fn render_studio_animation(
     let timeline = spec.compile()?;
     let bytes = match format {
         StudioAnimFormat::AnimatedSvg => encode_timeline_to_animated_svg(&timeline)?.into_bytes(),
+        StudioAnimFormat::Lottie => {
+            crate::compositor::encode_timeline_to_lottie_json(&timeline)?.into_bytes()
+        }
         StudioAnimFormat::Gif => {
             let frames = timeline.render_all_pixmaps()?;
             encode_pixmaps_to_gif(&frames, timeline.width, timeline.height, timeline.clock.fps)?

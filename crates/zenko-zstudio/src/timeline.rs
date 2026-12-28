@@ -10,6 +10,11 @@ use crate::audio_dsp::{
     extract_frame_waveform,
 };
 use crate::captions::{CaptionStyle, align_cue_to_words, create_tiktok_caption_pages};
+use crate::compositor::{
+    CinemaFxOp, EchoSpec, ResponsiveTimeSpec, ShapeOperator, SpatialKeyframe, SpatialMotionPath,
+    apply_cinema_fx_stack_pixmap, blend_pixmaps_linear_weighted, composite_echo_stack_linear,
+    estimate_adaptive_blur_samples, eval_responsive_time_sec, retime_roving_spatial,
+};
 use crate::constants::{
     DEFAULT_ANIM_FPS, DEFAULT_SCENE_DURATION_SEC, DEFAULT_TRANSITION_SEC, MAX_ANIM_DIM,
     MAX_ANIM_FPS, MAX_ANIM_FRAMES, MAX_MOTION_SCENES, MAX_MOTION_TRACKS_PER_SCENE, Rgba8,
@@ -21,16 +26,13 @@ use crate::motion::{
     EasingKind, FrameClock, eval_track_local_time, interpolate_clamped, interpolate_rgba_oklab,
     noise_2d,
 };
-use crate::render_raster::{
-    StudioRasterSession, blend_pixmaps_average, composite_pixmaps_transition,
-};
+use crate::render_raster::{StudioRasterSession, composite_pixmaps_transition};
 use crate::scene::{
     AudioVisualizerStyle, BackgroundSpec, BoxStyle, FlexAlign, FlexJustify, PaintSpec,
     ResolvedPaint, SceneNode, StudioCanvasSpec, TextAlign,
 };
 use crate::svg_path::parse_svg_path_d;
 use crate::templates::compile_studio_template;
-use crate::vector_ops::PathSampler;
 use crate::vfx::{
     LoopMode, MotionExpression, eval_motion_expression_with_audio, eval_track_value_with_loop,
 };
@@ -62,12 +64,24 @@ pub struct StudioMotionSpec {
     pub padding: Option<f32>,
     #[serde(default)]
     pub seed: Option<u64>,
-    /// Optional shutter-angle temporal motion blur sub-frame sample count (`1` = off, `2..=8` = smooth blur).
+    /// Optional shutter-angle temporal motion blur sub-frame sample count (`1` = off, `2..=12` = linear adaptive blur).
     #[serde(default)]
     pub motion_blur_samples: Option<u8>,
     /// Shutter angle in degrees for motion blur (`0.0..=360.0`, default `180.0` cinematic 180-degree shutter).
     #[serde(default)]
     pub shutter_angle_deg: Option<f32>,
+    /// Shutter phase offset in degrees (`-180.0..=180.0`, default `-90.0` centered on frame).
+    #[serde(default)]
+    pub shutter_phase_deg: Option<f32>,
+    /// Adaptive 8-probe motion blur sampler (default `true`: skips multi-sampling on static frames).
+    #[serde(default)]
+    pub adaptive_motion_blur: Option<bool>,
+    /// Global 32-bit linear-light Cinema VFX / Darkroom color-grading stack applied to every rendered frame.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub post_fx: Vec<CinemaFxOp>,
+    /// Optional global temporal Echo trail compositor (`starting_intensity * decay^i`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub echo: Option<EchoSpec>,
     /// Caption rendering style (`lower_third`, `karaoke_pill`, `kinetic_slam`).
     #[serde(default)]
     pub caption_style: CaptionStyle,
@@ -167,6 +181,15 @@ pub struct MotionSceneSpec {
     /// Optional per-scene virtual 2D camera (pan, zoom, rotate, Simplex shake).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera: Option<Camera2D>,
+    /// Per-scene 32-bit linear-light Cinema VFX & Darkroom Color Grade / LUT / Color Match stack.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub post_fx: Vec<CinemaFxOp>,
+    /// Optional per-scene temporal Echo trails override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub echo: Option<EchoSpec>,
+    /// Optional Responsive Design — Time spec preserving protected intro/outro spans when stretched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub responsive_time: Option<ResponsiveTimeSpec>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,7 +208,9 @@ pub enum MotionProperty {
     ScaleY,
     SkewX,
     SkewY,
+    TrimStart,
     TrimEnd,
+    TrimOffset,
     Morph,
     Progress,
     SplitProgress,
@@ -203,6 +228,18 @@ pub enum MotionProperty {
     OrbitYaw,
     OrbitPitch,
     Time3D,
+    /// Keyframeable 2.5D PerspectiveCard tilt & Z push.
+    PerspectiveRx,
+    PerspectiveRy,
+    PerspectiveZ,
+    /// Keyframeable Cinema VFX / Darkroom Post-FX parameters (targets `AdjustmentLayer` by `id` or `"post_fx"`).
+    FxIntensity,
+    FxRadius,
+    FxAmount,
+    FxThreshold,
+    FxEvolution,
+    FxAngle,
+    FxStrength,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -256,6 +293,9 @@ pub struct MotionTrack {
     /// SVG `d` motion path for `MotionProperty::FollowPath`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow_path_d: Option<String>,
+    /// EffectCraft spatial cubic Bézier waypoints with optional `roving` constant-speed retiming.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spatial_keyframes: Vec<SpatialKeyframe>,
     /// When true on `FollowPath`, automatically rotates node along the curve tangent angle.
     #[serde(default)]
     pub auto_orient: bool,
@@ -278,6 +318,10 @@ pub struct CompiledMotionTimeline {
     pub seed: u64,
     pub motion_blur_samples: u8,
     pub shutter_angle_deg: f32,
+    pub shutter_phase_deg: f32,
+    pub adaptive_motion_blur: bool,
+    pub post_fx: Vec<CinemaFxOp>,
+    pub echo: Option<EchoSpec>,
     pub caption_style: CaptionStyle,
     pub audio: Option<Arc<DecodedMonoAudio>>,
     pub scenes: Vec<CompiledSceneEntry>,
@@ -292,6 +336,9 @@ pub struct CompiledSceneEntry {
     pub entrance: EntrancePreset,
     pub tracks: Vec<MotionTrack>,
     pub captions: Vec<CaptionCue>,
+    pub post_fx: Vec<CinemaFxOp>,
+    pub echo: Option<EchoSpec>,
+    pub responsive_time: Option<ResponsiveTimeSpec>,
     pub base_canvas: StudioCanvasSpec,
 }
 
@@ -364,6 +411,9 @@ impl StudioMotionSpec {
                 entrance: sc.entrance,
                 tracks: sc.tracks.clone(),
                 captions: sc.captions.clone(),
+                post_fx: sc.post_fx.clone(),
+                echo: sc.echo,
+                responsive_time: sc.responsive_time,
                 base_canvas,
             });
             cursor_frame = cursor_frame.saturating_add(scene_frames);
@@ -384,8 +434,12 @@ impl StudioMotionSpec {
             theme: self.theme.clone(),
             title: self.title.clone(),
             seed: self.seed.unwrap_or(0x5A45_4E4B_4F5F_3031),
-            motion_blur_samples: self.motion_blur_samples.unwrap_or(1).clamp(1, 8),
+            motion_blur_samples: self.motion_blur_samples.unwrap_or(1).clamp(1, 12),
             shutter_angle_deg: self.shutter_angle_deg.unwrap_or(180.0).clamp(0.0, 360.0),
+            shutter_phase_deg: self.shutter_phase_deg.unwrap_or(-90.0).clamp(-180.0, 180.0),
+            adaptive_motion_blur: self.adaptive_motion_blur.unwrap_or(true),
+            post_fx: self.post_fx.clone(),
+            echo: self.echo,
             caption_style: self.caption_style,
             audio: None,
             scenes: compiled_scenes,
@@ -650,14 +704,14 @@ impl CompiledMotionTimeline {
         let scene_start_sec = self.clock.time_sec(active.start_frame);
         let local_sec = (clamped_sec - scene_start_sec).clamp(0.0, active.duration_sec);
         let trans_dur_sec = self.clock.time_sec(active.transition_frames);
+        let theme = resolve_theme(self.theme.as_deref().or(Some(DEFAULT_DECK_THEME_ID)));
+        let audio_ref = self.audio.as_deref();
 
-        if active_idx > 0
+        let mut base_pm = if active_idx > 0
             && active.transition_frames > 0
             && local_sec < trans_dur_sec
             && active.transition_in.is_pixel_composited()
         {
-            let theme = resolve_theme(self.theme.as_deref().or(Some(DEFAULT_DECK_THEME_ID)));
-            let audio_ref = self.audio.as_deref();
             let prev = &self.scenes[active_idx - 1];
             let prev_global = self.clock.time_sec(prev.end_frame);
             let prev_scene = evaluate_single_scene(
@@ -686,37 +740,102 @@ impl CompiledMotionTimeline {
             let next_pm = session.render_pixmap(&next_scene)?;
             let progress = (local_sec / trans_dur_sec.max(1e-6)).clamp(0.0, 1.0);
             let eased = EasingKind::EaseInOut.eval(progress, trans_dur_sec.max(0.2)) as f32;
-            return Ok(composite_pixmaps_transition(
-                &prev_pm,
-                &next_pm,
-                active.transition_in,
-                eased,
-            ));
+            composite_pixmaps_transition(&prev_pm, &next_pm, active.transition_in, eased)
+        } else {
+            let scene = self.evaluate_at_time_sec(clamped_sec)?;
+            session.render_pixmap(&scene)?
+        };
+
+        // Apply scene-level and global 32-bit linear-light Cinema VFX / Darkroom post_fx stacks
+        // with full keyframeable parameter modulation via MotionTracks targeting `"post_fx"`.
+        if !active.post_fx.is_empty() || !self.post_fx.is_empty() {
+            let eff_local = active.responsive_time.map_or(local_sec, |rt| {
+                eval_responsive_time_sec(local_sec, active.duration_sec, rt)
+            });
+            let audio_lipsync = audio_ref.map_or(0.0, |a| sample_audio_lipsync_at(a, clamped_sec));
+            let mut combined_ops: Vec<CinemaFxOp> =
+                Vec::with_capacity(active.post_fx.len() + self.post_fx.len());
+            combined_ops.extend(active.post_fx.iter().cloned());
+            combined_ops.extend(self.post_fx.iter().cloned());
+            apply_fx_tracks_to_ops(
+                &mut combined_ops,
+                "post_fx",
+                &active.tracks,
+                eff_local,
+                self.seed,
+                audio_lipsync,
+            );
+            base_pm = apply_cinema_fx_stack_pixmap(&base_pm, &combined_ops, theme, clamped_sec)?;
         }
 
-        let scene = self.evaluate_at_time_sec(clamped_sec)?;
-        session.render_pixmap(&scene)
+        Ok(base_pm)
     }
 
-    /// Renders `frame_index` with optional deterministic shutter-angle temporal motion blur.
+    /// Renders `frame_index` with adaptive linear-light shutter-angle motion blur and optional Echo trails.
     pub fn render_frame_pixmap(
         &self,
         session: &mut StudioRasterSession,
         frame_index: u32,
     ) -> ZStudioResult<Pixmap> {
         let base_sec = self.clock.time_sec(frame_index);
-        let samples = usize::from(self.motion_blur_samples.clamp(1, 8));
-        if samples <= 1 || self.shutter_angle_deg <= 1.0 {
-            return self.render_pixmap_at_sec(session, base_sec);
-        }
+        let active_idx = self
+            .scenes
+            .iter()
+            .position(|s| frame_index >= s.start_frame && frame_index < s.end_frame)
+            .unwrap_or(self.scenes.len().saturating_sub(1));
+        let active = &self.scenes[active_idx];
+        let local_sec = (base_sec - self.clock.time_sec(active.start_frame)).max(0.0);
+
+        let max_samples = self.motion_blur_samples.clamp(1, 12);
         let shutter_sec = (f64::from(self.shutter_angle_deg) / 360.0) / f64::from(self.clock.fps);
-        let mut sub_frames = Vec::with_capacity(samples);
-        for s in 0..samples {
-            let frac = (s as f64) / ((samples - 1) as f64) - 0.5;
-            let t_sec = (base_sec + frac * shutter_sec).max(0.0);
-            sub_frames.push(self.render_pixmap_at_sec(session, t_sec)?);
+        let samples = if max_samples <= 1 || self.shutter_angle_deg <= 1.0 {
+            1
+        } else if self.adaptive_motion_blur {
+            estimate_adaptive_blur_samples(
+                &active.tracks,
+                active.base_canvas.camera.as_ref(),
+                local_sec,
+                shutter_sec,
+                max_samples,
+            )
+        } else {
+            usize::from(max_samples)
+        };
+
+        let main_pm = if samples <= 1 {
+            self.render_pixmap_at_sec(session, base_sec)?
+        } else {
+            let phase_sec =
+                (f64::from(self.shutter_phase_deg) / 360.0) / f64::from(self.clock.fps);
+            let mut sub_frames = Vec::with_capacity(samples);
+            let mut weights = Vec::with_capacity(samples);
+            for s in 0..samples {
+                let frac = (s as f64) / ((samples - 1) as f64);
+                let t_sec = (base_sec + phase_sec + frac * shutter_sec).max(0.0);
+                sub_frames.push(self.render_pixmap_at_sec(session, t_sec)?);
+                // Smooth tent/Gaussian-like shutter weighting centered on the exposure window
+                let centered = (frac - 0.5).abs() * 2.0;
+                weights.push((1.0 - centered * 0.35) as f32);
+            }
+            blend_pixmaps_linear_weighted(&sub_frames, &weights)?
+        };
+
+        if let Some(echo) = active.echo.or(self.echo)
+            && echo.count > 0
+            && echo.delay_sec.abs() > 1e-4
+        {
+            let count = usize::from(echo.count.min(crate::compositor::MAX_ECHO_COUNT));
+            let mut stack = Vec::with_capacity(count + 1);
+            stack.push(main_pm);
+            for k in 1..=count {
+                let t_echo = (base_sec + f64::from(echo.delay_sec) * (k as f64))
+                    .clamp(0.0, self.clock.duration_sec());
+                stack.push(self.render_pixmap_at_sec(session, t_echo)?);
+            }
+            return composite_echo_stack_linear(&stack, &echo);
         }
-        blend_pixmaps_average(&sub_frames)
+
+        Ok(main_pm)
     }
 
     /// Parallel multi-core frame rasterization (capped at 4 workers, each reusing a single
@@ -790,20 +909,23 @@ fn evaluate_single_scene(
 ) -> ZStudioResult<ResolvedScene> {
     let mut canvas = entry.base_canvas.clone();
     canvas.time_sec = Some(global_sec);
+    let eff_local = entry.responsive_time.map_or(local_sec, |rt| {
+        eval_responsive_time_sec(local_sec, entry.duration_sec, rt)
+    });
     let audio_lipsync = audio.map_or(0.0, |a| sample_audio_lipsync_at(a, global_sec));
 
     // 1. Apply explicit motion tracks onto virtual 2D camera & SceneNode trees
     if !entry.tracks.is_empty() {
-        apply_camera_tracks(&mut canvas, &entry.tracks, local_sec, seed, audio_lipsync);
+        apply_camera_tracks(&mut canvas, &entry.tracks, eff_local, seed, audio_lipsync);
         if let Some(root) = canvas.root.as_mut() {
-            apply_tracks_to_node(root, &entry.tracks, local_sec, 0, 1, seed, theme, audio_lipsync);
+            apply_tracks_to_node(root, &entry.tracks, eff_local, 0, 1, seed, theme, audio_lipsync);
         }
         let layer_count = canvas.layers.len().max(1);
         for (idx, layer) in canvas.layers.iter_mut().enumerate() {
             apply_tracks_to_node(
                 layer,
                 &entry.tracks,
-                local_sec,
+                eff_local,
                 idx,
                 layer_count,
                 seed,
@@ -813,12 +935,12 @@ fn evaluate_single_scene(
         }
     }
 
-    // 1b. Populate dynamic runtime nodes (AudioVisualizer, Particles, SplitText, Viewport3D)
+    // 1b. Populate dynamic runtime nodes (AudioVisualizer, Particles, SplitText, Viewport3D, Path, AdjustmentLayer)
     if let Some(root) = canvas.root.as_mut() {
-        populate_audio_visualizers(root, audio, global_sec, local_sec, seed);
+        populate_audio_visualizers(root, audio, global_sec, eff_local, seed);
     }
     for layer in &mut canvas.layers {
-        populate_audio_visualizers(layer, audio, global_sec, local_sec, seed);
+        populate_audio_visualizers(layer, audio, global_sec, eff_local, seed);
     }
 
     // 2. Apply timed caption overlay (`lower_third`, `karaoke_pill`, or `kinetic_slam`)
@@ -1196,9 +1318,53 @@ fn apply_tracks_to_node(
                     st.skew_y_deg = Some(val.clamp(-75.0, 75.0));
                 }
             }
+            MotionProperty::TrimStart => {
+                if let SceneNode::Path {
+                    trim_start,
+                    operators,
+                    ..
+                } = node
+                {
+                    let clamped = val.clamp(0.0, 1.0);
+                    let mut updated_op = false;
+                    for op in operators.iter_mut() {
+                        if let ShapeOperator::TrimPaths { start, .. } = op {
+                            *start = clamped;
+                            updated_op = true;
+                        }
+                    }
+                    if !updated_op {
+                        *trim_start = Some(clamped);
+                    }
+                }
+            }
             MotionProperty::TrimEnd => {
-                if let SceneNode::Path { trim_end, .. } = node {
-                    *trim_end = Some(val.clamp(0.0, 1.0));
+                if let SceneNode::Path {
+                    trim_end,
+                    operators,
+                    ..
+                } = node
+                {
+                    let clamped = val.clamp(0.0, 1.0);
+                    let mut updated_op = false;
+                    for op in operators.iter_mut() {
+                        if let ShapeOperator::TrimPaths { end, .. } = op {
+                            *end = clamped;
+                            updated_op = true;
+                        }
+                    }
+                    if !updated_op {
+                        *trim_end = Some(clamped);
+                    }
+                }
+            }
+            MotionProperty::TrimOffset => {
+                if let SceneNode::Path { operators, .. } = node {
+                    for op in operators.iter_mut() {
+                        if let ShapeOperator::TrimPaths { offset_deg, .. } = op {
+                            *offset_deg = val;
+                        }
+                    }
                 }
             }
             MotionProperty::Morph => {
@@ -1210,6 +1376,7 @@ fn apply_tracks_to_node(
                 SceneNode::ProgressBar { progress, .. } => *progress = val.clamp(0.0, 1.0),
                 SceneNode::AnimatedCounter { progress, .. }
                 | SceneNode::MaskedGroup { progress, .. }
+                | SceneNode::AdjustmentLayer { progress, .. }
                 | SceneNode::SplitText { progress, .. } => *progress = Some(val.clamp(0.0, 1.0)),
                 _ => {}
             },
@@ -1219,18 +1386,27 @@ fn apply_tracks_to_node(
                 }
             }
             MotionProperty::FollowPath => {
-                if let Some(ref d) = track.follow_path_d {
+                let sample = if !track.spatial_keyframes.is_empty() {
+                    let mut keys = track.spatial_keyframes.clone();
+                    if keys.iter().any(|k| k.roving) {
+                        retime_roving_spatial(&mut keys);
+                    }
+                    let sp = SpatialMotionPath::from_spatial_keyframes(&keys);
+                    sp.sample_at_fraction(f64::from(val.clamp(0.0, 1.0)))
+                } else if let Some(ref d) = track.follow_path_d {
                     let bez = parse_svg_path_d(d);
-                    let sampler = PathSampler::from_bez_path(&bez, 0.25);
-                    let dist = sampler.total_length * f64::from(val.clamp(0.0, 1.0));
-                    if let Some(sample) = sampler.sample_at(dist)
-                        && let Some(st) = node_style_mut(node)
-                    {
-                        st.x = Some(sample.x);
-                        st.y = Some(sample.y);
-                        if track.auto_orient {
-                            st.rotation_deg = Some(sample.angle_deg);
-                        }
+                    let sp = SpatialMotionPath::from_bez_path(&bez);
+                    sp.sample_at_fraction(f64::from(val.clamp(0.0, 1.0)))
+                } else {
+                    None
+                };
+                if let Some(sample) = sample
+                    && let Some(st) = node_style_mut(node)
+                {
+                    st.x = Some(sample.x);
+                    st.y = Some(sample.y);
+                    if track.auto_orient {
+                        st.rotation_deg = Some(sample.angle_deg);
                     }
                 }
             }
@@ -1306,6 +1482,32 @@ fn apply_tracks_to_node(
                     *time_sec = Some(val);
                 }
             }
+            MotionProperty::PerspectiveRx => {
+                if let SceneNode::PerspectiveCard { perspective, .. } = node {
+                    perspective.rotate_x_deg = val;
+                }
+            }
+            MotionProperty::PerspectiveRy => {
+                if let SceneNode::PerspectiveCard { perspective, .. } = node {
+                    perspective.rotate_y_deg = val;
+                }
+            }
+            MotionProperty::PerspectiveZ => {
+                if let SceneNode::PerspectiveCard { perspective, .. } = node {
+                    perspective.translate_z_px = val;
+                }
+            }
+            MotionProperty::FxIntensity
+            | MotionProperty::FxRadius
+            | MotionProperty::FxAmount
+            | MotionProperty::FxThreshold
+            | MotionProperty::FxEvolution
+            | MotionProperty::FxAngle
+            | MotionProperty::FxStrength => {
+                if let SceneNode::AdjustmentLayer { ops, .. } = node {
+                    apply_fx_param_to_ops(ops, track.property, val, None);
+                }
+            }
             MotionProperty::CameraZoom
             | MotionProperty::CameraPanX
             | MotionProperty::CameraPanY
@@ -1321,7 +1523,17 @@ fn apply_tracks_to_node(
         | SceneNode::Card { children, .. }
         | SceneNode::DeviceMockup { children, .. }
         | SceneNode::MaskedGroup { children, .. }
-        | SceneNode::TransformGroup { children, .. } => {
+        | SceneNode::TransformGroup { children, .. }
+        | SceneNode::PerspectiveCard { children, .. } => {
+            let total = children.len().max(1);
+            for (ci, ch) in children.iter_mut().enumerate() {
+                apply_tracks_to_node(ch, tracks, local_sec, ci, total, seed, theme, audio_lipsync);
+            }
+        }
+        SceneNode::TrackMatteGroup {
+            matte, children, ..
+        } => {
+            apply_tracks_to_node(matte, tracks, local_sec, 0, 1, seed, theme, audio_lipsync);
             let total = children.len().max(1);
             for (ci, ch) in children.iter_mut().enumerate() {
                 apply_tracks_to_node(ch, tracks, local_sec, ci, total, seed, theme, audio_lipsync);
@@ -1667,6 +1879,178 @@ fn transform_draw_cmd(cmd: &mut DrawCmd, dx: f32, dy: f32, opacity_mult: f32) {
             }
         }
         DrawCmd::PopLayer => {}
+        DrawCmd::AdjustmentLayer {
+            opacity, mask_path, ..
+        } => {
+            *opacity *= om;
+            if let Some(mp) = mask_path
+                && (dx.abs() > 1e-4 || dy.abs() > 1e-4)
+            {
+                mp.apply_affine(Affine::translate((f64::from(dx), f64::from(dy))));
+            }
+        }
+        DrawCmd::BeginTrackMatte { .. }
+        | DrawCmd::TrackMatteContent
+        | DrawCmd::EndTrackMatte
+        | DrawCmd::EndPerspective25D => {}
+        DrawCmd::BeginPerspective25D { bounds, .. } => {
+            bounds.0 += dx;
+            bounds.1 += dy;
+        }
+    }
+}
+
+fn apply_fx_tracks_to_ops(
+    ops: &mut [CinemaFxOp],
+    target_prefix: &str,
+    tracks: &[MotionTrack],
+    local_sec: f64,
+    seed: u64,
+    audio_lipsync: f32,
+) {
+    for track in tracks {
+        if !matches!(
+            track.property,
+            MotionProperty::FxIntensity
+                | MotionProperty::FxRadius
+                | MotionProperty::FxAmount
+                | MotionProperty::FxThreshold
+                | MotionProperty::FxEvolution
+                | MotionProperty::FxAngle
+                | MotionProperty::FxStrength
+        ) {
+            continue;
+        }
+        let op_idx = if track.target_id == target_prefix {
+            None
+        } else if let Some(rest) = track
+            .target_id
+            .strip_prefix(target_prefix)
+            .and_then(|s| s.strip_prefix(':'))
+        {
+            rest.parse::<usize>().ok()
+        } else {
+            continue;
+        };
+        let (_, _, val) = eval_motion_track_value(track, local_sec, 0, 1, seed, audio_lipsync);
+        apply_fx_param_to_ops(ops, track.property, val, op_idx);
+    }
+}
+
+fn apply_fx_param_to_ops(
+    ops: &mut [CinemaFxOp],
+    prop: MotionProperty,
+    val: f32,
+    op_index: Option<usize>,
+) {
+    for (idx, op) in ops.iter_mut().enumerate() {
+        if op_index.is_some_and(|want| want != idx) {
+            continue;
+        }
+        match op {
+            CinemaFxOp::GlowHalation {
+                threshold,
+                radius,
+                intensity,
+                halation_strength,
+                ..
+            } => match prop {
+                MotionProperty::FxIntensity => *intensity = val.max(0.0),
+                MotionProperty::FxRadius => *radius = val.max(0.5),
+                MotionProperty::FxThreshold => *threshold = val.max(0.0),
+                MotionProperty::FxStrength => *halation_strength = val.max(0.0),
+                _ => {}
+            },
+            CinemaFxOp::ChromaticAberration {
+                amount_px,
+                angle_deg,
+                ..
+            } => match prop {
+                MotionProperty::FxAmount | MotionProperty::FxIntensity => *amount_px = val,
+                MotionProperty::FxAngle => *angle_deg = val,
+                _ => {}
+            },
+            CinemaFxOp::DigitalGlitch {
+                amount,
+                rgb_split_px,
+                ..
+            } => match prop {
+                MotionProperty::FxAmount | MotionProperty::FxIntensity => {
+                    *amount = val.clamp(0.0, 1.0)
+                }
+                MotionProperty::FxStrength => *rgb_split_px = val.max(0.0),
+                _ => {}
+            },
+            CinemaFxOp::TurbulentDisplace {
+                amount_px,
+                scale,
+                evolution,
+                ..
+            } => match prop {
+                MotionProperty::FxAmount | MotionProperty::FxIntensity => *amount_px = val.max(0.0),
+                MotionProperty::FxRadius => *scale = val.max(4.0),
+                MotionProperty::FxEvolution => *evolution = val,
+                _ => {}
+            },
+            CinemaFxOp::DirectionalBlur {
+                length_px,
+                angle_deg,
+                ..
+            } => match prop {
+                MotionProperty::FxRadius | MotionProperty::FxAmount => *length_px = val.max(0.0),
+                MotionProperty::FxAngle => *angle_deg = val,
+                _ => {}
+            },
+            CinemaFxOp::RadialZoomBlur {
+                strength, spin_deg, ..
+            } => match prop {
+                MotionProperty::FxStrength | MotionProperty::FxAmount | MotionProperty::FxIntensity => {
+                    *strength = val.max(0.0)
+                }
+                MotionProperty::FxAngle => *spin_deg = val,
+                _ => {}
+            },
+            CinemaFxOp::AutoColorMatch { strength, .. } => {
+                if matches!(prop, MotionProperty::FxStrength | MotionProperty::FxIntensity) {
+                    *strength = val.clamp(0.0, 1.0);
+                }
+            }
+            CinemaFxOp::UltraKey {
+                tolerance, despill, ..
+            } => match prop {
+                MotionProperty::FxThreshold => *tolerance = val.clamp(0.01, 0.95),
+                MotionProperty::FxStrength => *despill = val.clamp(0.0, 1.0),
+                _ => {}
+            },
+            CinemaFxOp::LogoCutout { tolerance, .. } => {
+                if matches!(prop, MotionProperty::FxThreshold) {
+                    *tolerance = val.clamp(0.005, 0.5);
+                }
+            }
+            CinemaFxOp::Darkroom { photo_op: inner } => match inner.as_mut() {
+                crate::photo_ops::PhotoOp::ColorGrade { strength, .. }
+                | crate::photo_ops::PhotoOp::LutCube { strength, .. }
+                | crate::photo_ops::PhotoOp::Duotone { strength, .. }
+                | crate::photo_ops::PhotoOp::ProVignette { strength, .. }
+                | crate::photo_ops::PhotoOp::Vignette { strength, .. } => {
+                    if matches!(prop, MotionProperty::FxStrength | MotionProperty::FxIntensity) {
+                        *strength = val;
+                    }
+                }
+                crate::photo_ops::PhotoOp::Blur { radius } => {
+                    if matches!(prop, MotionProperty::FxRadius | MotionProperty::FxAmount) {
+                        *radius = val.max(0.0);
+                    }
+                }
+                crate::photo_ops::PhotoOp::CrystalGrain { amount, .. }
+                | crate::photo_ops::PhotoOp::Grain { amount, .. } => {
+                    if matches!(prop, MotionProperty::FxAmount | MotionProperty::FxIntensity) {
+                        *amount = val.max(0.0);
+                    }
+                }
+                _ => {}
+            },
+        }
     }
 }
 
@@ -1731,7 +2115,10 @@ fn node_style_ref(node: &SceneNode) -> Option<&BoxStyle> {
         | SceneNode::ShapeBlend { style, .. }
         | SceneNode::TextOutline { style, .. }
         | SceneNode::MeshGradient { style, .. }
-        | SceneNode::Halftone { style, .. } => Some(style),
+        | SceneNode::Halftone { style, .. }
+        | SceneNode::AdjustmentLayer { style, .. }
+        | SceneNode::TrackMatteGroup { style, .. }
+        | SceneNode::PerspectiveCard { style, .. } => Some(style),
         SceneNode::Spacer { .. } => None,
     }
 }
@@ -1771,12 +2158,10 @@ fn populate_audio_visualizers(
                 *time_sec = Some(global_sec as f32);
             }
         }
-        SceneNode::SplitText { time_sec, .. } => {
-            if time_sec.is_none() {
-                *time_sec = Some(local_sec as f32);
-            }
-        }
-        SceneNode::Viewport3D { time_sec, .. } => {
+        SceneNode::SplitText { time_sec, .. }
+        | SceneNode::Viewport3D { time_sec, .. }
+        | SceneNode::Path { time_sec, .. }
+        | SceneNode::AdjustmentLayer { time_sec, .. } => {
             if time_sec.is_none() {
                 *time_sec = Some(local_sec as f32);
             }
@@ -1788,7 +2173,16 @@ fn populate_audio_visualizers(
         | SceneNode::Card { children, .. }
         | SceneNode::DeviceMockup { children, .. }
         | SceneNode::MaskedGroup { children, .. }
-        | SceneNode::TransformGroup { children, .. } => {
+        | SceneNode::TransformGroup { children, .. }
+        | SceneNode::PerspectiveCard { children, .. } => {
+            for ch in children {
+                populate_audio_visualizers(ch, audio, global_sec, local_sec, seed);
+            }
+        }
+        SceneNode::TrackMatteGroup {
+            matte, children, ..
+        } => {
+            populate_audio_visualizers(matte, audio, global_sec, local_sec, seed);
             for ch in children {
                 populate_audio_visualizers(ch, audio, global_sec, local_sec, seed);
             }
@@ -1844,7 +2238,10 @@ fn node_style_mut(node: &mut SceneNode) -> Option<&mut BoxStyle> {
         | SceneNode::ShapeBlend { style, .. }
         | SceneNode::TextOutline { style, .. }
         | SceneNode::MeshGradient { style, .. }
-        | SceneNode::Halftone { style, .. } => Some(style),
+        | SceneNode::Halftone { style, .. }
+        | SceneNode::AdjustmentLayer { style, .. }
+        | SceneNode::TrackMatteGroup { style, .. }
+        | SceneNode::PerspectiveCard { style, .. } => Some(style),
         SceneNode::Spacer { .. } => None,
     }
 }

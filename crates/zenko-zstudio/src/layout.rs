@@ -7,11 +7,17 @@
 use crate::anime_motion::{
     SplitTextPreset, eval_scramble_text, eval_split_unit_transform, split_text_units,
 };
+use crate::compositor::{
+    CinemaFxOp, Perspective25DSpec, TrackMatteKind, apply_shape_operators, eval_text_animator_unit,
+};
 use crate::constants::{
     DEFAULT_CARD_RADIUS_PX, DEFAULT_FONT_SIZE_PX, DEFAULT_GAP_PX, DEFAULT_LINE_HEIGHT_MULT,
     DEFAULT_PADDING_PX, MAX_SCENE_NODES, MAX_TREE_DEPTH, Rgba8, is_code_keyword,
 };
-use crate::darkroom::LinearImageF32;
+use crate::darkroom::{
+    LinearImageF32, linear_rgb_to_oklab, linear_to_srgb, oklab_to_linear_rgb, oklab_to_oklch,
+    oklch_to_oklab, srgb_u8_to_linear,
+};
 use crate::engine3d::render_scene3d_to_png;
 use crate::error::{ZStudioError, ZStudioResult};
 use crate::photo_ops::{BlendMode, decode_image_rgba};
@@ -173,6 +179,23 @@ pub enum DrawCmd {
         mask_luminance: bool,
     },
     PopLayer,
+    AdjustmentLayer {
+        ops: Vec<CinemaFxOp>,
+        mask_path: Option<BezPath>,
+        blend_mode: BlendMode,
+        opacity: f32,
+        time_sec: f64,
+    },
+    BeginTrackMatte {
+        matte_kind: TrackMatteKind,
+    },
+    TrackMatteContent,
+    EndTrackMatte,
+    BeginPerspective25D {
+        spec: Perspective25DSpec,
+        bounds: (f32, f32, f32, f32),
+    },
+    EndPerspective25D,
 }
 
 struct LayoutCtx<'a> {
@@ -508,7 +531,10 @@ fn node_flex(node: &SceneNode) -> f32 {
         | SceneNode::Viewport3D { style, .. }
         | SceneNode::MeshGradient { style, .. }
         | SceneNode::Halftone { style, .. }
-        | SceneNode::TextOutline { style, .. } => style.flex.unwrap_or(0.0).max(0.0),
+        | SceneNode::TextOutline { style, .. }
+        | SceneNode::AdjustmentLayer { style, .. }
+        | SceneNode::TrackMatteGroup { style, .. }
+        | SceneNode::PerspectiveCard { style, .. } => style.flex.unwrap_or(0.0).max(0.0),
         SceneNode::Spacer { flex, .. } => flex.unwrap_or(0.0).max(0.0),
         SceneNode::Circle { .. }
         | SceneNode::Ellipse { .. }
@@ -688,10 +714,13 @@ fn measure_node(ctx: &LayoutCtx<'_>, node: &SceneNode, avail_w: f32, avail_h: f3
             (style.width.unwrap_or(def_w), style.height.unwrap_or(def_h))
         }
         SceneNode::SpotlightCallout { style, .. }
-        | SceneNode::Particles { style, .. } => {
+        | SceneNode::Particles { style, .. }
+        | SceneNode::AdjustmentLayer { style, .. } => {
             (style.width.unwrap_or(avail_w), style.height.unwrap_or(avail_h))
         }
-        SceneNode::MaskedGroup { style, children, .. } => {
+        SceneNode::MaskedGroup { style, children, .. }
+        | SceneNode::TrackMatteGroup { style, children, .. }
+        | SceneNode::PerspectiveCard { style, children, .. } => {
             let w = style.width.unwrap_or(avail_w);
             let mut max_h = 0.0_f32;
             for ch in children {
@@ -1046,7 +1075,10 @@ fn node_transform_affine(node: &SceneNode, x: f32, y: f32, w: f32, h: f32) -> Op
         | SceneNode::ShapeBlend { style, .. }
         | SceneNode::TextOutline { style, .. }
         | SceneNode::MeshGradient { style, .. }
-        | SceneNode::Halftone { style, .. } => style,
+        | SceneNode::Halftone { style, .. }
+        | SceneNode::AdjustmentLayer { style, .. }
+        | SceneNode::TrackMatteGroup { style, .. }
+        | SceneNode::PerspectiveCard { style, .. } => style,
         SceneNode::Spacer { .. } => return None,
     };
 
@@ -1109,7 +1141,9 @@ fn layout_node(
     } else {
         false
     };
-    let (pushed_layer, inner_opacity) = if let Some(st) = node_style_opt(node) {
+    let (pushed_layer, inner_opacity) = if !matches!(node, SceneNode::AdjustmentLayer { .. })
+        && let Some(st) = node_style_opt(node)
+    {
         let bm = st.blend_mode.unwrap_or(BlendMode::Normal);
         let filter = st.filter.as_ref().map(|f| resolve_filter_color(f, ctx.theme));
         if bm != BlendMode::Normal || filter.is_some() {
@@ -1181,7 +1215,10 @@ fn node_style_opt(node: &SceneNode) -> Option<&BoxStyle> {
         | SceneNode::ShapeBlend { style, .. }
         | SceneNode::TextOutline { style, .. }
         | SceneNode::MeshGradient { style, .. }
-        | SceneNode::Halftone { style, .. } => Some(style),
+        | SceneNode::Halftone { style, .. }
+        | SceneNode::AdjustmentLayer { style, .. }
+        | SceneNode::TrackMatteGroup { style, .. }
+        | SceneNode::PerspectiveCard { style, .. } => Some(style),
         SceneNode::Spacer { .. } => None,
     }
 }
@@ -2107,6 +2144,8 @@ fn layout_node_inner(
             morph_progress,
             trim_start,
             trim_end,
+            operators,
+            time_sec,
             expand_stroke_px,
             dashed,
             style,
@@ -2117,6 +2156,9 @@ fn layout_node_inner(
                 let target_path = parse_svg_path_d(target_d);
                 let mp = f64::from(morph_progress.unwrap_or(0.0).clamp(0.0, 1.0));
                 parsed = interpolate_bez_path(&parsed, &target_path, mp, 64);
+            }
+            if !operators.is_empty() {
+                parsed = apply_shape_operators(&parsed, operators, time_sec.unwrap_or(0.0));
             }
             if trim_start.is_some() || trim_end.is_some() {
                 parsed = trim_bez_path(
@@ -3080,6 +3122,7 @@ fn layout_node_inner(
             stagger,
             distance_px,
             time_sec,
+            animator,
             style,
         } => {
             let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
@@ -3171,39 +3214,75 @@ fn layout_node_inner(
                 };
                 let base_y = by + pad + sz * 0.85 + (ri as f32) * lh;
                 for &(unit_idx, unit_txt, uw) in row {
-                    let tf = eval_split_unit_transform(*preset, &stag, unit_idx, total, prog, dist);
-                    let unit_op = (op * tf.opacity).clamp(0.0, 1.0);
+                    let (offset_x, offset_y, scale, rotation_deg, unit_op_raw, extra_track, hue_shift) =
+                        if let Some(anim) = animator {
+                            let res = eval_text_animator_unit(
+                                anim,
+                                unit_idx,
+                                total,
+                                prog,
+                                time_sec.unwrap_or(prog),
+                            );
+                            (
+                                res.offset_x,
+                                res.offset_y,
+                                res.scale,
+                                res.rotation_deg,
+                                res.opacity,
+                                res.tracking_px,
+                                res.hue_shift_deg,
+                            )
+                        } else {
+                            let tf = eval_split_unit_transform(
+                                *preset, &stag, unit_idx, total, prog, dist,
+                            );
+                            (
+                                tf.offset_x,
+                                tf.offset_y,
+                                tf.scale,
+                                tf.rotation_deg,
+                                tf.opacity,
+                                0.0,
+                                0.0,
+                            )
+                        };
+                    let unit_op = (op * unit_op_raw).clamp(0.0, 1.0);
                     if unit_op > 0.005 {
-                        let ux = cursor_x + tf.offset_x;
-                        let uy = base_y + tf.offset_y;
+                        let ux = cursor_x + offset_x;
+                        let uy = base_y + offset_y;
                         let cx = f64::from(ux + uw * 0.5);
                         let cy = f64::from(uy - sz * 0.32);
                         let needs_tf =
-                            (tf.scale - 1.0).abs() > 1e-3 || tf.rotation_deg.abs() > 1e-2;
+                            (scale - 1.0).abs() > 1e-3 || rotation_deg.abs() > 1e-2;
                         if needs_tf {
                             let m = Affine::translate((cx, cy))
-                                * Affine::rotate(f64::from(tf.rotation_deg).to_radians())
-                                * Affine::scale(f64::from(tf.scale))
+                                * Affine::rotate(f64::from(rotation_deg).to_radians())
+                                * Affine::scale(f64::from(scale))
                                 * Affine::translate((-cx, -cy));
                             ctx.commands.push(DrawCmd::PushTransform {
                                 affine: m.as_coeffs(),
                             });
                         }
+                        let unit_fg = if hue_shift.abs() > 0.5 {
+                            shift_rgba_hue_oklch(fg, hue_shift)
+                        } else {
+                            fg
+                        };
                         ctx.commands.push(DrawCmd::TextLine {
                             text: unit_txt.to_string(),
                             x: ux,
                             baseline_y: uy,
                             size_px: sz,
                             style: fs,
-                            color: fg,
-                            letter_spacing: 0.0,
+                            color: unit_fg,
+                            letter_spacing: extra_track,
                             opacity: unit_op,
                         });
                         if needs_tf {
                             ctx.commands.push(DrawCmd::PopTransform);
                         }
                     }
-                    cursor_x += uw + sep_w;
+                    cursor_x += uw + sep_w + extra_track;
                 }
             }
             ctx.record_bounds_check(bx, by, bw, bh);
@@ -3566,6 +3645,121 @@ fn layout_node_inner(
                 opacity: op,
             });
             ctx.record_bounds_check(bx, by, bw, bh);
+            Ok(())
+        }
+        SceneNode::AdjustmentLayer {
+            ops,
+            mask_path,
+            reveal,
+            progress,
+            time_sec,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            if op <= 0.001 {
+                return Ok(());
+            }
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let bh = style.height.unwrap_or(h);
+            let resolved_mask = if let Some(d) = mask_path.as_deref().filter(|s| !s.trim().is_empty()) {
+                Some(parse_svg_path_d(d))
+            } else if let Some(rv) = reveal {
+                Some(build_mask_reveal_path(
+                    *rv,
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    progress.unwrap_or(1.0),
+                    style.radius.unwrap_or(DEFAULT_CARD_RADIUS_PX),
+                ))
+            } else if style.x.is_some() || style.y.is_some() || style.width.is_some() || style.height.is_some() {
+                Some(build_mask_reveal_path(
+                    crate::vfx::MaskRevealKind::RoundedRect,
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    1.0,
+                    style.radius.unwrap_or(0.0),
+                ))
+            } else {
+                None
+            };
+            ctx.commands.push(DrawCmd::AdjustmentLayer {
+                ops: ops.clone(),
+                mask_path: resolved_mask,
+                blend_mode: style.blend_mode.unwrap_or(BlendMode::Normal),
+                opacity: op,
+                time_sec: f64::from(time_sec.unwrap_or(0.0)),
+            });
+            Ok(())
+        }
+        SceneNode::TrackMatteGroup {
+            matte,
+            matte_kind,
+            style,
+            children,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            if op <= 0.001 {
+                return Ok(());
+            }
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let bh = style.height.unwrap_or(h);
+            ctx.commands.push(DrawCmd::BeginTrackMatte {
+                matte_kind: *matte_kind,
+            });
+            layout_node(ctx, matte, bx, by, bw, bh, parent_bg, 1.0, depth + 1)?;
+            ctx.commands.push(DrawCmd::TrackMatteContent);
+            for ch in children {
+                layout_node(ctx, ch, bx, by, bw, bh, parent_bg, op, depth + 1)?;
+            }
+            ctx.commands.push(DrawCmd::EndTrackMatte);
+            Ok(())
+        }
+        SceneNode::PerspectiveCard {
+            perspective,
+            style,
+            children,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            if op <= 0.001 {
+                return Ok(());
+            }
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let bh = style.height.unwrap_or(h);
+            let pad = style.padding.unwrap_or(0.0);
+            let ix = bx + pad;
+            let iy = by + pad;
+            let iw = (bw - pad * 2.0).max(1.0);
+            let ih = (bh - pad * 2.0).max(1.0);
+
+            if perspective.is_identity() {
+                let local_bg = emit_box_chrome(ctx, bx, by, bw, bh, style, DEFAULT_CARD_RADIUS_PX, op)
+                    .unwrap_or(parent_bg);
+                for ch in children {
+                    layout_node(ctx, ch, ix, iy, iw, ih, local_bg, op, depth + 1)?;
+                }
+                return Ok(());
+            }
+
+            ctx.commands.push(DrawCmd::BeginPerspective25D {
+                spec: *perspective,
+                bounds: (bx, by, bw, bh),
+            });
+            let local_bg = emit_box_chrome(ctx, bx, by, bw, bh, style, DEFAULT_CARD_RADIUS_PX, op)
+                .unwrap_or(parent_bg);
+            for ch in children {
+                layout_node(ctx, ch, ix, iy, iw, ih, local_bg, op, depth + 1)?;
+            }
+            ctx.commands.push(DrawCmd::EndPerspective25D);
             Ok(())
         }
     }
@@ -4908,7 +5102,66 @@ fn transform_draw_cmd(
             }
         }
         DrawCmd::PopLayer => DrawCmd::PopLayer,
+        DrawCmd::AdjustmentLayer {
+            ops,
+            mut mask_path,
+            blend_mode,
+            opacity,
+            time_sec,
+        } => {
+            if let Some(ref mut mp) = mask_path {
+                mp.apply_affine(affine);
+            }
+            DrawCmd::AdjustmentLayer {
+                ops,
+                mask_path,
+                blend_mode,
+                opacity: opacity * op_mul,
+                time_sec,
+            }
+        }
+        DrawCmd::BeginTrackMatte { matte_kind } => DrawCmd::BeginTrackMatte { matte_kind },
+        DrawCmd::TrackMatteContent => DrawCmd::TrackMatteContent,
+        DrawCmd::EndTrackMatte => DrawCmd::EndTrackMatte,
+        DrawCmd::BeginPerspective25D { spec, bounds } => {
+            let (bx, by, bw, bh) = bounds;
+            let (ncx, ncy) = xform_point(
+                bx + bw * 0.5,
+                by + bh * 0.5,
+                pivot_x,
+                pivot_y,
+                dx,
+                dy,
+                rot_deg,
+                sx,
+                sy,
+            );
+            let nw = bw * abs_sx;
+            let nh = bh * abs_sy;
+            DrawCmd::BeginPerspective25D {
+                spec,
+                bounds: (ncx - nw * 0.5, ncy - nh * 0.5, nw, nh),
+            }
+        }
+        DrawCmd::EndPerspective25D => DrawCmd::EndPerspective25D,
     }
+}
+
+fn shift_rgba_hue_oklch(c: Rgba8, deg: f32) -> Rgba8 {
+    let lin = [
+        srgb_u8_to_linear(c.r),
+        srgb_u8_to_linear(c.g),
+        srgb_u8_to_linear(c.b),
+    ];
+    let mut lch = oklab_to_oklch(linear_rgb_to_oklab(lin));
+    lch[2] = (lch[2] + deg).rem_euclid(360.0);
+    let out = oklab_to_linear_rgb(oklch_to_oklab(lch));
+    Rgba8::new(
+        (linear_to_srgb(out[0]).clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+        (linear_to_srgb(out[1]).clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+        (linear_to_srgb(out[2]).clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+        c.a,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -2,6 +2,9 @@
 //! deterministic diagrams, and animated motion-graphics video frames.
 
 use crate::anime_motion::{Camera2D, SplitTextMode, SplitTextPreset, StaggerSpec};
+use crate::compositor::{
+    CinemaFxOp, Perspective25DSpec, ShapeOperator, TextAnimatorSpec, TrackMatteKind,
+};
 use crate::constants::{
     DEFAULT_CANVAS_HEIGHT, DEFAULT_CANVAS_WIDTH, MAX_CANVAS_DIM, MAX_CANVAS_PIXELS,
     MIN_CANVAS_DIM, Rgba8, resolve_canvas_preset,
@@ -556,6 +559,13 @@ pub enum SceneNode {
         trim_start: Option<f32>,
         #[serde(default)]
         trim_end: Option<f32>,
+        /// Optional EffectCraft procedural shape operator stack (`trim_paths`, `round_corners`,
+        /// `pucker_bloat`, `twist`, `zig_zag`, `wiggle_paths`, `path_repeater`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        operators: Vec<ShapeOperator>,
+        /// Evaluation time in seconds for animated shape operators (auto-filled during timeline renders).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time_sec: Option<f32>,
         /// When set, expands the stroke of `d` into a filled vector outline (`kurbo::stroke`).
         #[serde(default)]
         expand_stroke_px: Option<f32>,
@@ -815,6 +825,9 @@ pub enum SceneNode {
         distance_px: Option<f32>,
         #[serde(default)]
         time_sec: Option<f32>,
+        /// Optional EffectCraft per-character/word/line Range & Wiggly Selector animator.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        animator: Option<TextAnimatorSpec>,
         #[serde(flatten)]
         style: BoxStyle,
     },
@@ -996,6 +1009,43 @@ pub enum SceneNode {
         color: Option<String>,
         #[serde(flatten)]
         style: BoxStyle,
+    },
+    /// EffectCraft-style Adjustment Layer applying 32-bit linear-light Cinema VFX / Darkroom ops
+    /// onto everything rendered beneath it, optionally masked by `mask_path` or `reveal`.
+    AdjustmentLayer {
+        #[serde(default)]
+        ops: Vec<CinemaFxOp>,
+        #[serde(default)]
+        mask_path: Option<String>,
+        #[serde(default)]
+        reveal: Option<MaskRevealKind>,
+        #[serde(default)]
+        progress: Option<f32>,
+        #[serde(default)]
+        time_sec: Option<f32>,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    /// EffectCraft Track Matte group modulating `children` by the Alpha or Luma of any arbitrary
+    /// `matte` node (shape, text, gradient, particles, or 3D viewport).
+    TrackMatteGroup {
+        matte: Box<SceneNode>,
+        #[serde(default)]
+        matte_kind: TrackMatteKind,
+        #[serde(flatten)]
+        style: BoxStyle,
+        #[serde(default)]
+        children: Vec<SceneNode>,
+    },
+    /// 2.5D planar perspective card warp tilting any 2D group/card smoothly in 3D space via exact
+    /// 3×3 homography + optional tilt sheen (animatable via `PerspectiveRx`/`PerspectiveRy`/`PerspectiveZ`).
+    PerspectiveCard {
+        #[serde(default)]
+        perspective: Perspective25DSpec,
+        #[serde(flatten)]
+        style: BoxStyle,
+        #[serde(default)]
+        children: Vec<SceneNode>,
     },
 }
 
