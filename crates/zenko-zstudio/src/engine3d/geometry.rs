@@ -9,6 +9,10 @@
 //! - **NEW `ImportMesh`:** Pure-Rust `.glb` / `.obj` / `.stl` mesh loader!
 
 use super::bvh::MeshBvh;
+use super::cad_ops::{
+    apply_mesh_ops, build_iso_thread_mesh, build_loft_mesh, build_nurbs_tube_mesh, build_sweep_mesh,
+};
+use super::csg_exact::boolean_csg_exact;
 use super::io::{decode_base64_bytes, import_glb_bytes, import_obj_str, import_stl_bytes};
 use super::math::{Vec2, Vec3, rotate_around_axis};
 use super::sdf::{
@@ -190,6 +194,48 @@ pub fn build_primitive_mesh(prim: &Primitive3D) -> RawMesh {
             normals,
             uvs,
         } => build_custom_mesh(positions, indices, normals.as_deref(), uvs.as_deref()),
+        Primitive3D::Loft {
+            profiles,
+            closed,
+            cap_ends,
+        } => build_loft_mesh(profiles, *closed, *cap_ends),
+        Primitive3D::Sweep {
+            profile,
+            path,
+            scale_end,
+            twist_deg,
+            closed,
+        } => build_sweep_mesh(profile, path, *scale_end, *twist_deg, *closed),
+        Primitive3D::NurbsTube {
+            control_points,
+            degree,
+            radius,
+            samples,
+            radial_segments,
+        } => build_nurbs_tube_mesh(
+            control_points,
+            *degree,
+            *radius,
+            *samples,
+            *radial_segments,
+        ),
+        Primitive3D::Thread {
+            radius_minor,
+            radius_major,
+            pitch,
+            turns,
+            segments_per_turn,
+        } => build_iso_thread_mesh(
+            *radius_minor,
+            *radius_major,
+            *pitch,
+            *turns,
+            *segments_per_turn,
+        ),
+        Primitive3D::MeshOps { base, ops } => {
+            let raw = build_primitive_mesh(base);
+            apply_mesh_ops(raw, ops)
+        }
     }
 }
 
@@ -277,6 +323,9 @@ fn build_imported_mesh(
                 RawMesh::default()
             }
         }
+        Export3DFormat::ThreeMf | Export3DFormat::Step | Export3DFormat::BlueprintSvg => {
+            RawMesh::default()
+        }
     }
 }
 
@@ -292,8 +341,9 @@ fn build_sdf_tree_mesh(
     polygonize_sdf_surface_nets(bmin, bmax, resolution, |p| eval_sdf_node(node, p))
 }
 
-/// Hard-surface CSG Boolean (`Union | Subtract | Intersect`) on any two `Primitive3D` shapes via
-/// BVH exact signed distance + Surface Nets watertight polygonization.
+/// Hard-surface CSG Boolean (`Union | Subtract | Intersect`) on any two `Primitive3D` shapes.
+/// Uses exact BVH4-localized polyhedral CSG + zero-error coplanar simplification by default
+/// (`resolution == None`), with optional Surface Nets voxel SDF fallback when `resolution` is set.
 fn build_boolean_csg_mesh(
     op: BooleanOp3D,
     a: &Primitive3D,
@@ -311,6 +361,12 @@ fn build_boolean_csg_mesh(
     }
     for v in &mut mesh_b.vertices {
         v.pos = v.pos.add(ob);
+    }
+    if resolution.is_none() {
+        let exact = boolean_csg_exact(&mesh_a, &mesh_b, op);
+        if !exact.indices.is_empty() {
+            return exact;
+        }
     }
     let (a0, a1) = mesh_a.bounds();
     let (b0, b1) = mesh_b.bounds();

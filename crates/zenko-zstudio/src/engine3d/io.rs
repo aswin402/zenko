@@ -10,6 +10,7 @@ use super::constants::{
 };
 use super::geometry::{RawMesh, Vertex3D};
 use super::math::{Mat4, Vec2, Vec3};
+use super::uv_unwrap::compute_mikktspace_tangents;
 use super::{FlattenedScene3D, ProceduralTexture3D, ResolvedMaterial3D, Scene3DStats};
 use crate::error::{ZStudioError, ZStudioResult};
 use serde_json::{Value, json};
@@ -140,6 +141,29 @@ pub(crate) fn write_animated_scene_to_glb(
             "type": "VEC2"
         }));
 
+        // Orthonormal MikkTSpace-style `TANGENT` (`VEC4` `[tx, ty, tz, w]`) for glTF 2.0 PBR
+        let tangents = compute_mikktspace_tangents(&mesh.vertices, &mesh.indices);
+        let tan_off = bin.len();
+        for t in &tangents {
+            for c in t {
+                bin.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        let tan_bv = buffer_views.len();
+        buffer_views.push(json!({
+            "buffer": 0,
+            "byteOffset": tan_off,
+            "byteLength": bin.len() - tan_off,
+            "target": 34962
+        }));
+        let tan_acc = accessors.len();
+        accessors.push(json!({
+            "bufferView": tan_bv,
+            "componentType": 5126,
+            "count": tangents.len(),
+            "type": "VEC4"
+        }));
+
         let idx_off = bin.len();
         for &[a, b, c] in &mesh.indices {
             bin.extend_from_slice(&a.to_le_bytes());
@@ -233,7 +257,8 @@ pub(crate) fn write_animated_scene_to_glb(
                 "attributes": {
                     "POSITION": pos_acc,
                     "NORMAL": norm_acc,
-                    "TEXCOORD_0": uv_acc
+                    "TEXCOORD_0": uv_acc,
+                    "TANGENT": tan_acc
                 },
                 "indices": idx_acc,
                 "material": mat_idx

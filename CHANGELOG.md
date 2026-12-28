@@ -4,6 +4,27 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.339] - 2026-12-28
+
+Shipped **Phase 3 (final phase) of the Sculta-inspired ZStudio 3D upgrade**: double-precision `f64` CAD/sculpt modeling ops with zero-index semantic selectors, BVH4-localized exact-segment CSG + zero-error coplanar simplification, pure-Rust LSCM UV unwrapping + MaxRects atlas packing + MikkTSpace glTF tangents, and pure-Rust manufacturing exports (`.3mf` + 9-check FDM DFM audit, analytic B-Rep `.step` AP214, and 1200×900 dimensioned 4-view `.svg` blueprints).
+
+### Double-Precision `f64` `PolyMesh`, Semantic Selectors & CAD/Sculpt Ops (`crates/zenko-zstudio/src/engine3d/cad_ops.rs`, `geometry.rs`, `dsl.rs`)
+- **Semantic Modeling Operations (`MeshOp3D`):** Added `bevel` (edge pullback chamfer), `shell` (watertight hollowing with optional `open_top`), `solidify`, crease-preserving Loop `subsurf`, `extrude_faces`, `inset_faces`, spatial `deform` (`bend`/`twist`/`taper`/`bulge`/`wave`), Garland-Heckbert Quadric Error Metric + Link-Condition safe `decimate`, `simplify_coplanar`, and `unwrap_uv`, selectable via zero-index `SemanticSelector3D` (`all`/`top`/`bottom`/`sides`/`top_rim`/`bottom_rim`/`outer_rim`/`vertical`/`sharp`/`bevel`/`hole`).
+- **Parametric CAD Primitives:** Added multi-profile `loft`, parallel-transport `sweep` (with progressive `scale_end` taper & `twist_deg`), clamped Cox-de Boor `nurbs` / `nurbs_tube`, and watertight ISO 60° trapezoidal helical `thread` builders — wired into both `Primitive3D` JSON and `ZStudio-Pipe` `script` DSL.
+
+### BVH4-Localized Exact-Segment CSG & Link-Condition Coplanar Simplification (`crates/zenko-zstudio/src/engine3d/csg_exact.rs`, `geometry.rs`)
+- **Exact Polyhedral Booleans (`boolean_csg_exact`, `boolean_batch_subtract_exact`):** Replaced default voxelized CSG (`resolution == None`) with scale-normalized `[-1,1]^3` flat 4-way `Bvh4` localized Möller plane-clipping + Van Oosterom & Strackee exact solid-angle winding-number classification + pairwise-disjoint batch subtraction, preserving razor-sharp hard-surface CAD edges while retaining voxel Surface Nets fallback when explicit `resolution` is requested.
+- **Zero-Error Coplanar Collapse (`simplify_coplanar_poly`):** Strips redundant interior coplanar triangles using the topological Link Condition (`|N(u) ∩ N(v)| == 2`) with zero volume error while pinning crease and boundary edges.
+
+### Pure-Rust LSCM UV Unwrapping, MaxRects Packing & MikkTSpace Tangents (`crates/zenko-zstudio/src/engine3d/uv_unwrap.rs`, `io.rs`)
+- **Conformal Atlas Pipeline (`unwrap_lscm_in_place`):** Segments meshes along sharp dihedral creases (auto-bisecting closed shells into open disks), solves Least Squares Conformal Maps via Jacobi-preconditioned Conjugate Gradient, and packs area-normalized charts cleanly into `[0, 1]^2` via MaxRects Best-Short-Side-Fit.
+- **glTF 2.0 `TANGENT` Export (`compute_mikktspace_tangents`, `io.rs`):** Computes orthonormal `[tx, ty, tz, handedness]` tangents and emits standard `TANGENT` (`VEC4`) attributes on every exported `.glb`.
+
+### Manufacturing & Engineering CAD Exporters (`crates/zenko-zstudio/src/engine3d/cad_export.rs`, `crates/zenko-tools/src/zstudio_tool.rs`, `crates/zenko-core/src/constants.rs`)
+- **Pure-Rust `.3mf` OPC ZIP + 9-Check 3D-Printing DFM Audit:** Exports millimeter-scaled multi-material `.3mf` archives (using existing `flate2` + IEEE CRC32, zero new crates) alongside a 9-check FDM DFM report (`audit_3d_print_dfm`: watertightness, outward orientation, print-bed envelope, min feature size, wall thickness, overhang %, bed contact, assembly collisions, and floating islands), also exposed via `tx: "inspect"` with `dfm: true`.
+- **Analytic B-Rep STEP AP214 (`.step` / `.stp`):** Exports `ISO-10303-21` `MANIFOLD_SOLID_BREP` CAD solids with coplanar maximal-face boundary loop merging (emitting 6 clean planar `ADVANCED_FACE`s for boxes) and deduplicated `CARTESIAN_POINT` / `VERTEX_POINT` / `EDGE_CURVE` topology.
+- **Dimensioned 4-View Engineering Blueprint (`.svg`):** Generates themed 1200×900 3rd-angle Front/Right/Top + Isometric technical drawings with silhouette & crease extraction, exact `W × H × D` callouts, and engineering title block across direct `format`, `export_mesh_path`, and fused `out: [...]`.
+
 ## [0.1.338] - 2026-12-28
 
 Shipped **Phase 2 of the Sculta-inspired ZStudio 3D upgrade**: compact parametric `ZStudio-Pipe` 3D DSL (`script`), CoW `Arc` transactional 3D scene editing (`scene_id` / `tx`), zero-HashMap topological `MeshInvariants` + spatial CAD fact sheets (`features`/`clearance`/`section`) + Layer-A Assembly Contact-Graph lint, and fused 1-turn multi-output `out: [...]` exports.

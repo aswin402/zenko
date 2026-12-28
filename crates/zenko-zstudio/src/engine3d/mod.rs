@@ -13,7 +13,10 @@
 //! - `io`: Pure-Rust `.glb` (glTF 2.0 + KHR physical extensions), `.obj`, and `.stl` export & import
 
 pub(crate) mod bvh;
+pub mod cad_export;
+pub mod cad_ops;
 pub mod constants;
+pub mod csg_exact;
 pub mod dsl;
 pub mod environment;
 pub mod geometry;
@@ -24,7 +27,18 @@ pub(crate) mod postfx;
 pub(crate) mod raster;
 pub mod sdf;
 pub mod session;
+pub mod uv_unwrap;
 
+pub use cad_export::{
+    DfmCheckItem, DfmPrintReport, audit_3d_print_dfm, write_blueprint_svg, write_scene_to_3mf,
+    write_scene_to_step,
+};
+pub use cad_ops::{
+    AnalyticSurface, DVec3, DeformKind3D, FaceTag, MeshOp3D, PolyFace, PolyMesh,
+    SemanticSelector3D, apply_mesh_ops, build_iso_thread_mesh, build_loft_mesh,
+    build_nurbs_tube_mesh, build_sweep_mesh, select_edges, select_faces,
+};
+pub use csg_exact::{boolean_batch_subtract_exact, boolean_csg_exact, simplify_coplanar_poly};
 pub use dsl::{CompiledDsl3D, compile_zstudio_dsl};
 pub use environment::{Environment3DSpec, EnvironmentPreset3D};
 pub use invariants::{
@@ -36,6 +50,7 @@ pub use io::{import_glb_bytes, import_obj_str, import_stl_bytes};
 pub use math::{Mat4, Vec2, Vec3, eval_catmull_rom_3d};
 pub use sdf::{BooleanOp3D, SdfNode3D};
 pub use session::{Scene3DObserveDelta, Scene3DSessionStore, Scene3DTxOp, TransactionalScene3D};
+pub use uv_unwrap::{compute_mikktspace_tangents, unwrap_lscm_in_place};
 
 use crate::constants::{MAX_CANVAS_DIM, MAX_CANVAS_PIXELS, MIN_CANVAS_DIM, Rgba8};
 use crate::error::{ZStudioError, ZStudioResult};
@@ -129,6 +144,12 @@ pub enum Export3DFormat {
     Glb,
     Obj,
     Stl,
+    #[serde(rename = "3mf", alias = "three_mf")]
+    ThreeMf,
+    #[serde(alias = "stp")]
+    Step,
+    #[serde(rename = "blueprint_svg", alias = "blueprint")]
+    BlueprintSvg,
 }
 
 /// Catmull-Rom 3D camera trajectory spline for smooth cinematic flythroughs & hero reveals.
@@ -593,6 +614,57 @@ pub enum Primitive3D {
         normals: Option<Vec<[f32; 3]>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         uvs: Option<Vec<[f32; 2]>>,
+    },
+    /// Multi-profile 3D loft skinning with arc-length resampling and end-cap closure.
+    Loft {
+        profiles: Vec<Vec<[f32; 3]>>,
+        #[serde(default)]
+        closed: bool,
+        #[serde(default = "default_true")]
+        cap_ends: bool,
+    },
+    /// Sweeps a 2D closed profile along a 3D parallel-transport spine with optional taper/twist.
+    Sweep {
+        profile: Vec<[f32; 2]>,
+        path: Vec<[f32; 3]>,
+        #[serde(default = "default_one")]
+        scale_end: f32,
+        #[serde(default)]
+        twist_deg: f32,
+        #[serde(default)]
+        closed: bool,
+    },
+    /// Clamped Cox-de Boor uniform B-Spline / NURBS swept circular tube.
+    #[serde(alias = "nurbs")]
+    NurbsTube {
+        control_points: Vec<[f32; 3]>,
+        #[serde(default = "default_nurbs_deg")]
+        degree: u8,
+        #[serde(default = "default_tube_r")]
+        radius: f32,
+        #[serde(default = "default_tube_seg")]
+        samples: u16,
+        #[serde(default = "default_tube_rad_seg")]
+        radial_segments: u16,
+    },
+    /// Watertight ISO 60° trapezoidal helical screw thread solid.
+    Thread {
+        #[serde(default = "default_thread_minor")]
+        radius_minor: f32,
+        #[serde(default = "default_thread_major")]
+        radius_major: f32,
+        #[serde(default = "default_thread_pitch")]
+        pitch: f32,
+        #[serde(default = "default_thread_turns")]
+        turns: f32,
+        #[serde(default = "default_thread_segs")]
+        segments_per_turn: u16,
+    },
+    /// Composable stack of `f64` CAD/sculpt operations (`bevel`, `shell`, `solidify`, `subsurf`,
+    /// `extrude_faces`, `inset_faces`, `deform`, `decimate`, `simplify_coplanar`, `unwrap_uv`).
+    MeshOps {
+        base: Box<Primitive3D>,
+        ops: Vec<MeshOp3D>,
     },
 }
 
@@ -2366,6 +2438,49 @@ pub fn export_scene3d_to_stl(
     Ok(write_scene_to_stl(&flattened))
 }
 
+pub fn export_scene3d_to_3mf(
+    spec: &Scene3DSpec,
+    time_sec: f64,
+    unit_scale_mm: f32,
+    theme: &DocumentTheme,
+) -> ZStudioResult<(Vec<u8>, Scene3DStats, DfmPrintReport)> {
+    let flattened = flatten_scene3d(spec, time_sec, theme)?;
+    let dfm = audit_3d_print_dfm(&flattened, unit_scale_mm);
+    let (bytes, stats) = write_scene_to_3mf(&flattened, unit_scale_mm)?;
+    Ok((bytes, stats, dfm))
+}
+
+pub fn export_scene3d_to_step(
+    spec: &Scene3DSpec,
+    time_sec: f64,
+    model_name: &str,
+    unit_scale_mm: f32,
+    theme: &DocumentTheme,
+) -> ZStudioResult<(String, Scene3DStats)> {
+    let flattened = flatten_scene3d(spec, time_sec, theme)?;
+    write_scene_to_step(&flattened, model_name, unit_scale_mm)
+}
+
+pub fn export_scene3d_to_blueprint_svg(
+    spec: &Scene3DSpec,
+    time_sec: f64,
+    title: &str,
+    theme: &DocumentTheme,
+) -> ZStudioResult<(String, Scene3DStats)> {
+    let flattened = flatten_scene3d(spec, time_sec, theme)?;
+    Ok(write_blueprint_svg(&flattened, title, theme))
+}
+
+pub fn audit_scene3d_dfm(
+    spec: &Scene3DSpec,
+    time_sec: f64,
+    unit_scale_mm: f32,
+    theme: &DocumentTheme,
+) -> ZStudioResult<DfmPrintReport> {
+    let flattened = flatten_scene3d(spec, time_sec, theme)?;
+    Ok(audit_3d_print_dfm(&flattened, unit_scale_mm))
+}
+
 // ============================================================================
 // Serde Default Helpers (all referencing centralized `constants.rs`)
 // ============================================================================
@@ -2537,6 +2652,24 @@ fn default_text3d_bevel() -> f32 {
 }
 fn default_scale_arr() -> [f32; 3] {
     [1.0, 1.0, 1.0]
+}
+fn default_nurbs_deg() -> u8 {
+    3
+}
+fn default_thread_minor() -> f32 {
+    0.4
+}
+fn default_thread_major() -> f32 {
+    0.5
+}
+fn default_thread_pitch() -> f32 {
+    0.18
+}
+fn default_thread_turns() -> f32 {
+    4.0
+}
+fn default_thread_segs() -> u16 {
+    24
 }
 
 #[inline]
@@ -2934,5 +3067,258 @@ view("quad")
         let obs3 = store.with_scene("sess::butterfly", |sc| sc.observe(theme)).unwrap();
         assert_eq!(obs3.deleted, vec!["antenna".to_string()]);
         assert_eq!(obs3.total_parts, 3);
+    }
+
+    #[test]
+    fn phase3_cad_ops_bevel_shell_subsurf_deform_decimate_and_generators() {
+        let theme = resolve_theme(None);
+        let script = r##"
+beveled = box(2.0, 1.0, 2.0) | bevel("top_rim", 0.08, 2) | at(-4, 0.5, 0)
+shelled = box(2.0, 1.2, 2.0) | shell(0.12, open_top=true) | at(-1.5, 0.6, 0)
+subdiv = box(1.2, 1.2, 1.2) | subsurf(1, 60) | deform("twist", "y", 75) | at(1.2, 0.6, 0)
+extruded = box(1.4, 0.8, 1.4) | extrude_faces("top", 0.5) | inset("top", 0.25, -0.1) | at(3.8, 0.4, 0)
+decimated = sphere(0.8, 20, 14) | decimate(0.5) | at(6.2, 0.8, 0)
+bolt = thread(0.35, 0.45, 0.2, 3.0, seg=20) | at(0, 0.8, 3.0)
+lofted = loft([[[-0.6,0,-0.6],[0.6,0,-0.6],[0.6,0,0.6],[-0.6,0,0.6]], [[-0.3,1.2,-0.3],[0.3,1.2,-0.3],[0.3,1.2,0.3],[-0.3,1.2,0.3]]]) | at(3.0, 0.0, 3.0)
+swept = sweep([[-0.15,-0.15],[0.15,-0.15],[0.15,0.15],[-0.15,0.15]], [[0,0,0],[0,0.8,0.2],[0.3,1.5,0.6]], scale_end=0.6, twist=45) | at(-3.0, 0.0, 3.0)
+cable = nurbs([[0,0,0],[0.5,0.8,0.2],[1.2,0.4,-0.3],[1.8,1.1,0.1]], r=0.1, degree=3, samples=20) | at(0, 0, -3.0)
+"##;
+        let compiled = compile_zstudio_dsl(script, &std::collections::BTreeMap::new()).unwrap();
+        let spec = compiled.into_scene_spec(Scene3DSpec::default());
+        let flat = flatten_scene3d(&spec, 0.0, theme).unwrap();
+        assert_eq!(flat.meshes.len(), 9);
+
+        let full_sphere = build_primitive_mesh(&Primitive3D::Sphere {
+            radius: 0.8,
+            segments: 20,
+            rings: 14,
+        });
+        for m in &flat.meshes {
+            let inv = MeshInvariants::compute_for_world_mesh(m);
+            assert!(
+                inv.triangles > 0 && inv.signed_volume > 0.0,
+                "Phase 3 part `{}` must have positive outward volume: {inv:?}",
+                m.name
+            );
+            if matches!(
+                m.name.as_str(),
+                "beveled" | "shelled" | "subdiv" | "decimated" | "bolt" | "lofted" | "swept" | "cable"
+            ) {
+                assert!(
+                    inv.watertight,
+                    "Phase 3 part `{}` must stay strictly watertight: {inv:?}",
+                    m.name
+                );
+            }
+            if m.name == "decimated" {
+                assert!(
+                    inv.triangles < full_sphere.indices.len(),
+                    "decimate must reduce triangle count: {} vs {}",
+                    inv.triangles,
+                    full_sphere.indices.len()
+                );
+            }
+            if m.name == "extruded" {
+                let h = inv.bounds_max[1] - inv.bounds_min[1];
+                assert!(h > 1.15, "extrude_faces must increase height, got {h}");
+            }
+        }
+    }
+
+    #[test]
+    fn phase3_bvh4_exact_csg_and_coplanar_simplify() {
+        // 1. Exact BVH4 cube minus protruding through-slot cube
+        let base = build_primitive_mesh(&Primitive3D::Box {
+            size: [2.0, 1.0, 2.0],
+            bevel: 0.0,
+        });
+        let cut_a = build_primitive_mesh(&Primitive3D::Box {
+            size: [0.6, 2.0, 0.6],
+            bevel: 0.0,
+        });
+        let single_res = boolean_csg_exact(&base, &cut_a, BooleanOp3D::Subtract);
+        let single_vol = mesh_signed_volume(&single_res);
+        // Expected volume: 2*1*2 - 0.6*1*0.6 = 4.0 - 0.36 = 3.64
+        assert!(
+            (single_vol - 3.64).abs() < 0.05,
+            "exact BVH4 CSG subtract volume mismatch: got {single_vol:.4}, expected ~3.64 (tris={})",
+            single_res.indices.len()
+        );
+
+        // 2. Pairwise-disjoint batch subtraction of 2 holes in ONE pass
+        let mut h1 = build_primitive_mesh(&Primitive3D::Box {
+            size: [0.4, 2.0, 0.4],
+            bevel: 0.0,
+        });
+        let mut h2 = h1.clone();
+        for v in &mut h1.vertices {
+            v.pos.x -= 0.55;
+        }
+        for v in &mut h2.vertices {
+            v.pos.x += 0.55;
+        }
+        let batch_res = boolean_batch_subtract_exact(&base, &[h1, h2]);
+        let batch_vol = mesh_signed_volume(&batch_res);
+        // Expected volume: 4.0 - 2 * (0.4 * 1.0 * 0.4) = 3.68
+        assert!(
+            (batch_vol - 3.68).abs() < 0.08,
+            "batch disjoint CSG subtract volume mismatch: got {batch_vol:.4}, expected ~3.68"
+        );
+
+        // 3. Zero-error Link-Condition coplanar simplification on subdivided flat cube
+        let sub_box = apply_mesh_ops(
+            base.clone(),
+            &[MeshOp3D::Subsurf {
+                levels: 1,
+                crease_angle_deg: 20.0,
+            }],
+        );
+        let poly_before = PolyMesh::from_raw_mesh(&sub_box);
+        let poly_after = simplify_coplanar_poly(&poly_before);
+        let raw_after = poly_after.to_raw_mesh(40.0);
+        let vol_before = mesh_signed_volume(&sub_box);
+        let vol_after = mesh_signed_volume(&raw_after);
+        assert!(
+            poly_after.faces.len() < poly_before.faces.len(),
+            "coplanar simplify should reduce faces: {} -> {}",
+            poly_before.faces.len(),
+            poly_after.faces.len()
+        );
+        assert!(
+            (vol_before - vol_after).abs() < 1e-3,
+            "coplanar simplify must preserve volume: {vol_before:.5} vs {vol_after:.5}"
+        );
+    }
+
+    #[test]
+    fn phase3_lscm_uv_unwrap_maxrects_and_mikktspace_tangents() {
+        let theme = resolve_theme(None);
+        for (label, prim) in [
+            (
+                "box",
+                Primitive3D::Box {
+                    size: [1.6, 1.0, 0.8],
+                    bevel: 0.0,
+                },
+            ),
+            (
+                "sphere",
+                Primitive3D::Sphere {
+                    radius: 0.8,
+                    segments: 16,
+                    rings: 10,
+                },
+            ),
+        ] {
+            let mut mesh = build_primitive_mesh(&prim);
+            unwrap_lscm_in_place(&mut mesh);
+            assert!(!mesh.indices.is_empty(), "{label} LSCM produced empty mesh");
+            let mut uv_area = 0.0_f32;
+            for &[a, b, c] in &mesh.indices {
+                let ua = mesh.vertices[a as usize].uv;
+                let ub = mesh.vertices[b as usize].uv;
+                let uc = mesh.vertices[c as usize].uv;
+                for u in [ua, ub, uc] {
+                    assert!(
+                        u.x.is_finite()
+                            && u.y.is_finite()
+                            && (-1e-4..=1.0001).contains(&u.x)
+                            && (-1e-4..=1.0001).contains(&u.y),
+                        "{label} UV out of [0,1]^2: ({}, {})",
+                        u.x,
+                        u.y
+                    );
+                }
+                uv_area += 0.5
+                    * ((ub.x - ua.x) * (uc.y - ua.y) - (uc.x - ua.x) * (ub.y - ua.y)).abs();
+            }
+            assert!(uv_area > 0.05, "{label} LSCM UV area too small: {uv_area}");
+
+            let tangents = compute_mikktspace_tangents(&mesh.vertices, &mesh.indices);
+            assert_eq!(tangents.len(), mesh.vertices.len());
+            for (v, t) in mesh.vertices.iter().zip(tangents.iter()) {
+                let tv = Vec3::new(t[0], t[1], t[2]);
+                assert!(
+                    (tv.length() - 1.0).abs() < 1e-3,
+                    "{label} tangent not unit length: {}",
+                    tv.length()
+                );
+                assert!(
+                    tv.dot(v.normal.normalize()).abs() < 1e-3,
+                    "{label} tangent not orthogonal to normal"
+                );
+                assert!(t[3] == 1.0 || t[3] == -1.0);
+            }
+        }
+
+        // Verify exported `.glb` emits `TANGENT` attribute
+        let spec = Scene3DSpec {
+            objects: vec![Object3D {
+                id: Some("uv_box".into()),
+                geometry: Some(Primitive3D::Box {
+                    size: [1.0, 1.0, 1.0],
+                    bevel: 0.0,
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let (glb, _) = export_scene3d_to_glb(&spec, 0.0, theme).unwrap();
+        let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+        let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
+        assert!(
+            doc["meshes"][0]["primitives"][0]["attributes"]["TANGENT"].is_u64(),
+            "exported GLB missing MikkTSpace TANGENT attribute"
+        );
+    }
+
+    #[test]
+    fn phase3_3mf_dfm_step_brep_and_blueprint_svg() {
+        let theme = resolve_theme(None);
+        let script = r##"
+base = box(4.0, 2.0, 3.0) | at(0, 1.0, 0) | mat(color="#202026")
+boss = cyl(0.8, 1.5, seg=24) | on(base) | mat(color="#ea5829")
+"##;
+        let compiled = compile_zstudio_dsl(script, &std::collections::BTreeMap::new()).unwrap();
+        let spec = compiled.into_scene_spec(Scene3DSpec::default());
+
+        // 1. 3MF OPC ZIP + 9-check DFM audit (10 mm/unit => 40 x 35 x 30 mm)
+        let (threemf, stats, dfm) = export_scene3d_to_3mf(&spec, 0.0, 10.0, theme).unwrap();
+        assert!(threemf.starts_with(b"PK\x03\x04"), "3MF must be valid ZIP archive");
+        assert!(stats.mesh_count == 2);
+        assert_eq!(dfm.checks.len(), 9, "DFM must run all 9 checks");
+        assert!(dfm.printable, "seated printable assembly failed DFM: {:?}", dfm.warnings);
+        assert!((dfm.dimensions_mm[0] - 40.0).abs() < 0.2);
+        assert!((dfm.dimensions_mm[1] - 35.0).abs() < 0.2);
+        assert!((dfm.dimensions_mm[2] - 30.0).abs() < 0.2);
+
+        // 2. Analytic B-Rep STEP AP214 on single box -> 6 clean merged planar ADVANCED_FACEs!
+        let box_spec = Scene3DSpec {
+            objects: vec![Object3D {
+                id: Some("housing".into()),
+                geometry: Some(Primitive3D::Box {
+                    size: [4.0, 2.0, 3.0],
+                    bevel: 0.0,
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let (step, _) = export_scene3d_to_step(&box_spec, 0.0, "housing", 10.0, theme).unwrap();
+        assert!(step.starts_with("ISO-10303-21;"));
+        assert!(step.contains("MANIFOLD_SOLID_BREP('housing'"));
+        assert!(step.contains("CLOSED_SHELL("));
+        let face_count = step.matches("ADVANCED_FACE(").count();
+        assert_eq!(
+            face_count, 6,
+            "coplanar-merged B-Rep STEP box must emit exactly 6 planar ADVANCED_FACEs, got {face_count}"
+        );
+
+        // 3. Dimensioned 4-View Engineering Blueprint SVG
+        let (svg, _) = export_scene3d_to_blueprint_svg(&spec, 0.0, "Bracket Assembly", theme).unwrap();
+        assert!(svg.starts_with("<svg ") && svg.trim_end().ends_with("</svg>"));
+        for marker in ["FRONT (+Z)", "RIGHT (+X)", "TOP (+Y)", "ISOMETRIC", "W = 4.000", "Bracket Assembly"] {
+            assert!(svg.contains(marker), "blueprint SVG missing `{marker}`");
+        }
     }
 }

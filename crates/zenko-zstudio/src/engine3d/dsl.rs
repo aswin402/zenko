@@ -13,6 +13,7 @@
 //! env("studio")
 //! ```
 
+use super::cad_ops::{DeformKind3D, MeshOp3D, SemanticSelector3D};
 use super::constants::{
     MAX_DSL_AST_DEPTH, MAX_DSL_EVAL_STEPS, MAX_DSL_LOOP_ITEMS, MAX_DSL_MACRO_DEPTH,
     MAX_DSL_SOURCE_BYTES, MAX_DSL_TOKENS,
@@ -1471,6 +1472,99 @@ fn eval_geometry_constructor(
             }),
             ..Default::default()
         }),
+        "loft" => {
+            let mut profiles: Vec<Vec<[f32; 3]>> = Vec::new();
+            if let Some(DslVal::List(arr)) = pos.first().or_else(|| kw.get("profiles")) {
+                for ring_val in arr {
+                    if let DslVal::List(pts) = ring_val {
+                        let ring: Vec<[f32; 3]> = pts.iter().filter_map(DslVal::as_vec3).collect();
+                        if ring.len() >= 3 {
+                            profiles.push(ring);
+                        }
+                    }
+                }
+            }
+            let closed = kw
+                .get("closed")
+                .or_else(|| pos.get(1))
+                .and_then(DslVal::as_bool)
+                .unwrap_or(false);
+            let cap_ends = kw
+                .get("cap")
+                .or_else(|| kw.get("cap_ends"))
+                .or_else(|| pos.get(2))
+                .and_then(DslVal::as_bool)
+                .unwrap_or(true);
+            Ok(Object3D {
+                geometry: Some(Primitive3D::Loft {
+                    profiles,
+                    closed,
+                    cap_ends,
+                }),
+                ..Default::default()
+            })
+        }
+        "sweep" => {
+            let mut profile = Vec::new();
+            if let Some(DslVal::List(arr)) = pos.first().or_else(|| kw.get("profile")) {
+                for item in arr {
+                    if let Some(p) = item.as_vec2() {
+                        profile.push(p);
+                    }
+                }
+            }
+            let mut path = Vec::new();
+            if let Some(DslVal::List(arr)) = pos.get(1).or_else(|| kw.get("path")) {
+                for item in arr {
+                    if let Some(p) = item.as_vec3() {
+                        path.push(p);
+                    }
+                }
+            }
+            let scale_end = arg_f32(pos, kw, 2, "scale_end", 1.0);
+            let twist_deg = arg_f32(pos, kw, 3, "twist", 0.0);
+            let closed = kw.get("closed").and_then(DslVal::as_bool).unwrap_or(false);
+            Ok(Object3D {
+                geometry: Some(Primitive3D::Sweep {
+                    profile,
+                    path,
+                    scale_end,
+                    twist_deg,
+                    closed,
+                }),
+                ..Default::default()
+            })
+        }
+        "nurbs" | "nurbs_tube" => {
+            let mut ctrl = Vec::new();
+            if let Some(DslVal::List(arr)) = pos.first().or_else(|| kw.get("points")) {
+                for item in arr {
+                    if let Some(p) = item.as_vec3() {
+                        ctrl.push(p);
+                    }
+                }
+            }
+            Ok(Object3D {
+                geometry: Some(Primitive3D::NurbsTube {
+                    control_points: ctrl,
+                    degree: kw.get("degree").and_then(DslVal::as_f32).unwrap_or(3.0).clamp(1.0, 5.0) as u8,
+                    radius: arg_f32(pos, kw, 1, "r", 0.12),
+                    samples: kw.get("samples").and_then(DslVal::as_f32).unwrap_or(32.0).clamp(8.0, 128.0) as u16,
+                    radial_segments: kw.get("rseg").and_then(DslVal::as_f32).unwrap_or(12.0).clamp(6.0, 36.0) as u16,
+                }),
+                ..Default::default()
+            })
+        }
+        "thread" => Ok(Object3D {
+            geometry: Some(Primitive3D::Thread {
+                radius_minor: arg_f32(pos, kw, 0, "r_minor", 0.4),
+                radius_major: arg_f32(pos, kw, 1, "r_major", 0.5),
+                pitch: arg_f32(pos, kw, 2, "pitch", 0.18),
+                turns: arg_f32(pos, kw, 3, "turns", 4.0),
+                segments_per_turn: kw.get("seg").and_then(DslVal::as_f32).unwrap_or(24.0).clamp(12.0, 48.0) as u16,
+            }),
+            ..Default::default()
+        }),
         "group" => {
             let mut children = Vec::new();
             for item in pos {
@@ -1483,7 +1577,7 @@ fn eval_geometry_constructor(
         }
         other => Err(ZStudioError::invalid_arg(
             format!("unknown 3D DSL constructor `{other}`"),
-            "Use `box`, `sphere`, `ico`, `cyl`, `cone`, `capsule`, `torus`, `plane`, `extrude`, `lathe`, `tube`, `gear`, `text3d`, or `group`.",
+            "Use `box`, `sphere`, `ico`, `cyl`, `cone`, `capsule`, `torus`, `plane`, `extrude`, `lathe`, `tube`, `gear`, `text3d`, `loft`, `sweep`, `nurbs`, `thread`, or `group`.",
         )),
     }
 }
@@ -1652,7 +1746,11 @@ fn eval_pipe_stage(
                     "Example: `box(2,1,2) | cut(cyl(0.4, 2))`",
                 ));
             };
-            let res = arg_f32(pos, kw, 1, "res", 36.0).clamp(16.0, 64.0) as u16;
+            let resolution = kw
+                .get("res")
+                .or_else(|| pos.get(1))
+                .and_then(DslVal::as_f32)
+                .map(|r| r.clamp(16.0, 64.0) as u16);
             let base_geom = obj.geometry.clone().unwrap_or(Primitive3D::Box {
                 size: [1.0, 1.0, 1.0],
                 bevel: 0.0,
@@ -1671,8 +1769,132 @@ fn eval_pipe_stage(
                     other.position[1] - obj.position[1],
                     other.position[2] - obj.position[2],
                 ],
-                resolution: Some(res),
+                resolution,
             });
+        }
+        "bevel" => {
+            let sel = SemanticSelector3D::parse(
+                kw.get("sel")
+                    .or_else(|| kw.get("selector"))
+                    .and_then(DslVal::as_str)
+                    .or_else(|| pos.first().and_then(DslVal::as_str))
+                    .unwrap_or("sharp"),
+            );
+            let width = kw
+                .get("w")
+                .or_else(|| kw.get("width"))
+                .and_then(DslVal::as_f32)
+                .or_else(|| pos.first().and_then(DslVal::as_f32))
+                .or_else(|| pos.get(1).and_then(DslVal::as_f32))
+                .unwrap_or(0.06);
+            let segments = kw
+                .get("segs")
+                .or_else(|| kw.get("segments"))
+                .and_then(DslVal::as_f32)
+                .or_else(|| pos.get(2).and_then(DslVal::as_f32))
+                .unwrap_or(2.0)
+                .clamp(1.0, 5.0) as u8;
+            push_mesh_op(&mut obj, MeshOp3D::Bevel { selector: sel, width, segments });
+        }
+        "shell" => {
+            let thickness = arg_f32(pos, kw, 0, "t", arg_f32(pos, kw, 0, "thickness", 0.08));
+            let open_top = kw
+                .get("open_top")
+                .or_else(|| kw.get("open"))
+                .or_else(|| pos.get(1))
+                .and_then(DslVal::as_bool)
+                .unwrap_or(true);
+            push_mesh_op(&mut obj, MeshOp3D::Shell { thickness, open_top });
+        }
+        "solidify" => {
+            let thickness = arg_f32(pos, kw, 0, "t", arg_f32(pos, kw, 0, "thickness", 0.08));
+            let offset = arg_f32(pos, kw, 1, "offset", 0.0);
+            push_mesh_op(&mut obj, MeshOp3D::Solidify { thickness, offset });
+        }
+        "subsurf" | "subdivide" => {
+            let levels = arg_f32(pos, kw, 0, "levels", 1.0).clamp(1.0, 3.0) as u8;
+            let crease_angle_deg = arg_f32(pos, kw, 1, "crease", 60.0);
+            push_mesh_op(
+                &mut obj,
+                MeshOp3D::Subsurf {
+                    levels,
+                    crease_angle_deg,
+                },
+            );
+        }
+        "extrude_faces" => {
+            let sel = SemanticSelector3D::parse(
+                kw.get("sel")
+                    .or_else(|| kw.get("selector"))
+                    .and_then(DslVal::as_str)
+                    .or_else(|| pos.first().and_then(DslVal::as_str))
+                    .unwrap_or("top"),
+            );
+            let distance = kw
+                .get("d")
+                .or_else(|| kw.get("distance"))
+                .and_then(DslVal::as_f32)
+                .or_else(|| pos.get(1).and_then(DslVal::as_f32))
+                .or_else(|| pos.first().and_then(DslVal::as_f32))
+                .unwrap_or(0.35);
+            push_mesh_op(&mut obj, MeshOp3D::ExtrudeFaces { selector: sel, distance });
+        }
+        "inset" | "inset_faces" => {
+            let sel = SemanticSelector3D::parse(
+                kw.get("sel")
+                    .or_else(|| kw.get("selector"))
+                    .and_then(DslVal::as_str)
+                    .or_else(|| pos.first().and_then(DslVal::as_str))
+                    .unwrap_or("top"),
+            );
+            let amount = kw
+                .get("amt")
+                .or_else(|| kw.get("amount"))
+                .and_then(DslVal::as_f32)
+                .or_else(|| pos.get(1).and_then(DslVal::as_f32))
+                .or_else(|| pos.first().and_then(DslVal::as_f32))
+                .unwrap_or(0.25);
+            let depth = kw
+                .get("depth")
+                .or_else(|| kw.get("d"))
+                .and_then(DslVal::as_f32)
+                .or_else(|| pos.get(2).and_then(DslVal::as_f32))
+                .unwrap_or(0.0);
+            push_mesh_op(
+                &mut obj,
+                MeshOp3D::InsetFaces {
+                    selector: sel,
+                    amount,
+                    depth,
+                },
+            );
+        }
+        "deform" => {
+            let kind = DeformKind3D::parse(arg_str(pos, kw, 0, "kind").unwrap_or("bend"));
+            let axis = parse_axis_3d(
+                kw.get("axis")
+                    .and_then(DslVal::as_str)
+                    .or_else(|| pos.get(1).and_then(DslVal::as_str))
+                    .unwrap_or("y"),
+            );
+            let amount = kw
+                .get("amount")
+                .or_else(|| kw.get("amt"))
+                .and_then(DslVal::as_f32)
+                .or_else(|| pos.get(2).and_then(DslVal::as_f32))
+                .or_else(|| pos.get(1).and_then(DslVal::as_f32))
+                .unwrap_or(45.0);
+            push_mesh_op(&mut obj, MeshOp3D::Deform { kind, axis, amount });
+        }
+        "decimate" => {
+            let target_ratio = arg_f32(pos, kw, 0, "ratio", 0.5).clamp(0.05, 0.98);
+            push_mesh_op(&mut obj, MeshOp3D::Decimate { target_ratio });
+        }
+        "simplify" | "simplify_coplanar" => {
+            push_mesh_op(&mut obj, MeshOp3D::SimplifyCoplanar);
+        }
+        "unwrap_uv" | "uv" => {
+            push_mesh_op(&mut obj, MeshOp3D::UnwrapUv);
         }
         "mat" | "material" => {
             apply_material_args(&mut obj.material, pos, kw);
@@ -1722,12 +1944,33 @@ fn eval_pipe_stage(
         other => {
             return Err(ZStudioError::invalid_arg(
                 format!("unknown 3D DSL pipe stage `{other}`"),
-                "Valid stages: `at`, `move`, `rot`, `scale`, `pivot`, `mirror`, `on`, `align`, `array_linear`, `array_radial`, `union`, `cut`, `intersect`, `mat`, `spin`, `bob`, `sway`, `kf`, `loop_mode`.",
+                "Valid stages: `at`, `move`, `rot`, `scale`, `pivot`, `mirror`, `on`, `align`, `array_linear`, `array_radial`, `union`, `cut`, `intersect`, `bevel`, `shell`, `solidify`, `subsurf`, `extrude_faces`, `inset`, `deform`, `decimate`, `simplify`, `unwrap_uv`, `mat`, `spin`, `bob`, `sway`, `kf`, `loop_mode`.",
             ));
         }
     }
 
     Ok(DslVal::Obj(Box::new(obj)))
+}
+
+fn push_mesh_op(obj: &mut Object3D, op: MeshOp3D) {
+    match &mut obj.geometry {
+        Some(Primitive3D::MeshOps { ops, .. }) => {
+            ops.push(op);
+        }
+        Some(_) => {
+            if let Some(base) = obj.geometry.take() {
+                obj.geometry = Some(Primitive3D::MeshOps {
+                    base: Box::new(base),
+                    ops: vec![op],
+                });
+            }
+        }
+        None => {
+            for ch in &mut obj.children {
+                push_mesh_op(ch, op.clone());
+            }
+        }
+    }
 }
 
 fn apply_material_args(

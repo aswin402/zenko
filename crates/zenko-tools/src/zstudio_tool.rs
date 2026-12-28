@@ -45,7 +45,8 @@ use zenko_zstudio::{
     StudioImageFormat, StudioMotionSpec, StudioProjectFile, StudioProjectPayload,
     StudioVideoFormat, VideoEncoderMode, ZStudioError, analyze_part_features,
     analyze_reference_gif_bytes, analyze_reference_rgba_sequence, analyze_wav_audio,
-    apply_brand_kit_to_motion, apply_photo_pipeline, apply_project_patches, compare_png_renders,
+    apply_brand_kit_to_motion, apply_photo_pipeline, apply_project_patches, audit_3d_print_dfm,
+    compare_png_renders,
     compile_html_to_canvas, compile_html_to_motion, compile_markdown_to_motion_spec,
     compile_pdf_to_motion_spec, compile_pptx_to_motion_spec, compile_studio_recipe,
     compile_studio_template, compile_website_to_motion_spec, compile_zstudio_dsl,
@@ -53,8 +54,9 @@ use zenko_zstudio::{
     decode_image_rgba, decode_png_to_rgba8, decode_wav_mono_f32, detect_browser_required_features,
     encode_pixmaps_to_animated_webp, encode_pixmaps_to_apng, encode_pixmaps_to_gif,
     encode_pixmaps_to_video, encode_rgba8_to_webp, export_animated_scene3d_to_glb,
-    export_motion_to_otio_json, export_nle_to_otio_json, export_scene3d_to_glb,
-    export_scene3d_to_obj, export_scene3d_to_stl, extract_brand_from_html_or_css,
+    export_motion_to_otio_json, export_nle_to_otio_json, export_scene3d_to_3mf,
+    export_scene3d_to_blueprint_svg, export_scene3d_to_glb, export_scene3d_to_obj,
+    export_scene3d_to_step, export_scene3d_to_stl, extract_brand_from_html_or_css,
     ffmpeg_is_available, flatten_scene3d_public, html_has_scene_blocks, inspect_project,
     lint_assembly, list_studio_recipes, list_studio_templates, mix_voice_bgm_and_sfx, parse_srt,
     parse_vtt, reflow_motion_spec_for_preset, render_motion_storyboard_with_safe_zone,
@@ -115,13 +117,15 @@ impl Tool for ZStudioTool {
             ("action", json!({ "type": "string", "enum": ZSTUDIO_ACTIONS, "description": "Studio action: `list_templates`, `list_presets`, `list_recipes`, `render_template`, `render_recipe`, `render_html`, `create_diagram`, `create_svg`, `create_image`, `create_3d`, `edit_image`, `patch_project`, `render_storyboard`, `snapshot_frames`, `compare_renders`, `create_animation`, `create_video`, `edit_video`, `deck_to_video`, `website_to_video`, `brand_kit`, `synthesize_voice`, `analyze_audio`, or `analyze_reference`." })),
             ("scene_3d", json!({ "type": "object", "description": "Pure-Rust multi-core tiled 3D PBR + SAH-BVH hybrid raytracing engine spec for `create_3d` (`objects`, `camera` [incl. `spline` Catmull-Rom flythrough], `view`: `iso|front|back|left|right|top|quad|custom`, `shading`: `pbr|path_trace|cel_toon|clay|normal|wireframe`, `environment`: `{preset: studio|daylight|sunset|overcast|night_neon|clean_white|void, intensity, rotation_deg, sun_elevation_deg, visible_background}`, `fog`: `{density, start, height_falloff, color}`, `lights`, `ground_grid`, `transparent_bg`, `post`: `{ssaa, shadows, raytraced_shadows, shadow_samples, raytraced_reflections, raytraced_ao, rtao_samples, path_trace_spp, denoise, ssao, bloom_strength, outline_width, tone_mapping: aces_filmic|agx|reinhard|linear, dof: {focus_distance, aperture, max_blur_px}}`). Primitives: `box`, `sphere`, `icosphere`, `cylinder`, `cone`, `capsule`, `torus`, `plane`, `extrude2d`, `lathe`, `tube`, `gear`, `text3d` (beveled OpenType 3D text), `sdf_tree` (organic IQ smooth-union/subtract/twist/bend/shell/mirror sculpted via Surface Nets), `boolean_csg` (exact hard-surface union/subtract/intersect), `import_mesh` (.glb/.obj/.stl). Physical materials support `metallic`, `roughness`, `clearcoat`, `transmission`, `ior`, `thickness`, `attenuation_color`, `sheen`, `iridescence`, `subsurface`, `bump_strength`, `triplanar`." })),
             ("objects", json!({ "type": "array", "items": { "type": "object" }, "description": "Top-level 3D `Object3D` array shorthand for `create_3d` (`geometry`, `material`, `position`, `pivot`, `rotation_deg`, `scale`, `spin_deg_per_sec`, `bob_amp`, `sway_deg`, `keyframes`, `loop_mode`, `pattern_linear`, `pattern_radial`, `children`)." })),
-            ("script", json!({ "type": "string", "description": "Compact `ZStudio-Pipe` parametric 3D DSL for `create_3d` (5x-15x fewer tokens than JSON! Supports `def` macros, `[expr for i in range(n)]`, `mirror(\"x\")`, relational `on(base)`/`align(axis,min|center|max,val)`, CSG `union`/`cut`/`intersect`, `mat(...)`, `pivot`/`sway`/`kf`/`anim_part`, `env(...)`, `camera(...)`)." })),
+            ("script", json!({ "type": "string", "description": "Compact `ZStudio-Pipe` parametric 3D DSL for `create_3d` (5x-15x fewer tokens than JSON! Supports `def` macros, `[expr for i in range(n)]`, `loft`/`sweep`/`nurbs`/`thread`, `mirror(\"x\")`, relational `on(base)`/`align(axis,min|center|max,val)`, BVH4 exact CSG `union`/`cut`/`intersect`, CAD ops `bevel`/`shell`/`solidify`/`subsurf`/`extrude_faces`/`inset`/`deform`/`decimate`/`simplify`/`unwrap_uv`, `mat(...)`, `pivot`/`sway`/`kf`/`anim_part`, `env(...)`, `camera(...)`)." })),
             ("scene_id", json!({ "type": "string", "description": "Optional persistent CoW transactional 3D scene ID for stateful incremental `create_3d` editing (`tx: eval|observe|checkpoint|rollback|undo|reset|inspect`)." })),
-            ("tx", json!({ "type": "string", "enum": ["eval", "observe", "checkpoint", "rollback", "undo", "reset", "inspect"], "description": "Transactional CoW 3D scene verb (`eval` merges script/objects, `observe` returns delta-first invariants+contact lint, `checkpoint`/`rollback`/`undo`/`reset` manage O(1) snapshots, `inspect` returns wall-thickness `features`, pairwise `clearance`, and plane `section`)." })),
+            ("tx", json!({ "type": "string", "enum": ["eval", "observe", "checkpoint", "rollback", "undo", "reset", "inspect"], "description": "Transactional CoW 3D scene verb (`eval` merges script/objects, `observe` returns delta-first invariants+contact lint, `checkpoint`/`rollback`/`undo`/`reset` manage O(1) snapshots, `inspect` returns wall-thickness `features`, pairwise `clearance`, plane `section`, and optional 9-check 3D-print `dfm`)." })),
             ("checkpoint", json!({ "type": "string", "description": "Named CoW 3D checkpoint key for `tx: checkpoint|rollback`." })),
             ("strict", json!({ "type": "boolean", "description": "When true on `create_3d` transactional eval, automatically rolls back if any part violates watertight/manifold/outward-winding `MeshInvariants`." })),
             ("delete_parts", json!({ "type": "array", "items": { "type": "string" }, "description": "Optional part names to delete from a persistent `scene_id` 3D scene." })),
-            ("out", json!({ "type": "array", "items": { "type": "string" }, "description": "Fused 1-turn multi-output array for `create_3d` (e.g. `[\"hub:zstudio/quad.png\", \"hub:zstudio/model.glb\"]`): builds the scene once and exports all requested formats in one call while auto-attaching the preview image." })),
+            ("out", json!({ "type": "array", "items": { "type": "string" }, "description": "Fused 1-turn multi-output array for `create_3d` (e.g. `[\"hub:zstudio/quad.png\", \"hub:zstudio/model.glb\", \"hub:zstudio/part.3mf\", \"hub:zstudio/part.step\", \"hub:zstudio/drawing.svg\"]`): builds the scene once and exports all requested formats in one call while auto-attaching the preview image." })),
+            ("unit_scale_mm", json!({ "type": "number", "description": "Millimeters per 3D world unit for `.3mf`, `.step`, and 3D-print DFM checks (default `10.0`)." })),
+            ("dfm", json!({ "type": "boolean", "description": "Run 9-check FDM 3D-printing DFM audit (`printable`, `dimensions_mm`, `overhang_percent`, `min_wall_mm`, `warnings`) on `create_3d` `tx: inspect` or mesh exports (auto-enabled on `.3mf`)." })),
             ("target", json!({ "type": "string", "description": "Part name for `create_3d` `tx: inspect` (returns `MeshInvariants`, symmetry, wall thickness, optional `clearance` vs `other`, and optional `section` slice)." })),
             ("other", json!({ "type": "string", "description": "Second part name for exact BVH pairwise `clearance` in `create_3d` `tx: inspect`." })),
             ("section_axis", json!({ "type": "string", "enum": ["x", "y", "z"], "description": "Cross-section plane axis (`x`, `y`, or `z`) for `create_3d` `tx: inspect`." })),
@@ -133,7 +137,7 @@ impl Tool for ZStudioTool {
             ("camera", json!({ "type": "object", "description": "2D virtual camera (`pan_x`, `pan_y`, `zoom`, `rotation_deg`, `shake_amp`, `shake_freq`) for scenes/videos, or 3D camera (`projection`, `fov_deg`, `position`, `target`, `orbit_yaw_deg`, `orbit_pitch_deg`, `dolly`, `turntable_deg_per_sec`, `spline`) for `create_3d`." })),
             ("view", json!({ "type": "string", "enum": ["iso", "front", "back", "left", "right", "top", "quad", "custom"], "description": "Camera view preset for `create_3d` (`quad` renders a Sculta-style 4-view studio contact sheet)." })),
             ("shading", json!({ "type": "string", "enum": ["pbr", "path_trace", "cel_toon", "clay", "normal", "wireframe"], "description": "Shading pipeline for `create_3d` (`pbr` tiled Cook-Torrance GGX + PMREM IBL + optional hybrid BVH rays, `path_trace` 2-bounce Monte Carlo GI + À-trous denoiser, `cel_toon` cartoon+ink outlines, `clay`, `normal`, `wireframe`)." })),
-            ("export_mesh_path", json!({ "type": "string", "description": "Optional sibling `.glb`, `.obj`, or `.stl` 3D mesh export path written alongside a `create_3d` render." })),
+            ("export_mesh_path", json!({ "type": "string", "description": "Optional sibling `.glb`, `.obj`, `.stl`, `.3mf`, `.step`, or blueprint `.svg` 3D export path written alongside a `create_3d` render." })),
             ("time_sec", json!({ "type": "number", "description": "Optional evaluation timestamp in seconds for `create_3d` still renders." })),
             ("text", json!({ "type": "string", "description": "Spoken script text for standalone `synthesize_voice` (produces `.wav` + `.srt` + per-frame lip-sync `mouth_open_per_frame` without creating any dummy video)." })),
             ("model_id", json!({ "type": "string", "description": "Optional local TTS model ID for `synthesize_voice` (defaults to installed Kokoro TTS model)." })),
@@ -149,7 +153,7 @@ impl Tool for ZStudioTool {
             ("engine", json!({ "type": "string", "enum": ["auto", "pure_rust", "browser"], "description": "Execution engine for `render_html`: `auto` compiles standard HTML/CSS/Tailwind in pure Rust (~5-15ms, zero browser) and routes `<canvas>`/`<script>`/`backdrop-filter`/3D CSS/`@keyframes` through headless `zenko-browser`; `pure_rust` forces pure-Rust compilation; `browser` forces headless `zenko-browser` capture." })),
             ("duration_sec", json!({ "type": "number", "description": "Total duration in seconds for browser-captured animated `render_html` (when HTML uses JS/CSS animations instead of `<section data-scene data-duration>`)." })),
             ("output", json!({ "type": "string", "description": "Optional output path (defaults to `hub:zstudio/<slug>_<timestamp>.<ext>`). Extension infers format (`svg`, `png`, `webp`, `pdf`, `gif`, `mp4`, `webm`)." })),
-            ("format", json!({ "type": "string", "enum": ["svg", "png", "webp", "pdf", "gif", "apng", "animated_svg", "mp4", "webm", "otio", "glb", "obj", "stl", "wav"], "description": "Explicit output format (`svg`, `png`, `webp`, `pdf` for 2D stills; `glb`, `obj`, `stl`, `png`, `webp`, `mp4`, `webm`, `gif`, `apng` for `create_3d`; `wav` for `synthesize_voice`; `gif`, `apng`, `webp`, `animated_svg` for animations; `mp4`, `webm` for videos; `otio` for OpenTimelineIO)." })),
+            ("format", json!({ "type": "string", "enum": ["svg", "png", "webp", "pdf", "gif", "apng", "animated_svg", "mp4", "webm", "otio", "glb", "obj", "stl", "3mf", "step", "stp", "blueprint_svg", "blueprint", "wav"], "description": "Explicit output format (`svg`, `png`, `webp`, `pdf` for 2D stills; `glb`, `obj`, `stl`, `3mf`, `step`, `blueprint_svg`, `png`, `webp`, `mp4`, `webm`, `gif`, `apng` for `create_3d`; `wav` for `synthesize_voice`; `gif`, `apng`, `webp`, `animated_svg` for animations; `mp4`, `webm` for videos; `otio` for OpenTimelineIO)." })),
             ("encoder", json!({ "type": "string", "enum": ["auto", "pure_rust", "ffmpeg"], "description": "Video encoder mode (`auto` uses host ffmpeg when available and pure-Rust H.264 Baseline MP4 otherwise; `pure_rust` forces zero-external-dep pure-Rust MP4)." })),
             ("voiceover", json!({ "type": "boolean", "description": "Synthesize local Kokoro TTS narration audio per scene and auto-sync scene durations (gracefully falls back to silent + captions if Kokoro weights are not downloaded)." })),
             ("narration", json!({ "description": "Optional narration text (`string` for scene 0 or `string[]` mapped 1:1 to scenes) used for Kokoro TTS voiceover and/or burned captions." })),
@@ -217,7 +221,7 @@ impl Tool for ZStudioTool {
         .collect();
         ToolSpec {
             name: TOOL_ZSTUDIO.into(),
-            description: "Pure-Rust 2D/3D visual media, CAD/PBR 3D studio (`create_3d` -> PNG/WebP/Quad/MP4/GIF/GLB/OBJ/STL), HTML/CSS/Tailwind renderer, photo/video editor, Anime.js v4 motion engine (`keyframes`, `spring`/`cubic_bezier`, 2D grid `stagger`, `split_text`, `transform_group`, `camera`, `audio_envelope` lip-sync), and standalone `synthesize_voice` WAV+SRT+lip-sync generator.".into(),
+            description: "Pure-Rust 2D/3D visual media, CAD/PBR 3D studio (`create_3d` -> PNG/WebP/Quad/MP4/GIF/GLB/OBJ/STL/3MF+DFM/STEP-BRep/Blueprint-SVG), HTML/CSS/Tailwind renderer, photo/video editor, Anime.js v4 motion engine (`keyframes`, `spring`/`cubic_bezier`, 2D grid `stagger`, `split_text`, `transform_group`, `camera`, `audio_envelope` lip-sync), and standalone `synthesize_voice` WAV+SRT+lip-sync generator.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": props,
@@ -4795,6 +4799,11 @@ async fn handle_create_3d(
         .unwrap_or(DEFAULT_DECK_THEME_ID);
     let theme = resolve_theme(Some(theme_id));
     let time_sec = args.get("time_sec").and_then(Value::as_f64).unwrap_or(0.0);
+    let unit_scale_mm = args
+        .get("unit_scale_mm")
+        .and_then(Value::as_f64)
+        .unwrap_or(10.0) as f32;
+    let want_dfm = args.get("dfm").and_then(Value::as_bool).unwrap_or(false);
 
     let tx_op = args
         .get("tx")
@@ -4993,6 +5002,7 @@ async fn handle_create_3d(
                 });
                 let section = sec_axis.map(|ax| section_slice_mesh(mesh_a, ax, sec_at));
                 let lint = lint_assembly(&flat.meshes);
+                let dfm_report = want_dfm.then(|| audit_3d_print_dfm(&flat, unit_scale_mm));
                 return Ok(ToolOutput::ok(
                     json!({
                         "success": true,
@@ -5002,6 +5012,7 @@ async fn handle_create_3d(
                         "clearance": clearance,
                         "section": section,
                         "lint": lint,
+                        "dfm": dfm_report,
                     })
                     .to_string(),
                 ));
@@ -5213,26 +5224,35 @@ async fn handle_create_3d(
                 .unwrap_or("png")
                 .to_ascii_lowercase();
             let spec_i = spec.clone();
-            let (bytes, stats, mime) = tokio::task::spawn_blocking(move || match ext.as_str() {
+            let stem_i = stem.clone();
+            let (bytes, stats, mime, dfm_opt) = tokio::task::spawn_blocking(move || match ext.as_str() {
                 "glb" | "gltf" => {
                     let (b, st) = if spec_i.has_animations() {
                         export_animated_scene3d_to_glb(&spec_i, anim_dur, anim_fps, theme)?
                     } else {
                         export_scene3d_to_glb(&spec_i, time_sec, theme)?
                     };
-                    Ok::<_, ZStudioError>((b, st, "model/gltf-binary"))
+                    Ok::<_, ZStudioError>((b, st, "model/gltf-binary", None))
                 }
                 "obj" => export_scene3d_to_obj(&spec_i, time_sec, theme)
-                    .map(|(s, st)| (s.into_bytes(), st, "text/plain")),
+                    .map(|(s, st)| (s.into_bytes(), st, "text/plain", None)),
                 "stl" => export_scene3d_to_stl(&spec_i, time_sec, theme)
-                    .map(|(b, st)| (b, st, "model/stl")),
+                    .map(|(b, st)| (b, st, "model/stl", None)),
+                "3mf" => export_scene3d_to_3mf(&spec_i, time_sec, unit_scale_mm, theme)
+                    .map(|(b, st, dfm)| (b, st, "model/3mf", Some(dfm))),
+                "step" | "stp" => {
+                    export_scene3d_to_step(&spec_i, time_sec, &stem_i, unit_scale_mm, theme)
+                        .map(|(s, st)| (s.into_bytes(), st, "application/step", None))
+                }
+                "svg" => export_scene3d_to_blueprint_svg(&spec_i, time_sec, &stem_i, theme)
+                    .map(|(s, st)| (s.into_bytes(), st, "image/svg+xml", None)),
                 "webp" => {
                     let (rgba, st) = render_scene3d_to_rgba8(&spec_i, width, height, time_sec, theme)?;
                     let wb = encode_rgba8_to_webp(width, height, &rgba)?;
-                    Ok((wb, st, "image/webp"))
+                    Ok((wb, st, "image/webp", None))
                 }
                 _ => render_scene3d_to_png(&spec_i, width, height, time_sec, theme)
-                    .map(|(b, st)| (b, st, "image/png")),
+                    .map(|(b, st)| (b, st, "image/png", None)),
             })
             .await
             .map_err(|e| ZStudioError::render(format!("fused 3D export worker failed: {e}")))??;
@@ -5252,12 +5272,18 @@ async fn handle_create_3d(
             }
             total_bytes += bytes.len();
             last_stats = Some(stats);
-            results.push(json!({
+            let mut entry = json!({
                 "output": display,
                 "vault_path": vault_ref,
                 "mime_type": mime,
                 "bytes": bytes.len(),
-            }));
+            });
+            if let Some(dfm) = dfm_opt
+                && let Some(obj) = entry.as_object_mut()
+            {
+                obj.insert("dfm".into(), json!(dfm));
+            }
+            results.push(entry);
         }
 
         let attach_preview = args
@@ -5307,14 +5333,18 @@ async fn handle_create_3d(
             }
         });
 
-    // 1. Direct 3D Mesh / CAD Export (`glb`, `obj`, `stl`)
+    // 1. Direct 3D Mesh / CAD / Blueprint Export (`glb`, `obj`, `stl`, `3mf`, `step`, `blueprint_svg`)
     if let Some(mesh_fmt) = match inferred_ext.as_str() {
         "glb" | "gltf" => Some(Export3DFormat::Glb),
         "obj" => Some(Export3DFormat::Obj),
         "stl" => Some(Export3DFormat::Stl),
+        "3mf" | "three_mf" => Some(Export3DFormat::ThreeMf),
+        "step" | "stp" => Some(Export3DFormat::Step),
+        "blueprint" | "blueprint_svg" | "svg" => Some(Export3DFormat::BlueprintSvg),
         _ => None,
     } {
         let spec_c = spec.clone();
+        let stem_c = stem.clone();
         let anim_dur = args
             .get("duration_sec")
             .and_then(Value::as_f64)
@@ -5324,22 +5354,42 @@ async fn handle_create_3d(
             .and_then(Value::as_u64)
             .map(|v| (v as u16).clamp(12, 30))
             .unwrap_or(24);
-        let (bytes, stats, ext, mime) = tokio::task::spawn_blocking(move || match mesh_fmt {
+        let (bytes, stats, ext, mime, dfm_opt) = tokio::task::spawn_blocking(move || match mesh_fmt {
             Export3DFormat::Glb => {
                 let (b, st) = if spec_c.has_animations() {
                     export_animated_scene3d_to_glb(&spec_c, anim_dur, anim_fps, theme)?
                 } else {
                     export_scene3d_to_glb(&spec_c, time_sec, theme)?
                 };
-                Ok::<_, ZStudioError>((b, st, "glb", "model/gltf-binary"))
+                let dfm = want_dfm
+                    .then(|| flatten_scene3d_public(&spec_c, time_sec, theme).ok())
+                    .flatten()
+                    .map(|f| audit_3d_print_dfm(&f, unit_scale_mm));
+                Ok::<_, ZStudioError>((b, st, "glb", "model/gltf-binary", dfm))
             }
             Export3DFormat::Obj => {
                 let (s, st) = export_scene3d_to_obj(&spec_c, time_sec, theme)?;
-                Ok::<_, ZStudioError>((s.into_bytes(), st, "obj", "text/plain"))
+                Ok::<_, ZStudioError>((s.into_bytes(), st, "obj", "text/plain", None))
             }
             Export3DFormat::Stl => {
                 let (b, st) = export_scene3d_to_stl(&spec_c, time_sec, theme)?;
-                Ok::<_, ZStudioError>((b, st, "stl", "model/stl"))
+                let dfm = want_dfm
+                    .then(|| flatten_scene3d_public(&spec_c, time_sec, theme).ok())
+                    .flatten()
+                    .map(|f| audit_3d_print_dfm(&f, unit_scale_mm));
+                Ok::<_, ZStudioError>((b, st, "stl", "model/stl", dfm))
+            }
+            Export3DFormat::ThreeMf => {
+                let (b, st, dfm) = export_scene3d_to_3mf(&spec_c, time_sec, unit_scale_mm, theme)?;
+                Ok::<_, ZStudioError>((b, st, "3mf", "model/3mf", Some(dfm)))
+            }
+            Export3DFormat::Step => {
+                let (s, st) = export_scene3d_to_step(&spec_c, time_sec, &stem_c, unit_scale_mm, theme)?;
+                Ok::<_, ZStudioError>((s.into_bytes(), st, "step", "application/step", None))
+            }
+            Export3DFormat::BlueprintSvg => {
+                let (s, st) = export_scene3d_to_blueprint_svg(&spec_c, time_sec, &stem_c, theme)?;
+                Ok::<_, ZStudioError>((s.into_bytes(), st, "svg", "image/svg+xml", None))
             }
         })
         .await
@@ -5363,7 +5413,7 @@ async fn handle_create_3d(
         let vault_ref = write_output_with_vault(ctx, args, &out_path, &bytes).await?;
         let display_out =
             format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
-        let payload = json!({
+        let mut payload_val = json!({
             "success": true,
             "action": "create_3d",
             "output": display_out,
@@ -5372,9 +5422,13 @@ async fn handle_create_3d(
             "mime_type": mime,
             "stats": stats,
             "bytes": bytes.len(),
-        })
-        .to_string();
-        let mut out = ToolOutput::ok(payload);
+        });
+        if let Some(dfm) = dfm_opt
+            && let Some(obj) = payload_val.as_object_mut()
+        {
+            obj.insert("dfm".into(), json!(dfm));
+        }
+        let mut out = ToolOutput::ok(payload_val.to_string());
         out.metadata = Some(json!({
             "path": out_path.display().to_string(),
             "hub_path": vault_ref,
@@ -5398,6 +5452,7 @@ async fn handle_create_3d(
             .unwrap_or("glb")
             .to_ascii_lowercase();
         let spec_m = spec.clone();
+        let stem_m = stem.clone();
         let m_dur = args
             .get("duration_sec")
             .and_then(Value::as_f64)
@@ -5410,6 +5465,13 @@ async fn handle_create_3d(
         let m_bytes = tokio::task::spawn_blocking(move || match m_ext.as_str() {
             "obj" => export_scene3d_to_obj(&spec_m, time_sec, theme).map(|(s, _)| s.into_bytes()),
             "stl" => export_scene3d_to_stl(&spec_m, time_sec, theme).map(|(b, _)| b),
+            "3mf" => export_scene3d_to_3mf(&spec_m, time_sec, unit_scale_mm, theme).map(|(b, _, _)| b),
+            "step" | "stp" => {
+                export_scene3d_to_step(&spec_m, time_sec, &stem_m, unit_scale_mm, theme)
+                    .map(|(s, _)| s.into_bytes())
+            }
+            "svg" => export_scene3d_to_blueprint_svg(&spec_m, time_sec, &stem_m, theme)
+                .map(|(s, _)| s.into_bytes()),
             _ => {
                 if spec_m.has_animations() {
                     export_animated_scene3d_to_glb(&spec_m, m_dur, m_fps, theme).map(|(b, _)| b)
