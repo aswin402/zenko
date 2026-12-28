@@ -192,7 +192,7 @@ const STUDIO_DEMO_TABS: readonly GlobalPreviewItem[] = [
       '',
       'A unified multi-tab preview sidebar for 3D models, live websites, documents, spreadsheets, Markdown, code, and media.',
       '',
-      '- Live **WebGL2 3D Preview** (`.glb`, `.obj`, `.stl`) with PBR, Clay & Wireframe',
+      '- Live **WebGL2 3D Preview** (`.glb`, `.gltf`, `.obj`, `.stl`, `.3mf`) with GGX PBR, PMREM IBL & Wireframe',
       '- Instant pure-Rust **PDF, PPTX & DOCX** continuous scroll',
       '- Full-screen expansion powered directly by **ZBrowser**',
     ].join('\n'),

@@ -492,6 +492,7 @@ pub const DOCUMENT_MIME_TYPES: &[(&str, &str)] = &[
     ("gltf", "model/gltf+json"),
     ("obj", "model/obj"),
     ("stl", "model/stl"),
+    ("3mf", "model/3mf"),
 ];
 
 pub fn lookup_document_mime(ext: &str) -> &'static str {

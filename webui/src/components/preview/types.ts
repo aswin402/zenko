@@ -179,7 +179,7 @@ const DOCUMENT_EXTS: ReadonlySet<string> = new Set([
 ])
 const IMAGE_EXTS: ReadonlySet<string> = new Set(['png', 'jpg', 'jpeg', 'webp', 'svg', 'gif', 'apng'])
 const VIDEO_EXTS: ReadonlySet<string> = new Set(['mp4', 'm4v', 'webm', 'mov'])
-const MODEL3D_EXTS: ReadonlySet<string> = new Set(['glb', 'gltf', 'obj', 'stl'])
+const MODEL3D_EXTS: ReadonlySet<string> = new Set(['glb', 'gltf', 'obj', 'stl', '3mf'])
 const MEDIA_EXTS: ReadonlySet<string> = new Set([...IMAGE_EXTS, ...VIDEO_EXTS])
 const CODE_AND_MD_EXTS: ReadonlySet<string> = new Set([
   'md',
@@ -214,7 +214,7 @@ export const PREVIEW_CATEGORY_REGISTRY: readonly PreviewCategoryDescriptor[] = [
     id: 'model3d',
     label: '3D Preview',
     shortLabel: '3D',
-    description: 'Inspect interactive .glb, .gltf, .obj & .stl meshes with WebGL2 PBR, Clay & Wireframe.',
+    description: 'Inspect interactive .glb, .gltf, .obj, .stl & .3mf meshes with WebGL2 GGX PBR, PMREM IBL & topology views.',
     placeholder: 'Filter 3D meshes or enter path (hub:zstudio/model.glb)…',
     iconKey: 'box',
     exts: MODEL3D_EXTS,

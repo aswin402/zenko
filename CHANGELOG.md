@@ -4,6 +4,19 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.341] - 2026-12-28
+
+Shipped **Phase 2 of the Three.js-grade 3D upgrade**: rebuilt Zenko's zero-dependency WebGL2 3D Preview Inspector (`ZenkoModel3DViewer`) into a modular Cook-Torrance GGX + PMREM IBL studio viewer supporting full glTF 2.0 `KHR_materials_*`, `.gltf` JSON, ASCII & binary `.stl`, multi-group `.obj`, and pure-TypeScript `.3mf` CAD preview (~31 kB gzipped, zero `three` npm dependency).
+
+### Modular WebGL2 Cook-Torrance GGX PBR & PMREM IBL Engine (`webui/src/components/preview/model3d/`)
+- **Cook-Torrance GGX + Multi-Scattering + Procedural PMREM (`shaders.ts`, `envmap.ts`, `renderer.ts`):** Upgraded Blinn-Phong shading to full GLSL ES 3.00 Cook-Torrance GGX with Karis BRDF + Fdez-Agüera multi-scattering energy conservation, 6 procedural 5-mip RGBM-encoded PMREM cubemap environments (`Studio Room`, `Daylight Sky`, `Golden Hour`, `Obsidian Rim`, `High-Key Sweep`, `Matte Void`), TBN tangent-space normal mapping (`TANGENT` + MikkTSpace generator), `COLOR_0` vertex colors, and glTF `KHR_materials_*` extensions (`clearcoat` + base attenuation, `transmission` + Beer-Lambert volume + chromatic `dispersion`, `sheen`, `iridescence`, `anisotropy`, `specular`, `ior`, `emissiveStrength`, `unlit`), plus exact Khronos `PBR Neutral`, Troy Sobotka `AgX`, and `ACES` tone mappers with IGN 8-bit dithering.
+- **Depth-Sorted Transparency & Studio Stage:** Split opaque/mask and back-to-front depth-sorted `BLEND` passes (`depthMask(false)`), added anti-aliased `fwidth` studio floor grid + radial elliptical Contact Shadow grounded beneath `boundsMin.y`, and polygon-offset Shaded + Wireframe overlay.
+- **Complete 3D Format Parsers (`parsers.ts`, `math.ts`):** Fixed `.gltf` JSON loading (base64 data-URI + relative resource resolution), added ASCII `.stl` support, multi-group (`o`/`g`) + `vt`/`vn` + negative-index `.obj` parsing, pure-TS `.3mf` OPC ZIP parsing via native `DecompressionStream('deflate-raw')` + `DOMParser` (Z-up→Y-up), and exact cubic Hermite `CUBICSPLINE` + quaternion SLERP glTF animation evaluation.
+
+### Studio Inspector HUD, ViewCube, Raycast Picking & Backend `.3mf` MIME (`ZenkoModel3DViewer.tsx`, `ViewCube.tsx`, `types.ts`, `crates/zenko-zcraft/src/constants.rs`, `crates/zenko-webui/src/api/zcraft.rs`)
+- **Three.js-Grade Studio Controls:** Added damped Orbit / Pan / Multi-Touch Pinch controls, 7 inspection modes (`PBR`, `Clay`, `Wire+`, `Wire`, `Normal`, `Matcap`, `UV Checker`), Perspective/Orthographic toggle + 7 camera view presets (`1`–`7`, `R`, `O`, `G`, `W`, `Space`), interactive SVG orientation `ViewCube`, Möller–Trumbore raycast click-to-pick + collapsible Scene Inspector drawer (dimensions `W×H×D`, material badges, per-part visibility toggles), multi-clip animation scrubber + speed selector, and 1-click PNG viewport snapshot — all strictly inheriting Zenko's 60/30/10 theme tokens.
+- **Inline `.3mf` Preview Plumbing:** Registered `("3mf", "model/3mf")` in `DOCUMENT_MIME_TYPES`, added `"3mf"` to `ZCRAFT_OPENABLE_EXTS` and `MODEL3D_EXTS`.
+
 ## [0.1.340] - 2026-12-28
 
 Shipped **Phase 1 of the Three.js r180+ PBR, Lighting, IBL & Cinema PostFX upgrade** for Zenko's pure-Rust 3D engine (`zenko-zstudio`), achieving physical material & lighting parity with Three.js `MeshPhysicalMaterial`, `PMREMGenerator`, `RectAreaLight` (LTC), `ShadowMaterial`, `GTAOPass`, `UnrealBloomPass`, and Khronos PBR Neutral / AgX color management.
