@@ -256,3 +256,22 @@ pub const DEFAULT_BLOOM_THRESHOLD: f32 = 0.95;
 pub const DEFAULT_PATH_TRACE_SPP: u16 = 8;
 pub const DEFAULT_IRIDESCENCE_IOR: f32 = 1.3;
 pub const DEFAULT_IRIDESCENCE_THICKNESS_NM: f32 = 360.0;
+
+/// Phase 2 ZStudio-Pipe DSL, CoW Scene Session, and Geometry QA bounds (single source of truth).
+pub const MAX_DSL_SOURCE_BYTES: usize = 65_536;
+pub const MAX_DSL_TOKENS: usize = 16_384;
+pub const MAX_DSL_AST_DEPTH: usize = 48;
+pub const MAX_DSL_EVAL_STEPS: usize = 32_768;
+pub const MAX_DSL_LOOP_ITEMS: usize = 256;
+pub const MAX_DSL_MACRO_DEPTH: usize = 16;
+
+pub const MAX_3D_SESSION_SCENES: usize = 16;
+pub const MAX_3D_UNDO_DEPTH: usize = 24;
+pub const MAX_3D_FUSED_OUTPUTS: usize = 6;
+
+/// Welding & assembly contact-graph physical tolerances.
+pub const INVARIANT_WELD_EPS: f64 = 1e-4;
+pub const ASSEMBLY_PENETRATION_TOL: f32 = -0.025;
+pub const ASSEMBLY_CONTACT_TOL: f32 = 0.035;
+pub const ASSEMBLY_NEAR_GAP_TOL: f32 = 0.25;
+pub const FEATURE_WALL_SAMPLE_LIMIT: usize = 128;

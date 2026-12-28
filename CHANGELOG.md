@@ -4,6 +4,21 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.338] - 2026-12-28
+
+Shipped **Phase 2 of the Sculta-inspired ZStudio 3D upgrade**: compact parametric `ZStudio-Pipe` 3D DSL (`script`), CoW `Arc` transactional 3D scene editing (`scene_id` / `tx`), zero-HashMap topological `MeshInvariants` + spatial CAD fact sheets (`features`/`clearance`/`section`) + Layer-A Assembly Contact-Graph lint, and fused 1-turn multi-output `out: [...]` exports.
+
+### Parametric `ZStudio-Pipe` 3D DSL (`crates/zenko-zstudio/src/engine3d/dsl.rs`, `mod.rs`)
+- **Zero-Regex Byte-Level Lexer, Recursive-Descent Parser & Bounded Evaluator (`dsl.rs`):** Added compact pipe-syntax 3D modeling (`script`) supporting `def` macros with default args, `[expr for i in range(n)]` list comprehensions, private `_tmp` bindings, `mirror("x"|"y"|"z")` (with automatic negative-determinant CCW triangle index flipping in `mod.rs` so mirrored solids stay outward-wound), relational placement (`on(base)`, `align(axis, min|center|max, val)`), CSG `union`/`cut`/`intersect`, full physical `mat(...)`, rigged `pivot`/`sway`/`spin`/`bob`/`kf`/`anim_part`, and scene directives (`env`, `camera`, `view`, `shading`, `ground`, `fog`, `post`) — cutting 3D authoring output tokens by 5×–15×.
+
+### Zero-HashMap `MeshInvariants`, Spatial CAD Fact Sheets & Contact-Graph Lint (`crates/zenko-zstudio/src/engine3d/invariants.rs`)
+- **O(N log N) X-Sorted Sweep Vertex Welding + Sorted Half-Edge & DSU Invariants:** Computes watertightness (`WT`), open boundaries (`B`), non-manifold/flipped edges (`NM`), Euler characteristic, genus, connected components, `f64` signed volume, surface area, and compactness with zero `HashMap` allocations.
+- **Spatial Queries & Zero-Noise Assembly Lint:** Added `analyze_part_features` (XYZ symmetry + double-sided inward BVH raycast wall-thickness stats), `compute_part_clearance` (`Intersecting`/`Contact`/`NearGap`/`Disjoint`), `section_slice_mesh` (exact axis-plane closed loop count, perimeter & shoelace cross-sectional area), and `lint_assembly` (emitting zero extra tokens on clean builds).
+
+### CoW `Arc` Transactional 3D Scene & Fused Multi-Output Export (`crates/zenko-zstudio/src/engine3d/session.rs`, `crates/zenko-tools/src/zstudio_tool.rs`, `crates/zenko-core/src/constants.rs`)
+- **Session-Scoped Transactional `Scene3DSessionStore` (`session.rs`):** Added O(1) `Arc<Object3D>` CoW `checkpoint`/`rollback`/`undo`/`reset`, strict invariant gate auto-rollback (`strict: true`), delta-first `observe()` collapsing unchanged parts, and bounded LRU session eviction (`MAX_3D_SESSION_SCENES = 16`).
+- **Fused 1-Turn `out: [...]` Exports (`zstudio_tool.rs`):** `zstudio(action="create_3d", out=["hub:zstudio/quad.png", "hub:zstudio/model.glb"])` builds once and exports multiple formats in one tool call while auto-attaching the rendered preview image for multimodal visual QA.
+
 ## [0.1.337] - 2026-12-28
 
 Resolved all systemic 3D rendering, rigging/animation, visual QA, KV-cache compaction, `$HOME` output routing, and bare-`$HOME` checkpoint bugs surfaced in **session `01MAXHMJ2HZ1D350Y6JR83KYRB`** (Phase 1 of the Sculta-inspired ZStudio 3D upgrade).

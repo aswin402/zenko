@@ -14,18 +14,28 @@
 
 pub(crate) mod bvh;
 pub mod constants;
+pub mod dsl;
 pub mod environment;
 pub mod geometry;
+pub mod invariants;
 pub(crate) mod io;
 pub mod math;
 pub(crate) mod postfx;
 pub(crate) mod raster;
 pub mod sdf;
+pub mod session;
 
+pub use dsl::{CompiledDsl3D, compile_zstudio_dsl};
 pub use environment::{Environment3DSpec, EnvironmentPreset3D};
+pub use invariants::{
+    AssemblyContactKind, AssemblyLintReport, MeshInvariants, PairClearanceReport,
+    PartFeatureReport, SectionSliceReport, SymmetryReport, WallThicknessStats,
+    analyze_part_features, compute_part_clearance, lint_assembly, section_slice_mesh,
+};
 pub use io::{import_glb_bytes, import_obj_str, import_stl_bytes};
 pub use math::{Mat4, Vec2, Vec3, eval_catmull_rom_3d};
 pub use sdf::{BooleanOp3D, SdfNode3D};
+pub use session::{Scene3DObserveDelta, Scene3DSessionStore, Scene3DTxOp, TransactionalScene3D};
 
 use crate::constants::{MAX_CANVAS_DIM, MAX_CANVAS_PIXELS, MIN_CANVAS_DIM, Rgba8};
 use crate::error::{ZStudioError, ZStudioResult};
@@ -974,7 +984,7 @@ pub fn solve_fabrik_chain_3d(
 // ============================================================================
 
 #[derive(Debug, Clone)]
-pub(crate) struct ResolvedMaterial3D {
+pub struct ResolvedMaterial3D {
     pub base_color: Vec3,
     pub secondary_color: Vec3,
     pub metallic: f32,
@@ -1005,14 +1015,14 @@ pub(crate) struct ResolvedMaterial3D {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct WorldMesh {
+pub struct WorldMesh {
     pub name: String,
     pub vertices: Vec<Vertex3D>,
     pub indices: Vec<[u32; 3]>,
     pub material: ResolvedMaterial3D,
 }
 
-pub(crate) struct FlattenedScene3D {
+pub struct FlattenedScene3D {
     pub meshes: Vec<WorldMesh>,
     pub bounds_min: Vec3,
     pub bounds_max: Vec3,
@@ -1139,6 +1149,46 @@ fn resolve_material(mat: &Material3D, theme: &DocumentTheme) -> ResolvedMaterial
         bump_strength: mat.bump_strength.clamp(0.0, 2.0),
         triplanar: mat.triplanar,
     }
+}
+
+/// Evaluates the exact world-space AABB `(min, max)` of a single `Object3D` tree at `t = 0.0`
+/// (used by `ZStudio-Pipe` relational placement stages `on(...)` and `align(...)`).
+pub(crate) fn flatten_object_aabb_t0(obj: &Object3D) -> Option<(Vec3, Vec3)> {
+    let theme = zenko_zcraft::constants::resolve_theme(None);
+    let mut meshes = Vec::new();
+    let mut tv = 0usize;
+    let mut tt = 0usize;
+    let mut bmin = Vec3::splat(f32::INFINITY);
+    let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+    flatten_object_recursive(
+        obj,
+        Mat4::IDENTITY,
+        0.0,
+        &[],
+        theme,
+        0,
+        "aabb_probe",
+        &mut meshes,
+        &mut tv,
+        &mut tt,
+        &mut bmin,
+        &mut bmax,
+    )
+    .ok()?;
+    if bmin.x.is_finite() && bmax.x.is_finite() {
+        Some((bmin, bmax))
+    } else {
+        None
+    }
+}
+
+/// Evaluates `flatten_scene3d` publicly for QA inspection, spatial feature sheets & contact linting.
+pub fn flatten_scene3d_public(
+    spec: &Scene3DSpec,
+    time_sec: f64,
+    theme: &DocumentTheme,
+) -> ZStudioResult<FlattenedScene3D> {
+    flatten_scene3d(spec, time_sec, theme)
 }
 
 fn flatten_scene3d(
@@ -1448,6 +1498,7 @@ fn flatten_object_recursive(
                 };
                 let (part_anim_m, _) = eval_part_animations_matrix(&part_name, part_anims, t);
                 let final_m = world_m.mul(part_anim_m);
+                let flip_winding = matrix_has_negative_det(final_m);
                 let mut world_verts = Vec::with_capacity(part.mesh.vertices.len());
                 for v in &part.mesh.vertices {
                     let wp = final_m.transform_point(v.pos);
@@ -1460,12 +1511,21 @@ fn flatten_object_recursive(
                         uv: v.uv,
                     });
                 }
+                let indices = if flip_winding {
+                    part.mesh
+                        .indices
+                        .iter()
+                        .map(|&[a, b, c]| [a, c, b])
+                        .collect()
+                } else {
+                    part.mesh.indices.clone()
+                };
                 *total_verts += world_verts.len();
-                *total_tris += part.mesh.indices.len();
+                *total_tris += indices.len();
                 out_meshes.push(WorldMesh {
                     name: part_name,
                     vertices: world_verts,
-                    indices: part.mesh.indices.clone(),
+                    indices,
                     material: part.material.clone().unwrap_or_else(|| mat.clone()),
                 });
             }
@@ -1482,6 +1542,7 @@ fn flatten_object_recursive(
             };
             let (part_anim_m, _) = eval_part_animations_matrix(&mesh_name, part_anims, t);
             let final_m = world_m.mul(part_anim_m);
+            let flip_winding = matrix_has_negative_det(final_m);
             let mut world_verts = Vec::with_capacity(raw.vertices.len());
             for v in &raw.vertices {
                 let wp = final_m.transform_point(v.pos);
@@ -1494,12 +1555,17 @@ fn flatten_object_recursive(
                     uv: v.uv,
                 });
             }
+            let indices = if flip_winding {
+                raw.indices.iter().map(|&[a, b, c]| [a, c, b]).collect()
+            } else {
+                raw.indices.clone()
+            };
             *total_verts += world_verts.len();
-            *total_tris += raw.indices.len();
+            *total_tris += indices.len();
             out_meshes.push(WorldMesh {
                 name: mesh_name,
                 vertices: world_verts,
-                indices: raw.indices.clone(),
+                indices,
                 material: mat.clone(),
             });
         }
@@ -2229,6 +2295,7 @@ pub fn export_animated_scene3d_to_glb(
                 emit_scale,
             });
         } else {
+            let flip_winding = matrix_has_negative_det(m0);
             for v in &part.raw.vertices {
                 let wp = m0.transform_point(v.pos);
                 let wn = m0.transform_normal(v.normal);
@@ -2241,6 +2308,20 @@ pub fn export_animated_scene3d_to_glb(
                 });
             }
             rest_trs.push(None);
+            let indices = if flip_winding {
+                part.raw.indices.iter().map(|&[a, b, c]| [a, c, b]).collect()
+            } else {
+                part.raw.indices
+            };
+            total_verts += out_verts.len();
+            total_mesh_tris += indices.len();
+            meshes.push(WorldMesh {
+                name: part.name,
+                vertices: out_verts,
+                indices,
+                material: part.material,
+            });
+            continue;
         }
 
         total_verts += out_verts.len();
@@ -2456,6 +2537,14 @@ fn default_text3d_bevel() -> f32 {
 }
 fn default_scale_arr() -> [f32; 3] {
     [1.0, 1.0, 1.0]
+}
+
+#[inline]
+fn matrix_has_negative_det(m: Mat4) -> bool {
+    let c0 = Vec3::new(m.m[0][0], m.m[0][1], m.m[0][2]);
+    let c1 = Vec3::new(m.m[1][0], m.m[1][1], m.m[1][2]);
+    let c2 = Vec3::new(m.m[2][0], m.m[2][1], m.m[2][2]);
+    c0.cross(c1).dot(c2) < 0.0
 }
 
 #[cfg(test)]
@@ -2738,5 +2827,112 @@ mod tests {
         assert_eq!(anims.len(), 1);
         let channels = anims[0]["channels"].as_array().expect("channels missing");
         assert!(channels.len() >= 6, "expected translation+rotation channels for all 3 animated nodes");
+    }
+
+    #[test]
+    fn phase2_mesh_invariants_features_section_clearance_and_assembly_lint() {
+        let theme = resolve_theme(None);
+        // Build two cleanly seated cubes (`top` seated right on `base`)
+        let script = r##"
+base = box(2.0, 1.0, 2.0) | at(0, 0.5, 0) | mat(color="#202026")
+top = box(1.0, 1.0, 1.0) | on(base) | mat(color="#ea5829")
+"##;
+        let compiled = compile_zstudio_dsl(script, &std::collections::BTreeMap::new()).unwrap();
+        let spec = compiled.into_scene_spec(Scene3DSpec::default());
+        let flat = flatten_scene3d(&spec, 0.0, theme).unwrap();
+        assert_eq!(flat.meshes.len(), 2);
+
+        // 1. Exact zero-HashMap topological invariants on welded split-normal cube
+        let inv_base = MeshInvariants::compute_for_world_mesh(&flat.meshes[0]);
+        assert!(inv_base.watertight, "box must be watertight: {inv_base:?}");
+        assert!(inv_base.outward_oriented);
+        assert_eq!(inv_base.welded_vertices, 8);
+        assert_eq!(inv_base.triangles, 12);
+        assert_eq!(inv_base.euler, 2);
+        assert_eq!(inv_base.genus, 0);
+        assert!((inv_base.signed_volume - 4.0).abs() < 1e-3);
+
+        // 2. Spatial CAD feature report (symmetry + raycast wall thickness)
+        let feat = analyze_part_features(&flat.meshes[0]);
+        assert!(feat.symmetry.x_plane > 0.95);
+        let wt = feat.wall_thickness.expect("wall thickness stats");
+        assert!(wt.min > 0.9 && wt.min < 1.1, "expected 1.0 min wall, got {}", wt.min);
+
+        // 3. Exact 2D horizontal cross-section slice at y = 0.5 (2.0 x 2.0 = area 4.0, 1 closed loop)
+        let sec = section_slice_mesh(&flat.meshes[0], Axis3D::Y, 0.5);
+        assert_eq!(sec.closed_loops, 1);
+        assert!((sec.cross_section_area - 4.0).abs() < 0.05, "area={}", sec.cross_section_area);
+
+        // 4. Pairwise clearance & zero-warning Layer-A contact-graph lint
+        let clr = compute_part_clearance(&flat.meshes[0], &flat.meshes[1]);
+        assert_eq!(clr.status, AssemblyContactKind::Contact, "clearance={clr:?}");
+        let lint = lint_assembly(&flat.meshes);
+        assert!(lint.passed);
+        assert!(lint.all_watertight);
+        assert_eq!(lint.disconnected_islands, 0);
+        assert!(lint.warnings.is_empty(), "clean assembly must emit 0 warnings: {:?}", lint.warnings);
+    }
+
+    #[test]
+    fn phase2_zstudio_pipe_dsl_macros_comprehensions_mirror_and_cow_transactions() {
+        let theme = resolve_theme(None);
+        let script = r##"
+# Parametric butterfly-style mirrored assembly + macro + list comprehension
+def spot(x, y): sphere(0.08, seg=10, rings=8) | at(x, y, 0.05) | mat(color="#ffd98a")
+_pts = [[0.06, -0.2], [1.4, -0.1], [2.2, 1.4], [0.9, 1.2]]
+wing = extrude(_pts, 0.08) | mat(color="#ea5829", rough=0.45) | pivot(0.06, 0.2, 0.0) | sway(0, 40, 0, freq=4.0) | mirror("x")
+dots = [spot(0.6 + i * 0.35, 0.3 + i * 0.2) for i in range(4)] | mirror("x")
+body = capsule(0.12, 0.8) | mat(color="#181216", rough=0.6)
+env("studio", intensity=1.1)
+view("quad")
+"##;
+        let store = Scene3DSessionStore::new();
+        let lint = store
+            .with_scene("sess::butterfly", |sc| {
+                let compiled = compile_zstudio_dsl(script, &sc.owned_parts_map())?;
+                sc.apply_update(Some(compiled), None, &[], true, theme)
+            })
+            .unwrap();
+        assert!(lint.passed, "strict mirrored DSL assembly failed lint: {:?}", lint.warnings);
+
+        // Verify mirrored wings stay strictly outward-wound (positive volume, zero culling!)
+        let spec = store.with_scene("sess::butterfly", |sc| Ok(sc.to_scene_spec())).unwrap();
+        assert!(spec.has_animations());
+        assert_eq!(spec.view, ViewPreset3D::Quad);
+        let flat = flatten_scene3d(&spec, 0.0, theme).unwrap();
+        assert!(flat.meshes.len() >= 11, "expected 2 wings + 8 dots + 1 body, got {}", flat.meshes.len());
+        for m in &flat.meshes {
+            let inv = MeshInvariants::compute_for_world_mesh(m);
+            assert!(
+                inv.outward_oriented,
+                "mirrored part `{}` must stay outward-wound (vol={})",
+                m.name, inv.signed_volume
+            );
+        }
+
+        // Verify delta-first observe() + O(1) checkpoint -> mutate -> rollback -> undo
+        let obs1 = store.with_scene("sess::butterfly", |sc| sc.observe(theme)).unwrap();
+        assert_eq!(obs1.created.len(), 3);
+        assert_eq!(obs1.unchanged_count, 0);
+
+        store
+            .with_scene("sess::butterfly", |sc| {
+                sc.checkpoint("clean_v1");
+                let add = compile_zstudio_dsl("antenna = cyl(0.03, 0.5) | at(0, 0.8, 0)", &sc.owned_parts_map())?;
+                sc.apply_update(Some(add), None, &[], true, theme)?;
+                Ok(())
+            })
+            .unwrap();
+
+        let obs2 = store.with_scene("sess::butterfly", |sc| sc.observe(theme)).unwrap();
+        assert_eq!(obs2.created, vec!["antenna".to_string()]);
+        assert_eq!(obs2.unchanged_count, 3);
+
+        store
+            .with_scene("sess::butterfly", |sc| sc.rollback("clean_v1"))
+            .unwrap();
+        let obs3 = store.with_scene("sess::butterfly", |sc| sc.observe(theme)).unwrap();
+        assert_eq!(obs3.deleted, vec!["antenna".to_string()]);
+        assert_eq!(obs3.total_parts, 3);
     }
 }

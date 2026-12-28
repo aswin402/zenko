@@ -35,41 +35,47 @@ use zenko_zcraft::constants::{
     DEFAULT_DECK_THEME_ID, DOCUMENT_THEMES, MAX_DOC_FILE_BYTES, resolve_theme,
 };
 use zenko_zstudio::{
-    AudioEnvelopeCurve, BLEND_MODE_NAMES, BlendMode, BrandKitSpec, CANVAS_PRESETS, CaptionStyle,
-    DEFAULT_STUDIO_AUDIO_RATE, DIAGRAM_KIND_NAMES, DeckToVideoOptions, DiagramSpec,
+    AudioEnvelopeCurve, Axis3D, BLEND_MODE_NAMES, BlendMode, BrandKitSpec, CANVAS_PRESETS,
+    CaptionStyle, DEFAULT_STUDIO_AUDIO_RATE, DIAGRAM_KIND_NAMES, DeckToVideoOptions, DiagramSpec,
     Export3DFormat, HtmlCompileOptions, HtmlRenderEngineMode, MAX_ANIM_FRAMES, NleClip,
     NleColorGrade, NleEditSpec, NleOverlay, PHOTO_LUT_PRESETS, PhotoOp, ProjectPatchOp,
     SOUNDTRACK_KINDS, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS, STUDIO_RECIPES, STUDIO_TEMPLATES,
-    STUDIO_VIDEO_FORMATS, SafeZoneProfile, Scene3DSpec, SceneTransitionKind, SfxEvent, SfxKind,
-    SoundtrackKind, StudioAnimFormat, StudioCanvasSpec, StudioImageFormat, StudioMotionSpec,
-    StudioProjectFile, StudioProjectPayload, StudioVideoFormat, VideoEncoderMode, ZStudioError,
+    STUDIO_VIDEO_FORMATS, SafeZoneProfile, Scene3DSessionStore, Scene3DSpec, Scene3DTxOp,
+    SceneTransitionKind, SfxEvent, SfxKind, SoundtrackKind, StudioAnimFormat, StudioCanvasSpec,
+    StudioImageFormat, StudioMotionSpec, StudioProjectFile, StudioProjectPayload,
+    StudioVideoFormat, VideoEncoderMode, ZStudioError, analyze_part_features,
     analyze_reference_gif_bytes, analyze_reference_rgba_sequence, analyze_wav_audio,
     apply_brand_kit_to_motion, apply_photo_pipeline, apply_project_patches, compare_png_renders,
     compile_html_to_canvas, compile_html_to_motion, compile_markdown_to_motion_spec,
     compile_pdf_to_motion_spec, compile_pptx_to_motion_spec, compile_studio_recipe,
-    compile_studio_template, compile_website_to_motion_spec, compose_pixmaps_contact_sheet_png,
-    concat_scene_wav_tracks, decode_image_rgba, decode_png_to_rgba8, decode_wav_mono_f32,
-    detect_browser_required_features, encode_pixmaps_to_animated_webp, encode_pixmaps_to_apng,
-    encode_pixmaps_to_gif, encode_pixmaps_to_video, encode_rgba8_to_webp,
-    export_animated_scene3d_to_glb, export_motion_to_otio_json, export_nle_to_otio_json,
-    export_scene3d_to_glb, export_scene3d_to_obj, export_scene3d_to_stl,
-    extract_brand_from_html_or_css, ffmpeg_is_available, html_has_scene_blocks, inspect_project,
-    list_studio_recipes, list_studio_templates, mix_voice_bgm_and_sfx, parse_srt, parse_vtt,
-    reflow_motion_spec_for_preset, render_motion_storyboard_with_safe_zone, render_nle_edit,
-    render_scene3d_to_pixmap, render_scene3d_to_png, render_scene3d_to_rgba8,
+    compile_studio_template, compile_website_to_motion_spec, compile_zstudio_dsl,
+    compose_pixmaps_contact_sheet_png, compute_part_clearance, concat_scene_wav_tracks,
+    decode_image_rgba, decode_png_to_rgba8, decode_wav_mono_f32, detect_browser_required_features,
+    encode_pixmaps_to_animated_webp, encode_pixmaps_to_apng, encode_pixmaps_to_gif,
+    encode_pixmaps_to_video, encode_rgba8_to_webp, export_animated_scene3d_to_glb,
+    export_motion_to_otio_json, export_nle_to_otio_json, export_scene3d_to_glb,
+    export_scene3d_to_obj, export_scene3d_to_stl, extract_brand_from_html_or_css,
+    ffmpeg_is_available, flatten_scene3d_public, html_has_scene_blocks, inspect_project,
+    lint_assembly, list_studio_recipes, list_studio_templates, mix_voice_bgm_and_sfx, parse_srt,
+    parse_vtt, reflow_motion_spec_for_preset, render_motion_storyboard_with_safe_zone,
+    render_nle_edit, render_scene3d_to_pixmap, render_scene3d_to_png, render_scene3d_to_rgba8,
     render_snapshot_frames, render_studio_animation, render_studio_diagram, render_studio_scene,
     render_studio_template, render_studio_video, resolve_canvas_preset, rgba8_to_premul_pixmap,
-    sanitize_slug, serialize_srt, split_text_to_caption_cues, synthesize_soundtrack_wav,
-    wav_duration_sec, wrap_html_for_browser_capture,
+    sanitize_slug, section_slice_mesh, serialize_srt, split_text_to_caption_cues,
+    synthesize_soundtrack_wav, wav_duration_sec, wrap_html_for_browser_capture,
 };
 
 pub struct ZStudioTool {
     browser: Option<Arc<zenko_browser::BrowserManager>>,
+    scenes_3d: Arc<Scene3DSessionStore>,
 }
 
 impl ZStudioTool {
     pub fn new() -> Self {
-        Self { browser: None }
+        Self {
+            browser: None,
+            scenes_3d: Arc::new(Scene3DSessionStore::new()),
+        }
     }
 
     pub fn with_browser(mut self, browser: Arc<zenko_browser::BrowserManager>) -> Self {
@@ -109,6 +115,17 @@ impl Tool for ZStudioTool {
             ("action", json!({ "type": "string", "enum": ZSTUDIO_ACTIONS, "description": "Studio action: `list_templates`, `list_presets`, `list_recipes`, `render_template`, `render_recipe`, `render_html`, `create_diagram`, `create_svg`, `create_image`, `create_3d`, `edit_image`, `patch_project`, `render_storyboard`, `snapshot_frames`, `compare_renders`, `create_animation`, `create_video`, `edit_video`, `deck_to_video`, `website_to_video`, `brand_kit`, `synthesize_voice`, `analyze_audio`, or `analyze_reference`." })),
             ("scene_3d", json!({ "type": "object", "description": "Pure-Rust multi-core tiled 3D PBR + SAH-BVH hybrid raytracing engine spec for `create_3d` (`objects`, `camera` [incl. `spline` Catmull-Rom flythrough], `view`: `iso|front|back|left|right|top|quad|custom`, `shading`: `pbr|path_trace|cel_toon|clay|normal|wireframe`, `environment`: `{preset: studio|daylight|sunset|overcast|night_neon|clean_white|void, intensity, rotation_deg, sun_elevation_deg, visible_background}`, `fog`: `{density, start, height_falloff, color}`, `lights`, `ground_grid`, `transparent_bg`, `post`: `{ssaa, shadows, raytraced_shadows, shadow_samples, raytraced_reflections, raytraced_ao, rtao_samples, path_trace_spp, denoise, ssao, bloom_strength, outline_width, tone_mapping: aces_filmic|agx|reinhard|linear, dof: {focus_distance, aperture, max_blur_px}}`). Primitives: `box`, `sphere`, `icosphere`, `cylinder`, `cone`, `capsule`, `torus`, `plane`, `extrude2d`, `lathe`, `tube`, `gear`, `text3d` (beveled OpenType 3D text), `sdf_tree` (organic IQ smooth-union/subtract/twist/bend/shell/mirror sculpted via Surface Nets), `boolean_csg` (exact hard-surface union/subtract/intersect), `import_mesh` (.glb/.obj/.stl). Physical materials support `metallic`, `roughness`, `clearcoat`, `transmission`, `ior`, `thickness`, `attenuation_color`, `sheen`, `iridescence`, `subsurface`, `bump_strength`, `triplanar`." })),
             ("objects", json!({ "type": "array", "items": { "type": "object" }, "description": "Top-level 3D `Object3D` array shorthand for `create_3d` (`geometry`, `material`, `position`, `pivot`, `rotation_deg`, `scale`, `spin_deg_per_sec`, `bob_amp`, `sway_deg`, `keyframes`, `loop_mode`, `pattern_linear`, `pattern_radial`, `children`)." })),
+            ("script", json!({ "type": "string", "description": "Compact `ZStudio-Pipe` parametric 3D DSL for `create_3d` (5x-15x fewer tokens than JSON! Supports `def` macros, `[expr for i in range(n)]`, `mirror(\"x\")`, relational `on(base)`/`align(axis,min|center|max,val)`, CSG `union`/`cut`/`intersect`, `mat(...)`, `pivot`/`sway`/`kf`/`anim_part`, `env(...)`, `camera(...)`)." })),
+            ("scene_id", json!({ "type": "string", "description": "Optional persistent CoW transactional 3D scene ID for stateful incremental `create_3d` editing (`tx: eval|observe|checkpoint|rollback|undo|reset|inspect`)." })),
+            ("tx", json!({ "type": "string", "enum": ["eval", "observe", "checkpoint", "rollback", "undo", "reset", "inspect"], "description": "Transactional CoW 3D scene verb (`eval` merges script/objects, `observe` returns delta-first invariants+contact lint, `checkpoint`/`rollback`/`undo`/`reset` manage O(1) snapshots, `inspect` returns wall-thickness `features`, pairwise `clearance`, and plane `section`)." })),
+            ("checkpoint", json!({ "type": "string", "description": "Named CoW 3D checkpoint key for `tx: checkpoint|rollback`." })),
+            ("strict", json!({ "type": "boolean", "description": "When true on `create_3d` transactional eval, automatically rolls back if any part violates watertight/manifold/outward-winding `MeshInvariants`." })),
+            ("delete_parts", json!({ "type": "array", "items": { "type": "string" }, "description": "Optional part names to delete from a persistent `scene_id` 3D scene." })),
+            ("out", json!({ "type": "array", "items": { "type": "string" }, "description": "Fused 1-turn multi-output array for `create_3d` (e.g. `[\"hub:zstudio/quad.png\", \"hub:zstudio/model.glb\"]`): builds the scene once and exports all requested formats in one call while auto-attaching the preview image." })),
+            ("target", json!({ "type": "string", "description": "Part name for `create_3d` `tx: inspect` (returns `MeshInvariants`, symmetry, wall thickness, optional `clearance` vs `other`, and optional `section` slice)." })),
+            ("other", json!({ "type": "string", "description": "Second part name for exact BVH pairwise `clearance` in `create_3d` `tx: inspect`." })),
+            ("section_axis", json!({ "type": "string", "enum": ["x", "y", "z"], "description": "Cross-section plane axis (`x`, `y`, or `z`) for `create_3d` `tx: inspect`." })),
+            ("section_at", json!({ "type": "number", "description": "Coordinate along `section_axis` for `create_3d` `tx: inspect` cross-section slicing." })),
             ("part_animations", json!({ "type": "array", "items": { "type": "object" }, "description": "Named 3D part/node animation tracks for `create_3d` (animates imported `.glb` sub-meshes or named parts hierarchically with `target`, `match_mode`: `contains|exact|prefix|suffix`, `pivot`, `position`, `rotation_deg`, `sway_deg`, `sway_freq`, `bob_amp`, `spin_deg_per_sec`, `keyframes`, `loop_mode`; auto-exported to glTF `animations[]` and MP4/WebM/GIF)." })),
             ("environment", json!({ "type": "object", "description": "Procedural HDRI / PMREM sky & studio lighting for `create_3d` (`preset`: `studio|daylight|sunset|overcast|night_neon|clean_white|void`, `intensity`, `rotation_deg`, `sun_elevation_deg`, `sun_azimuth_deg`, `turbidity`, `visible_background`)." })),
             ("fog", json!({ "type": "object", "description": "Atmospheric distance/height fog for `create_3d` (`density`, `start`, `height_falloff`, `base_height`, `color`)." })),
@@ -239,7 +256,9 @@ impl Tool for ZStudioTool {
                 let fmt = resolve_format(&args, StudioImageFormat::Png);
                 handle_create_scene(ctx, &args, fmt).await
             }
-            ZStudioAction::Create3d => Box::pin(handle_create_3d(ctx, &args)).await,
+            ZStudioAction::Create3d => {
+                Box::pin(handle_create_3d(ctx, &self.scenes_3d, &args)).await
+            }
             ZStudioAction::EditImage => handle_edit_image(ctx, &args).await,
             ZStudioAction::PatchProject => handle_patch_project(ctx, raw_action, &args).await,
             ZStudioAction::CreateAnimation => handle_create_animation(ctx, &args).await,
@@ -4760,13 +4779,237 @@ fn normalize_scene3d_value(scene_val: &mut Value, top_args: &Value) {
     }
 }
 
-/// Pure-Rust Sculta + Three.js 3D Studio action (`create_3d`): renders PBR/CelToon/Clay/Wireframe
-/// stills, Sculta 4-view `quad` studio sheets, animated 3D MP4/WebM/GIF/APNG turntables, and/or
-/// exports native `.glb` (glTF 2.0), `.obj`, and binary `.stl` 3D meshes.
+/// Pure-Rust Sculta + Three.js 3D Studio action (`create_3d`): supports compact `ZStudio-Pipe`
+/// parametric `script` DSL, stateful CoW transactional `scene_id` / `tx` editing, 39us zero-HashMap
+/// `MeshInvariants` + Layer-A Assembly Contact-Graph lint, spatial `features`/`clearance`/`section`
+/// inspection, fused 1-turn `out: [...]` exports, PBR/PathTrace/Quad stills, rigged animations,
+/// and native `.glb` (with glTF 2.0 `animations[]`), `.obj`, and `.stl` export/import.
 async fn handle_create_3d(
     ctx: &ToolContext,
+    scenes_3d: &Arc<Scene3DSessionStore>,
     args: &Value,
 ) -> std::result::Result<ToolOutput, ZStudioError> {
+    let theme_id = args
+        .get("theme")
+        .and_then(Value::as_str)
+        .unwrap_or(DEFAULT_DECK_THEME_ID);
+    let theme = resolve_theme(Some(theme_id));
+    let time_sec = args.get("time_sec").and_then(Value::as_f64).unwrap_or(0.0);
+
+    let tx_op = args
+        .get("tx")
+        .and_then(Value::as_str)
+        .map(|raw| {
+            Scene3DTxOp::parse(raw).ok_or_else(|| {
+                ZStudioError::invalid_arg(
+                    format!("unknown 3D `tx` verb `{raw}`"),
+                    "Valid `tx` values: eval, observe, checkpoint, rollback, undo, reset, inspect.",
+                )
+            })
+        })
+        .transpose()?;
+    let scene_id_opt = args
+        .get("scene_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let script_opt = args
+        .get("script")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let fused_outs: Vec<String> = args
+        .get("out")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .take(zenko_zstudio::engine3d::constants::MAX_3D_FUSED_OUTPUTS)
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let wants_render_output = !fused_outs.is_empty()
+        || args
+            .get("output")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+        || args
+            .get("format")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+
+    let stateful_mode = scene_id_opt.is_some() || tx_op.is_some();
+    let session_scene_key = format!("{}::{}", ctx.session_id, scene_id_opt.unwrap_or("default"));
+
+    // Fast path for non-eval transactional control/inspection verbs
+    if let Some(op) = tx_op
+        && op != Scene3DTxOp::Eval
+    {
+        match op {
+            Scene3DTxOp::Observe => {
+                let delta = scenes_3d.with_scene(&session_scene_key, |sc| sc.observe(theme))?;
+                return Ok(ToolOutput::ok(
+                    json!({
+                        "success": true,
+                        "action": "create_3d",
+                        "tx": "observe",
+                        "scene_id": scene_id_opt.unwrap_or("default"),
+                        "delta": delta,
+                    })
+                    .to_string(),
+                ));
+            }
+            Scene3DTxOp::Checkpoint => {
+                let cp_name = args
+                    .get("checkpoint")
+                    .and_then(Value::as_str)
+                    .unwrap_or("default");
+                scenes_3d.with_scene(&session_scene_key, |sc| {
+                    sc.checkpoint(cp_name);
+                    Ok(())
+                })?;
+                if !wants_render_output {
+                    return Ok(ToolOutput::ok(
+                        json!({
+                            "success": true,
+                            "action": "create_3d",
+                            "tx": "checkpoint",
+                            "scene_id": scene_id_opt.unwrap_or("default"),
+                            "checkpoint": cp_name,
+                        })
+                        .to_string(),
+                    ));
+                }
+            }
+            Scene3DTxOp::Rollback => {
+                let cp_name = args
+                    .get("checkpoint")
+                    .and_then(Value::as_str)
+                    .unwrap_or("default");
+                scenes_3d.with_scene(&session_scene_key, |sc| sc.rollback(cp_name))?;
+                if !wants_render_output {
+                    let delta =
+                        scenes_3d.with_scene(&session_scene_key, |sc| sc.observe(theme))?;
+                    return Ok(ToolOutput::ok(
+                        json!({
+                            "success": true,
+                            "action": "create_3d",
+                            "tx": "rollback",
+                            "checkpoint": cp_name,
+                            "delta": delta,
+                        })
+                        .to_string(),
+                    ));
+                }
+            }
+            Scene3DTxOp::Undo => {
+                scenes_3d.with_scene(&session_scene_key, |sc| sc.undo())?;
+                if !wants_render_output {
+                    let delta =
+                        scenes_3d.with_scene(&session_scene_key, |sc| sc.observe(theme))?;
+                    return Ok(ToolOutput::ok(
+                        json!({
+                            "success": true,
+                            "action": "create_3d",
+                            "tx": "undo",
+                            "delta": delta,
+                        })
+                        .to_string(),
+                    ));
+                }
+            }
+            Scene3DTxOp::Reset => {
+                scenes_3d.with_scene(&session_scene_key, |sc| {
+                    sc.reset();
+                    Ok(())
+                })?;
+                return Ok(ToolOutput::ok(
+                    json!({
+                        "success": true,
+                        "action": "create_3d",
+                        "tx": "reset",
+                        "scene_id": scene_id_opt.unwrap_or("default"),
+                    })
+                    .to_string(),
+                ));
+            }
+            Scene3DTxOp::Inspect => {
+                let spec_snap =
+                    scenes_3d.with_scene(&session_scene_key, |sc| Ok(sc.to_scene_spec()))?;
+                let flat = flatten_scene3d_public(&spec_snap, time_sec, theme)?;
+                let target = args
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let other = args
+                    .get("other")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let sec_axis = args.get("section_axis").and_then(Value::as_str).map(|s| {
+                    match s.to_ascii_lowercase().as_str() {
+                        "x" => Axis3D::X,
+                        "z" => Axis3D::Z,
+                        _ => Axis3D::Y,
+                    }
+                });
+                let sec_at = args.get("section_at").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+
+                let matched_mesh = if target.is_empty() {
+                    flat.meshes.iter().find(|m| m.name != "studio_ground")
+                } else {
+                    flat.meshes
+                        .iter()
+                        .find(|m| m.name.eq_ignore_ascii_case(target))
+                        .or_else(|| {
+                            flat.meshes.iter().find(|m| {
+                                m.name
+                                    .to_ascii_lowercase()
+                                    .contains(&target.to_ascii_lowercase())
+                            })
+                        })
+                };
+                let Some(mesh_a) = matched_mesh else {
+                    return Err(ZStudioError::invalid_arg(
+                        format!("part `{target}` not found in 3D scene"),
+                        "Call `tx: \"observe\"` to list available part names.",
+                    ));
+                };
+                let features = analyze_part_features(mesh_a);
+                let clearance = other.and_then(|o_name| {
+                    flat.meshes
+                        .iter()
+                        .find(|m| {
+                            m.name.eq_ignore_ascii_case(o_name)
+                                || m.name
+                                    .to_ascii_lowercase()
+                                    .contains(&o_name.to_ascii_lowercase())
+                        })
+                        .map(|mesh_b| compute_part_clearance(mesh_a, mesh_b))
+                });
+                let section = sec_axis.map(|ax| section_slice_mesh(mesh_a, ax, sec_at));
+                let lint = lint_assembly(&flat.meshes);
+                return Ok(ToolOutput::ok(
+                    json!({
+                        "success": true,
+                        "action": "create_3d",
+                        "tx": "inspect",
+                        "features": features,
+                        "clearance": clearance,
+                        "section": section,
+                        "lint": lint,
+                    })
+                    .to_string(),
+                ));
+            }
+            Scene3DTxOp::Eval => {}
+        }
+    }
+
     let mut scene_val = if let Some(s) = args.get("scene_3d") {
         s.clone()
     } else {
@@ -4797,7 +5040,7 @@ async fn handle_create_3d(
     let mut spec: Scene3DSpec = serde_json::from_value(scene_val).map_err(|e| {
         ZStudioError::invalid_arg(
             format!("invalid `scene_3d` specification: {e}"),
-            "Provide `objects: [{ geometry: { kind: \"box|sphere|icosphere|cylinder|cone|capsule|torus|plane|extrude2d|lathe|tube|gear|text3d|sdf_tree|boolean_csg|custom_mesh|import_mesh\", ... }, material: { color: \"#...\", metallic, roughness }, position: [x,y,z], rotation_deg: [rx,ry,rz], scale: [sx,sy,sz] }]` or `import_mesh_path`.",
+            "Provide `script` (ZStudio-Pipe DSL), `objects: [...]`, or `import_mesh_path`.",
         )
     })?;
 
@@ -4845,18 +5088,84 @@ async fn handle_create_3d(
         });
     }
 
+    // Compile `ZStudio-Pipe` script and/or apply transactional CoW scene update
+    let delete_parts: Vec<String> = args
+        .get("delete_parts")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let strict = args.get("strict").and_then(Value::as_bool).unwrap_or(false);
+    let mut assembly_lint_warnings: Vec<String> = Vec::new();
+
+    if stateful_mode {
+        let should_eval = tx_op.is_none()
+            || tx_op == Some(Scene3DTxOp::Eval)
+            || script_opt.is_some()
+            || !spec.objects.is_empty()
+            || !delete_parts.is_empty();
+        let (merged_spec, lint) = scenes_3d.with_scene(&session_scene_key, |sc| {
+            let lint = if should_eval {
+                let compiled = match script_opt {
+                    Some(src) => Some(compile_zstudio_dsl(src, &sc.owned_parts_map())?),
+                    None => None,
+                };
+                let override_ref = if !spec.objects.is_empty() || !spec.part_animations.is_empty() {
+                    Some(&spec)
+                } else {
+                    None
+                };
+                sc.apply_update(compiled, override_ref, &delete_parts, strict, theme)?
+            } else {
+                let s = sc.to_scene_spec();
+                let flat = flatten_scene3d_public(&s, time_sec, theme)?;
+                lint_assembly(&flat.meshes)
+            };
+            Ok((sc.to_scene_spec(), lint))
+        })?;
+        assembly_lint_warnings = lint.warnings;
+        spec = merged_spec;
+        // If purely evaluating a stateful scene with no explicit output requested, return compact delta!
+        if !wants_render_output && tx_op == Some(Scene3DTxOp::Eval) {
+            let delta = scenes_3d.with_scene(&session_scene_key, |sc| sc.observe(theme))?;
+            return Ok(ToolOutput::ok(
+                json!({
+                    "success": true,
+                    "action": "create_3d",
+                    "tx": "eval",
+                    "scene_id": scene_id_opt.unwrap_or("default"),
+                    "delta": delta,
+                })
+                .to_string(),
+            ));
+        }
+    } else if let Some(src) = script_opt {
+        let compiled = compile_zstudio_dsl(src, &std::collections::BTreeMap::new())?;
+        spec = compiled.into_scene_spec(spec);
+        if strict {
+            let flat = flatten_scene3d_public(&spec, time_sec, theme)?;
+            let lint = lint_assembly(&flat.meshes);
+            if !lint.passed {
+                return Err(ZStudioError::invalid_arg(
+                    format!("strict 3D invariant check failed: {}", lint.warnings.join("; ")),
+                    "Fix non-manifold or inverted geometry, or pass `strict: false`.",
+                ));
+            }
+            assembly_lint_warnings = lint.warnings;
+        }
+    }
+
     if spec.objects.is_empty() {
         return Err(ZStudioError::invalid_arg(
-            "3D scene must contain at least one entry in `objects`",
-            "Add one or more `Object3D` nodes under `objects` or `scene_3d.objects`.",
+            "3D scene must contain at least one entry in `objects` or `script`",
+            "Pass a compact `script` (ZStudio-Pipe DSL), `objects`, `scene_id`, or `import_mesh_path`.",
         ));
     }
 
-    let theme_id = args
-        .get("theme")
-        .and_then(Value::as_str)
-        .unwrap_or(DEFAULT_DECK_THEME_ID);
-    let theme = resolve_theme(Some(theme_id));
     let preset = args
         .get("preset")
         .and_then(Value::as_str)
@@ -4873,12 +5182,111 @@ async fn handle_create_3d(
         .map(|v| v as u32)
         .or_else(|| preset.map(|p| p.height))
         .unwrap_or(720);
-    let time_sec = args.get("time_sec").and_then(Value::as_f64).unwrap_or(0.0);
     let stem = args
         .get("title")
         .and_then(Value::as_str)
         .unwrap_or("studio3d")
         .to_string();
+
+    // Fused 1-turn multi-output export (`out: ["quad.png", "model.glb", ...]`)
+    if !fused_outs.is_empty() {
+        let mut results = Vec::with_capacity(fused_outs.len());
+        let mut primary_path: Option<PathBuf> = None;
+        let mut primary_vault: Option<String> = None;
+        let mut preview_img_path: Option<PathBuf> = None;
+        let mut total_bytes = 0usize;
+        let anim_dur = args
+            .get("duration_sec")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| f64::from(spec.inferred_animation_duration_sec()));
+        let anim_fps = args
+            .get("fps")
+            .and_then(Value::as_u64)
+            .map(|v| (v as u16).clamp(12, 30))
+            .unwrap_or(24);
+        let mut last_stats = None;
+
+        for raw_out in &fused_outs {
+            let ext = Path::new(raw_out)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("png")
+                .to_ascii_lowercase();
+            let spec_i = spec.clone();
+            let (bytes, stats, mime) = tokio::task::spawn_blocking(move || match ext.as_str() {
+                "glb" | "gltf" => {
+                    let (b, st) = if spec_i.has_animations() {
+                        export_animated_scene3d_to_glb(&spec_i, anim_dur, anim_fps, theme)?
+                    } else {
+                        export_scene3d_to_glb(&spec_i, time_sec, theme)?
+                    };
+                    Ok::<_, ZStudioError>((b, st, "model/gltf-binary"))
+                }
+                "obj" => export_scene3d_to_obj(&spec_i, time_sec, theme)
+                    .map(|(s, st)| (s.into_bytes(), st, "text/plain")),
+                "stl" => export_scene3d_to_stl(&spec_i, time_sec, theme)
+                    .map(|(b, st)| (b, st, "model/stl")),
+                "webp" => {
+                    let (rgba, st) = render_scene3d_to_rgba8(&spec_i, width, height, time_sec, theme)?;
+                    let wb = encode_rgba8_to_webp(width, height, &rgba)?;
+                    Ok((wb, st, "image/webp"))
+                }
+                _ => render_scene3d_to_png(&spec_i, width, height, time_sec, theme)
+                    .map(|(b, st)| (b, st, "image/png")),
+            })
+            .await
+            .map_err(|e| ZStudioError::render(format!("fused 3D export worker failed: {e}")))??;
+
+            let out_path = resolve_output_path(ctx, raw_out)?;
+            let vault_ref = write_output_with_vault(ctx, args, &out_path, &bytes).await?;
+            let display = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+            if primary_path.is_none() {
+                primary_path = Some(out_path.clone());
+                primary_vault = vault_ref.clone();
+            }
+            if preview_img_path.is_none()
+                && matches!(mime, "image/png" | "image/webp")
+                && bytes.len() <= ZCRAFT_VISION_MAX_IMAGE_BYTES
+            {
+                preview_img_path = Some(out_path.clone());
+            }
+            total_bytes += bytes.len();
+            last_stats = Some(stats);
+            results.push(json!({
+                "output": display,
+                "vault_path": vault_ref,
+                "mime_type": mime,
+                "bytes": bytes.len(),
+            }));
+        }
+
+        let attach_preview = args
+            .get("attach_preview")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let vision_attached = attach_preview && preview_img_path.is_some();
+        let mut payload = json!({
+            "success": true,
+            "action": "create_3d",
+            "outputs": results,
+            "stats": last_stats,
+            "bytes": total_bytes,
+        });
+        if !assembly_lint_warnings.is_empty()
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert("lint_warnings".into(), json!(assembly_lint_warnings));
+        }
+        let mut out = ToolOutput::ok(payload.to_string());
+        out.metadata = Some(json!({
+            "path": primary_path.map(|p| p.display().to_string()),
+            "hub_path": primary_vault,
+            "preview_image_path": preview_img_path.map(|p| p.display().to_string()),
+            "bytes": total_bytes,
+            "vision_attached": vision_attached,
+        }));
+        return Ok(out);
+    }
 
     // Determine effective format from `format` or `output` extension
     let inferred_ext = args

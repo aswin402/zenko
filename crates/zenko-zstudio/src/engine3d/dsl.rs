@@ -1,0 +1,1985 @@
+//! `ZStudio-Pipe`: Pure-Rust Zero-Regex Parametric 3D Modeling & Animation DSL Compiler.
+//!
+//! Inspired by `Sculta-Pipe` (`sculta-lang`), cutting LLM 3D authoring output by 5x-15x while
+//! compiling directly into Zenko's native `Scene3DSpec` (full PBR/IBL, PathTrace, CSG, rigged
+//! `pivot` + `keyframes` + `part_animations`, and glTF 2.0 `animations[]`).
+//!
+//! Zero regex, zero `.unwrap()` in production, bounded tokens/depth/steps/loops:
+//! ```text
+//! # Compact parametric assembly example
+//! _wing = [[0.06,-0.2],[1.4,-0.1],[2.9,1.8],[1.2,1.6]]
+//! forewing = extrude(_wing, 0.08) | mat(color="#e65c19", rough=0.45) | pivot(0.06,0.2,0.04) | sway(0,48,0, freq=4.2) | mirror("x")
+//! body = capsule(0.14, 0.9) | rot(90,0,0) | mat(color="#1a1216", rough=0.6)
+//! env("studio")
+//! ```
+
+use super::constants::{
+    MAX_DSL_AST_DEPTH, MAX_DSL_EVAL_STEPS, MAX_DSL_LOOP_ITEMS, MAX_DSL_MACRO_DEPTH,
+    MAX_DSL_SOURCE_BYTES, MAX_DSL_TOKENS,
+};
+use super::environment::{Environment3DSpec, EnvironmentPreset3D};
+use super::math::Vec3;
+use super::sdf::BooleanOp3D;
+use super::{
+    Axis3D, Camera3DSpec, Easing3D, Fog3DSpec, Keyframe3D, Light3D, LinearPattern3D, LoopMode3D,
+    Material3D, Object3D, PartAnimation3D, PartMatchMode3D, PostFx3D, Primitive3D,
+    ProceduralTexture3D, RadialPattern3D, Scene3DSpec, ShadingMode3D, ToneMapping3D, ViewPreset3D,
+    flatten_object_aabb_t0,
+};
+use crate::error::{ZStudioError, ZStudioResult};
+use std::collections::BTreeMap;
+use std::f64::consts::{PI, TAU};
+
+// ============================================================================
+// Deterministic Byte-Level Lexer (Zero Regex)
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq)]
+enum TokKind {
+    Ident(String),
+    Num(f64),
+    Str(String),
+    Pipe,
+    Eq,
+    Comma,
+    Colon,
+    LParen,
+    RParen,
+    LBracket,
+    RBracket,
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    Newline,
+    Semi,
+    KwDef,
+    KwFor,
+    KwIn,
+    KwTrue,
+    KwFalse,
+    Eof,
+}
+
+#[derive(Debug, Clone)]
+struct Token {
+    kind: TokKind,
+    line: usize,
+}
+
+fn lex_dsl(src: &str) -> ZStudioResult<Vec<Token>> {
+    if src.len() > MAX_DSL_SOURCE_BYTES {
+        return Err(ZStudioError::invalid_arg(
+            format!("3D DSL script exceeds {MAX_DSL_SOURCE_BYTES} byte limit"),
+            "Keep `script` concise using `def` macros and list comprehensions.",
+        ));
+    }
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut line = 1usize;
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut out = Vec::with_capacity(256);
+
+    while i < len {
+        if out.len() >= MAX_DSL_TOKENS {
+            return Err(ZStudioError::invalid_arg(
+                format!("3D DSL exceeded {MAX_DSL_TOKENS} tokens"),
+                "Use loops or `def` macros instead of repeating tokens.",
+            ));
+        }
+        let b = bytes[i];
+        match b {
+            b' ' | b'\t' | b'\r' => {
+                i += 1;
+            }
+            b'\n' => {
+                if paren_depth == 0 && bracket_depth == 0 {
+                    out.push(Token {
+                        kind: TokKind::Newline,
+                        line,
+                    });
+                }
+                line += 1;
+                i += 1;
+            }
+            b'#' => {
+                while i < len && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < len && bytes[i + 1] == b'/' => {
+                while i < len && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'|' => {
+                out.push(Token { kind: TokKind::Pipe, line });
+                i += 1;
+            }
+            b'=' => {
+                out.push(Token { kind: TokKind::Eq, line });
+                i += 1;
+            }
+            b',' => {
+                out.push(Token { kind: TokKind::Comma, line });
+                i += 1;
+            }
+            b':' => {
+                out.push(Token { kind: TokKind::Colon, line });
+                i += 1;
+            }
+            b';' => {
+                out.push(Token { kind: TokKind::Semi, line });
+                i += 1;
+            }
+            b'(' => {
+                paren_depth += 1;
+                out.push(Token { kind: TokKind::LParen, line });
+                i += 1;
+            }
+            b')' => {
+                paren_depth = paren_depth.saturating_sub(1);
+                out.push(Token { kind: TokKind::RParen, line });
+                i += 1;
+            }
+            b'[' => {
+                bracket_depth += 1;
+                out.push(Token { kind: TokKind::LBracket, line });
+                i += 1;
+            }
+            b']' => {
+                bracket_depth = bracket_depth.saturating_sub(1);
+                out.push(Token { kind: TokKind::RBracket, line });
+                i += 1;
+            }
+            b'+' => {
+                out.push(Token { kind: TokKind::Plus, line });
+                i += 1;
+            }
+            b'-' => {
+                out.push(Token { kind: TokKind::Minus, line });
+                i += 1;
+            }
+            b'*' => {
+                out.push(Token { kind: TokKind::Star, line });
+                i += 1;
+            }
+            b'/' => {
+                out.push(Token { kind: TokKind::Slash, line });
+                i += 1;
+            }
+            b'%' => {
+                out.push(Token { kind: TokKind::Percent, line });
+                i += 1;
+            }
+            b'"' | b'\'' => {
+                let quote = b;
+                i += 1;
+                let mut s = String::new();
+                let mut closed = false;
+                while i < len {
+                    let c = bytes[i];
+                    if c == b'\\' && i + 1 < len {
+                        let esc = bytes[i + 1];
+                        match esc {
+                            b'n' => s.push('\n'),
+                            b't' => s.push('\t'),
+                            b'\\' => s.push('\\'),
+                            b'"' => s.push('"'),
+                            b'\'' => s.push('\''),
+                            other => s.push(other as char),
+                        }
+                        i += 2;
+                        continue;
+                    }
+                    if c == quote {
+                        i += 1;
+                        closed = true;
+                        break;
+                    }
+                    if c == b'\n' {
+                        line += 1;
+                    }
+                    if let Some(ch) = src[i..].chars().next() {
+                        s.push(ch);
+                        i += ch.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                if !closed {
+                    return Err(ZStudioError::invalid_arg(
+                        format!("DSL syntax error at line {line}: unterminated string literal"),
+                        "Close all string quotes in `script`.",
+                    ));
+                }
+                out.push(Token {
+                    kind: TokKind::Str(s),
+                    line,
+                });
+            }
+            b'0'..=b'9' | b'.' => {
+                let start = i;
+                let mut saw_dot = b == b'.';
+                i += 1;
+                while i < len {
+                    let c = bytes[i];
+                    if c.is_ascii_digit() {
+                        i += 1;
+                    } else if c == b'.' && !saw_dot {
+                        saw_dot = true;
+                        i += 1;
+                    } else if (c == b'e' || c == b'E') && i + 1 < len {
+                        i += 1;
+                        if i < len && (bytes[i] == b'+' || bytes[i] == b'-') {
+                            i += 1;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                let raw = &src[start..i];
+                let val = raw.parse::<f64>().map_err(|_| {
+                    ZStudioError::invalid_arg(
+                        format!("DSL syntax error at line {line}: invalid number `{raw}`"),
+                        "Check numeric literals in `script`.",
+                    )
+                })?;
+                out.push(Token {
+                    kind: TokKind::Num(val),
+                    line,
+                });
+            }
+            c if c.is_ascii_alphabetic() || c == b'_' => {
+                let start = i;
+                i += 1;
+                while i < len
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'-')
+                {
+                    // Allow hyphen inside identifiers ONLY if not acting as minus operator:
+                    // keep `-` strictly as operator so `a-b` parses as subtraction!
+                    if bytes[i] == b'-' {
+                        break;
+                    }
+                    i += 1;
+                }
+                let word = &src[start..i];
+                let kind = match word {
+                    "def" => TokKind::KwDef,
+                    "for" => TokKind::KwFor,
+                    "in" => TokKind::KwIn,
+                    "true" | "True" => TokKind::KwTrue,
+                    "false" | "False" => TokKind::KwFalse,
+                    _ => TokKind::Ident(word.to_string()),
+                };
+                out.push(Token { kind, line });
+            }
+            other => {
+                return Err(ZStudioError::invalid_arg(
+                    format!(
+                        "DSL syntax error at line {line}: unexpected character `{}`",
+                        other as char
+                    ),
+                    "Use standard ZStudio-Pipe syntax (`box(1,1,1) | at(0,1,0) | mat(color=\"#ea5829\")`).",
+                ));
+            }
+        }
+    }
+
+    out.push(Token {
+        kind: TokKind::Eof,
+        line,
+    });
+    Ok(out)
+}
+
+// ============================================================================
+// AST & Recursive-Descent Parser
+// ============================================================================
+
+#[derive(Debug, Clone)]
+enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+}
+
+#[derive(Debug, Clone)]
+enum Arg {
+    Pos(Expr),
+    Kw(String, Expr),
+}
+
+#[derive(Debug, Clone)]
+enum Expr {
+    Num(f64),
+    Str(String),
+    Bool(bool),
+    Var(String),
+    UnaryNeg(Box<Expr>),
+    Binary {
+        op: BinOp,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
+    List(Vec<Expr>),
+    ListComp {
+        elem: Box<Expr>,
+        var: String,
+        iter_expr: Box<Expr>,
+    },
+    Call {
+        name: String,
+        args: Vec<Arg>,
+    },
+    Pipe {
+        lhs: Box<Expr>,
+        stage_name: String,
+        args: Vec<Arg>,
+    },
+}
+
+#[derive(Debug, Clone)]
+enum Stmt {
+    Def {
+        name: String,
+        params: Vec<(String, Option<Expr>)>,
+        body: Expr,
+    },
+    Assign {
+        name: String,
+        expr: Expr,
+    },
+    Expr(Expr),
+}
+
+struct Parser {
+    tokens: Vec<Token>,
+    pos: usize,
+}
+
+impl Parser {
+    fn new(tokens: Vec<Token>) -> Self {
+        Self { tokens, pos: 0 }
+    }
+
+    fn peek(&self) -> &Token {
+        self.tokens
+            .get(self.pos)
+            .unwrap_or_else(|| &self.tokens[self.tokens.len().saturating_sub(1)])
+    }
+
+    fn peek_next(&self) -> Option<&Token> {
+        self.tokens.get(self.pos + 1)
+    }
+
+    fn bump(&mut self) -> Token {
+        let tok = self.peek().clone();
+        if self.pos + 1 < self.tokens.len() {
+            self.pos += 1;
+        }
+        tok
+    }
+
+    fn skip_seps(&mut self) {
+        while matches!(self.peek().kind, TokKind::Newline | TokKind::Semi) {
+            self.bump();
+        }
+    }
+
+    fn expect(&mut self, expected: &TokKind, desc: &str) -> ZStudioResult<()> {
+        if &self.peek().kind == expected {
+            self.bump();
+            Ok(())
+        } else {
+            Err(ZStudioError::invalid_arg(
+                format!(
+                    "DSL syntax error at line {}: expected {desc}, found {:?}",
+                    self.peek().line,
+                    self.peek().kind
+                ),
+                "Check parentheses, commas, and pipe syntax in `script`.",
+            ))
+        }
+    }
+
+    fn parse_program(&mut self) -> ZStudioResult<Vec<Stmt>> {
+        let mut stmts = Vec::new();
+        self.skip_seps();
+        while !matches!(self.peek().kind, TokKind::Eof) {
+            stmts.push(self.parse_stmt()?);
+            self.skip_seps();
+        }
+        Ok(stmts)
+    }
+
+    fn parse_stmt(&mut self) -> ZStudioResult<Stmt> {
+        match self.peek().kind.clone() {
+            TokKind::KwDef => {
+                self.bump();
+                let name = match self.bump().kind {
+                    TokKind::Ident(s) => s,
+                    other => {
+                        return Err(ZStudioError::invalid_arg(
+                            format!("expected macro name after `def`, found {other:?}"),
+                            "Syntax: `def my_part(w, h=1.0): box(w, h, 0.5)`",
+                        ));
+                    }
+                };
+                self.expect(&TokKind::LParen, "`(` after macro name")?;
+                let mut params = Vec::new();
+                while !matches!(self.peek().kind, TokKind::RParen | TokKind::Eof) {
+                    let pname = match self.bump().kind {
+                        TokKind::Ident(s) => s,
+                        other => {
+                            return Err(ZStudioError::invalid_arg(
+                                format!("expected parameter name in `def {name}`, found {other:?}"),
+                                "Macro parameters must be identifiers.",
+                            ));
+                        }
+                    };
+                    let default_val = if matches!(self.peek().kind, TokKind::Eq) {
+                        self.bump();
+                        Some(self.parse_expr(0)?)
+                    } else {
+                        None
+                    };
+                    params.push((pname, default_val));
+                    if matches!(self.peek().kind, TokKind::Comma) {
+                        self.bump();
+                    } else {
+                        break;
+                    }
+                }
+                self.expect(&TokKind::RParen, "`)` after macro parameters")?;
+                self.expect(&TokKind::Colon, "`:` after macro signature")?;
+                self.skip_seps();
+                let body = self.parse_expr(0)?;
+                Ok(Stmt::Def { name, params, body })
+            }
+            TokKind::Ident(name)
+                if self
+                    .peek_next()
+                    .is_some_and(|n| matches!(n.kind, TokKind::Eq)) =>
+            {
+                self.bump();
+                self.bump(); // '='
+                let expr = self.parse_expr(0)?;
+                Ok(Stmt::Assign { name, expr })
+            }
+            _ => Ok(Stmt::Expr(self.parse_expr(0)?)),
+        }
+    }
+
+    fn parse_expr(&mut self, depth: usize) -> ZStudioResult<Expr> {
+        if depth > MAX_DSL_AST_DEPTH {
+            return Err(ZStudioError::invalid_arg(
+                "DSL expression nesting too deep",
+                "Break nested expressions into `_tmp = ...` intermediate bindings.",
+            ));
+        }
+        self.parse_pipe(depth + 1)
+    }
+
+    fn parse_pipe(&mut self, depth: usize) -> ZStudioResult<Expr> {
+        let mut lhs = self.parse_add(depth + 1)?;
+        while matches!(self.peek().kind, TokKind::Pipe) {
+            self.bump();
+            let stage_name = match self.bump().kind {
+                TokKind::Ident(s) => s,
+                other => {
+                    return Err(ZStudioError::invalid_arg(
+                        format!(
+                            "DSL line {}: expected stage name after `|`, found {other:?}",
+                            self.peek().line
+                        ),
+                        "Example: `box(1,1,1) | at(0,1,0) | mat(color=\"#ea5829\")`",
+                    ));
+                }
+            };
+            let args = if matches!(self.peek().kind, TokKind::LParen) {
+                self.parse_call_args(depth + 1)?
+            } else {
+                Vec::new()
+            };
+            lhs = Expr::Pipe {
+                lhs: Box::new(lhs),
+                stage_name,
+                args,
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn parse_add(&mut self, depth: usize) -> ZStudioResult<Expr> {
+        let mut lhs = self.parse_mul(depth + 1)?;
+        loop {
+            let op = match self.peek().kind {
+                TokKind::Plus => BinOp::Add,
+                TokKind::Minus => BinOp::Sub,
+                _ => break,
+            };
+            self.bump();
+            let rhs = self.parse_mul(depth + 1)?;
+            lhs = Expr::Binary {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn parse_mul(&mut self, depth: usize) -> ZStudioResult<Expr> {
+        let mut lhs = self.parse_unary(depth + 1)?;
+        loop {
+            let op = match self.peek().kind {
+                TokKind::Star => BinOp::Mul,
+                TokKind::Slash => BinOp::Div,
+                TokKind::Percent => BinOp::Rem,
+                _ => break,
+            };
+            self.bump();
+            let rhs = self.parse_unary(depth + 1)?;
+            lhs = Expr::Binary {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn parse_unary(&mut self, depth: usize) -> ZStudioResult<Expr> {
+        match self.peek().kind {
+            TokKind::Minus => {
+                self.bump();
+                Ok(Expr::UnaryNeg(Box::new(self.parse_unary(depth + 1)?)))
+            }
+            TokKind::Plus => {
+                self.bump();
+                self.parse_unary(depth + 1)
+            }
+            _ => self.parse_primary(depth + 1),
+        }
+    }
+
+    fn parse_call_args(&mut self, depth: usize) -> ZStudioResult<Vec<Arg>> {
+        self.expect(&TokKind::LParen, "`(`")?;
+        let mut args = Vec::new();
+        while !matches!(self.peek().kind, TokKind::RParen | TokKind::Eof) {
+            let arg = match (self.peek().kind.clone(), self.peek_next().map(|t| &t.kind)) {
+                (TokKind::Ident(k), Some(TokKind::Eq)) => {
+                    self.bump();
+                    self.bump();
+                    Arg::Kw(k, self.parse_expr(depth + 1)?)
+                }
+                _ => Arg::Pos(self.parse_expr(depth + 1)?),
+            };
+            args.push(arg);
+            if matches!(self.peek().kind, TokKind::Comma) {
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        self.expect(&TokKind::RParen, "`)`")?;
+        Ok(args)
+    }
+
+    fn parse_primary(&mut self, depth: usize) -> ZStudioResult<Expr> {
+        let tok = self.bump();
+        match tok.kind {
+            TokKind::Num(v) => Ok(Expr::Num(v)),
+            TokKind::Str(s) => Ok(Expr::Str(s)),
+            TokKind::KwTrue => Ok(Expr::Bool(true)),
+            TokKind::KwFalse => Ok(Expr::Bool(false)),
+            TokKind::Ident(name) => {
+                if matches!(self.peek().kind, TokKind::LParen) {
+                    let args = self.parse_call_args(depth + 1)?;
+                    Ok(Expr::Call { name, args })
+                } else {
+                    Ok(Expr::Var(name))
+                }
+            }
+            TokKind::LParen => {
+                if matches!(self.peek().kind, TokKind::RParen) {
+                    self.bump();
+                    return Ok(Expr::List(Vec::new()));
+                }
+                let first = self.parse_expr(depth + 1)?;
+                if matches!(self.peek().kind, TokKind::Comma) {
+                    let mut items = vec![first];
+                    while matches!(self.peek().kind, TokKind::Comma) {
+                        self.bump();
+                        if matches!(self.peek().kind, TokKind::RParen) {
+                            break;
+                        }
+                        items.push(self.parse_expr(depth + 1)?);
+                    }
+                    self.expect(&TokKind::RParen, "`)` closing tuple")?;
+                    Ok(Expr::List(items))
+                } else {
+                    self.expect(&TokKind::RParen, "`)`")?;
+                    Ok(first)
+                }
+            }
+            TokKind::LBracket => {
+                if matches!(self.peek().kind, TokKind::RBracket) {
+                    self.bump();
+                    return Ok(Expr::List(Vec::new()));
+                }
+                let first = self.parse_expr(depth + 1)?;
+                if matches!(self.peek().kind, TokKind::KwFor) {
+                    self.bump();
+                    let var = match self.bump().kind {
+                        TokKind::Ident(s) => s,
+                        other => {
+                            return Err(ZStudioError::invalid_arg(
+                                format!("expected loop variable after `for`, found {other:?}"),
+                                "Syntax: `[expr for i in range(6)]`",
+                            ));
+                        }
+                    };
+                    self.expect(&TokKind::KwIn, "`in` in list comprehension")?;
+                    let iter_expr = self.parse_expr(depth + 1)?;
+                    self.expect(&TokKind::RBracket, "`]` closing list comprehension")?;
+                    return Ok(Expr::ListComp {
+                        elem: Box::new(first),
+                        var,
+                        iter_expr: Box::new(iter_expr),
+                    });
+                }
+                let mut items = vec![first];
+                while matches!(self.peek().kind, TokKind::Comma) {
+                    self.bump();
+                    if matches!(self.peek().kind, TokKind::RBracket) {
+                        break;
+                    }
+                    items.push(self.parse_expr(depth + 1)?);
+                }
+                self.expect(&TokKind::RBracket, "`]` closing list")?;
+                Ok(Expr::List(items))
+            }
+            other => Err(ZStudioError::invalid_arg(
+                format!(
+                    "DSL syntax error at line {}: unexpected token {other:?}",
+                    tok.line
+                ),
+                "Expected a literal, identifier, primitive call, or `[...]` list.",
+            )),
+        }
+    }
+}
+
+// ============================================================================
+// Evaluator -> `CompiledDsl3D` (Directly Compiles into `Scene3DSpec`)
+// ============================================================================
+
+#[derive(Debug, Clone)]
+enum DslVal {
+    Num(f64),
+    Str(String),
+    Bool(bool),
+    List(Vec<DslVal>),
+    Obj(Box<Object3D>),
+    Unit,
+}
+
+impl DslVal {
+    fn as_f32(&self) -> Option<f32> {
+        match self {
+            Self::Num(n) => Some(*n as f32),
+            _ => None,
+        }
+    }
+
+    fn as_f64(&self) -> Option<f64> {
+        match self {
+            Self::Num(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Str(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(b) => Some(*b),
+            Self::Num(n) => Some(*n != 0.0),
+            _ => None,
+        }
+    }
+
+    fn as_vec2(&self) -> Option<[f32; 2]> {
+        match self {
+            Self::List(v) if v.len() >= 2 => Some([v[0].as_f32()?, v[1].as_f32()?]),
+            _ => None,
+        }
+    }
+
+    fn as_vec3(&self) -> Option<[f32; 3]> {
+        match self {
+            Self::List(v) if v.len() >= 3 => {
+                Some([v[0].as_f32()?, v[1].as_f32()?, v[2].as_f32()?])
+            }
+            Self::Num(n) => {
+                let s = *n as f32;
+                Some([s, s, s])
+            }
+            _ => None,
+        }
+    }
+
+    fn as_obj(&self) -> Option<&Object3D> {
+        match self {
+            Self::Obj(o) => Some(o.as_ref()),
+            _ => None,
+        }
+    }
+
+    fn collect_objects(&self, out: &mut Vec<Object3D>) {
+        match self {
+            Self::Obj(o) => out.push((**o).clone()),
+            Self::List(items) => {
+                for item in items {
+                    item.collect_objects(out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct MacroDef {
+    params: Vec<(String, Option<Expr>)>,
+    body: Expr,
+}
+
+#[derive(Debug, Clone)]
+pub struct CompiledDsl3D {
+    pub named_parts: BTreeMap<String, Object3D>,
+    pub anonymous_parts: Vec<Object3D>,
+    pub part_animations: Vec<PartAnimation3D>,
+    pub camera: Option<Camera3DSpec>,
+    pub view: Option<ViewPreset3D>,
+    pub shading: Option<ShadingMode3D>,
+    pub environment: Option<Environment3DSpec>,
+    pub lights: Vec<Light3D>,
+    pub fog: Option<Fog3DSpec>,
+    pub background_top: Option<String>,
+    pub background_bottom: Option<String>,
+    pub ground_grid: Option<bool>,
+    pub post: Option<PostFx3D>,
+}
+
+impl CompiledDsl3D {
+    pub fn into_scene_spec(self, mut base: Scene3DSpec) -> Scene3DSpec {
+        for (name, mut obj) in self.named_parts {
+            if obj.id.is_none() {
+                obj.id = Some(name);
+            }
+            base.objects.push(obj);
+        }
+        base.objects.extend(self.anonymous_parts);
+        base.part_animations.extend(self.part_animations);
+        if let Some(c) = self.camera {
+            base.camera = c;
+        }
+        if let Some(v) = self.view {
+            base.view = v;
+        }
+        if let Some(s) = self.shading {
+            base.shading = s;
+        }
+        if let Some(e) = self.environment {
+            base.environment = e;
+        }
+        if !self.lights.is_empty() {
+            base.lights.extend(self.lights);
+        }
+        if let Some(f) = self.fog {
+            base.fog = Some(f);
+        }
+        if let Some(bt) = self.background_top {
+            base.background_top = Some(bt);
+        }
+        if let Some(bb) = self.background_bottom {
+            base.background_bottom = Some(bb);
+        }
+        if let Some(g) = self.ground_grid {
+            base.ground_grid = g;
+        }
+        if let Some(p) = self.post {
+            base.post = p;
+        }
+        base
+    }
+}
+
+struct EvalCtx {
+    vars: BTreeMap<String, DslVal>,
+    macros: BTreeMap<String, MacroDef>,
+    named_parts: BTreeMap<String, Object3D>,
+    anonymous_parts: Vec<Object3D>,
+    part_animations: Vec<PartAnimation3D>,
+    camera: Option<Camera3DSpec>,
+    view: Option<ViewPreset3D>,
+    shading: Option<ShadingMode3D>,
+    environment: Option<Environment3DSpec>,
+    lights: Vec<Light3D>,
+    fog: Option<Fog3DSpec>,
+    background_top: Option<String>,
+    background_bottom: Option<String>,
+    ground_grid: Option<bool>,
+    post: Option<PostFx3D>,
+    steps: usize,
+    macro_depth: usize,
+}
+
+impl EvalCtx {
+    fn new(seed_parts: &BTreeMap<String, Object3D>) -> Self {
+        let mut vars = BTreeMap::new();
+        vars.insert("pi".into(), DslVal::Num(PI));
+        vars.insert("tau".into(), DslVal::Num(TAU));
+        for (name, obj) in seed_parts {
+            vars.insert(name.clone(), DslVal::Obj(Box::new(obj.clone())));
+        }
+        Self {
+            vars,
+            macros: BTreeMap::new(),
+            named_parts: BTreeMap::new(),
+            anonymous_parts: Vec::new(),
+            part_animations: Vec::new(),
+            camera: None,
+            view: None,
+            shading: None,
+            environment: None,
+            lights: Vec::new(),
+            fog: None,
+            background_top: None,
+            background_bottom: None,
+            ground_grid: None,
+            post: None,
+            steps: 0,
+            macro_depth: 0,
+        }
+    }
+
+    fn tick(&mut self) -> ZStudioResult<()> {
+        self.steps += 1;
+        if self.steps > MAX_DSL_EVAL_STEPS {
+            return Err(ZStudioError::SceneLimit {
+                message: format!("3D DSL exceeded {MAX_DSL_EVAL_STEPS} evaluation steps"),
+            });
+        }
+        Ok(())
+    }
+
+    fn eval_args(&mut self, args: &[Arg]) -> ZStudioResult<(Vec<DslVal>, BTreeMap<String, DslVal>)> {
+        let mut pos = Vec::with_capacity(args.len());
+        let mut kw = BTreeMap::new();
+        for a in args {
+            match a {
+                Arg::Pos(e) => pos.push(self.eval_expr(e)?),
+                Arg::Kw(k, e) => {
+                    kw.insert(k.clone(), self.eval_expr(e)?);
+                }
+            }
+        }
+        Ok((pos, kw))
+    }
+
+    fn eval_expr(&mut self, expr: &Expr) -> ZStudioResult<DslVal> {
+        self.tick()?;
+        match expr {
+            Expr::Num(n) => Ok(DslVal::Num(*n)),
+            Expr::Str(s) => Ok(DslVal::Str(s.clone())),
+            Expr::Bool(b) => Ok(DslVal::Bool(*b)),
+            Expr::Var(name) => self.vars.get(name).cloned().ok_or_else(|| {
+                ZStudioError::invalid_arg(
+                    format!("undefined 3D DSL variable `{name}`"),
+                    "Define variables before use or check spelling.",
+                )
+            }),
+            Expr::UnaryNeg(inner) => match self.eval_expr(inner)? {
+                DslVal::Num(n) => Ok(DslVal::Num(-n)),
+                other => Err(ZStudioError::invalid_arg(
+                    format!("cannot negate value {other:?}"),
+                    "Unary `-` applies only to numbers.",
+                )),
+            },
+            Expr::Binary { op, lhs, rhs } => {
+                let lv = self.eval_expr(lhs)?;
+                let rv = self.eval_expr(rhs)?;
+                match (op, lv, rv) {
+                    (BinOp::Add, DslVal::Num(a), DslVal::Num(b)) => Ok(DslVal::Num(a + b)),
+                    (BinOp::Sub, DslVal::Num(a), DslVal::Num(b)) => Ok(DslVal::Num(a - b)),
+                    (BinOp::Mul, DslVal::Num(a), DslVal::Num(b)) => Ok(DslVal::Num(a * b)),
+                    (BinOp::Div, DslVal::Num(a), DslVal::Num(b)) => {
+                        if b.abs() < 1e-12 {
+                            return Err(ZStudioError::invalid_arg(
+                                "division by zero in 3D DSL",
+                                "Guard denominators against 0.",
+                            ));
+                        }
+                        Ok(DslVal::Num(a / b))
+                    }
+                    (BinOp::Rem, DslVal::Num(a), DslVal::Num(b)) => {
+                        if b.abs() < 1e-12 {
+                            return Err(ZStudioError::invalid_arg(
+                                "modulo by zero in 3D DSL",
+                                "Guard modulo divisor against 0.",
+                            ));
+                        }
+                        Ok(DslVal::Num(a % b))
+                    }
+                    (BinOp::Add, DslVal::List(mut a), DslVal::List(b)) => {
+                        a.extend(b);
+                        Ok(DslVal::List(a))
+                    }
+                    (BinOp::Add, DslVal::Str(a), DslVal::Str(b)) => {
+                        Ok(DslVal::Str(format!("{a}{b}")))
+                    }
+                    _ => Err(ZStudioError::invalid_arg(
+                        "incompatible operand types in binary expression",
+                        "Arithmetic operators apply to numbers; `+` also concatenates lists/strings.",
+                    )),
+                }
+            }
+            Expr::List(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    out.push(self.eval_expr(item)?);
+                }
+                Ok(DslVal::List(out))
+            }
+            Expr::ListComp {
+                elem,
+                var,
+                iter_expr,
+            } => {
+                let seq = match self.eval_expr(iter_expr)? {
+                    DslVal::List(v) => v,
+                    _ => {
+                        return Err(ZStudioError::invalid_arg(
+                            "list comprehension iterator must be a list or `range(...)`",
+                            "Example: `[box(0.2,0.2,0.2) | at(i,0,0) for i in range(5)]`",
+                        ));
+                    }
+                };
+                if seq.len() > MAX_DSL_LOOP_ITEMS {
+                    return Err(ZStudioError::SceneLimit {
+                        message: format!(
+                            "list comprehension length {} exceeds limit {MAX_DSL_LOOP_ITEMS}",
+                            seq.len()
+                        ),
+                    });
+                }
+                let saved = self.vars.get(var).cloned();
+                let mut out = Vec::with_capacity(seq.len());
+                for val in seq {
+                    self.vars.insert(var.clone(), val);
+                    out.push(self.eval_expr(elem)?);
+                }
+                match saved {
+                    Some(prev) => {
+                        self.vars.insert(var.clone(), prev);
+                    }
+                    None => {
+                        self.vars.remove(var);
+                    }
+                }
+                Ok(DslVal::List(out))
+            }
+            Expr::Call { name, args } => {
+                let (pos, kw) = self.eval_args(args)?;
+                self.eval_call(name, None, &pos, &kw)
+            }
+            Expr::Pipe {
+                lhs,
+                stage_name,
+                args,
+            } => {
+                let piped = self.eval_expr(lhs)?;
+                let (pos, kw) = self.eval_args(args)?;
+                self.eval_call(stage_name, Some(piped), &pos, &kw)
+            }
+        }
+    }
+
+    fn eval_call(
+        &mut self,
+        name: &str,
+        piped: Option<DslVal>,
+        pos: &[DslVal],
+        kw: &BTreeMap<String, DslVal>,
+    ) -> ZStudioResult<DslVal> {
+        // User-defined macro invocation
+        if let Some(mdef) = self.macros.get(name).cloned() {
+            if self.macro_depth >= MAX_DSL_MACRO_DEPTH {
+                return Err(ZStudioError::SceneLimit {
+                    message: format!("3D DSL macro recursion exceeded {MAX_DSL_MACRO_DEPTH}"),
+                });
+            }
+            let mut all_pos = Vec::with_capacity(pos.len() + usize::from(piped.is_some()));
+            if let Some(p) = piped {
+                all_pos.push(p);
+            }
+            all_pos.extend(pos.iter().cloned());
+
+            let mut saved_bindings: Vec<(String, Option<DslVal>)> =
+                Vec::with_capacity(mdef.params.len());
+            for (idx, (pname, default_expr)) in mdef.params.iter().enumerate() {
+                let bound = if let Some(v) = kw.get(pname) {
+                    v.clone()
+                } else if let Some(v) = all_pos.get(idx) {
+                    v.clone()
+                } else if let Some(def_e) = default_expr {
+                    self.eval_expr(def_e)?
+                } else {
+                    return Err(ZStudioError::invalid_arg(
+                        format!("macro `{name}` missing required argument `{pname}`"),
+                        "Pass all required macro parameters.",
+                    ));
+                };
+                let prev = self.vars.insert(pname.clone(), bound);
+                saved_bindings.push((pname.clone(), prev));
+            }
+            self.macro_depth += 1;
+            let res = self.eval_expr(&mdef.body);
+            self.macro_depth -= 1;
+            for (pname, prev) in saved_bindings {
+                match prev {
+                    Some(v) => {
+                        self.vars.insert(pname, v);
+                    }
+                    None => {
+                        self.vars.remove(&pname);
+                    }
+                }
+            }
+            return res;
+        }
+
+        // Dispatch pure math & list utilities
+        match name {
+            "range" => {
+                let (start, end, step) = match pos.len() {
+                    1 => (0i64, pos[0].as_f64().unwrap_or(0.0) as i64, 1i64),
+                    2 => (
+                        pos[0].as_f64().unwrap_or(0.0) as i64,
+                        pos[1].as_f64().unwrap_or(0.0) as i64,
+                        1i64,
+                    ),
+                    3 => (
+                        pos[0].as_f64().unwrap_or(0.0) as i64,
+                        pos[1].as_f64().unwrap_or(0.0) as i64,
+                        (pos[2].as_f64().unwrap_or(1.0) as i64).max(1),
+                    ),
+                    _ => {
+                        return Err(ZStudioError::invalid_arg(
+                            "`range` expects 1 to 3 integer arguments",
+                            "Usage: `range(n)` or `range(start, end)`.",
+                        ));
+                    }
+                };
+                let mut items = Vec::new();
+                let mut cur = start;
+                while cur < end && items.len() < MAX_DSL_LOOP_ITEMS {
+                    items.push(DslVal::Num(cur as f64));
+                    cur += step;
+                }
+                return Ok(DslVal::List(items));
+            }
+            "len" => {
+                let n = match pos.first() {
+                    Some(DslVal::List(v)) => v.len(),
+                    Some(DslVal::Str(s)) => s.chars().count(),
+                    _ => 0,
+                };
+                return Ok(DslVal::Num(n as f64));
+            }
+            "sin" => return Ok(DslVal::Num(arg_f64(pos, kw, 0, "x", 0.0).sin())),
+            "cos" => return Ok(DslVal::Num(arg_f64(pos, kw, 0, "x", 0.0).cos())),
+            "tan" => return Ok(DslVal::Num(arg_f64(pos, kw, 0, "x", 0.0).tan())),
+            "abs" => return Ok(DslVal::Num(arg_f64(pos, kw, 0, "x", 0.0).abs())),
+            "sqrt" => return Ok(DslVal::Num(arg_f64(pos, kw, 0, "x", 0.0).max(0.0).sqrt())),
+            "floor" => return Ok(DslVal::Num(arg_f64(pos, kw, 0, "x", 0.0).floor())),
+            "ceil" => return Ok(DslVal::Num(arg_f64(pos, kw, 0, "x", 0.0).ceil())),
+            "round" => return Ok(DslVal::Num(arg_f64(pos, kw, 0, "x", 0.0).round())),
+            "rad" => return Ok(DslVal::Num(arg_f64(pos, kw, 0, "deg", 0.0).to_radians())),
+            "deg" => return Ok(DslVal::Num(arg_f64(pos, kw, 0, "rad", 0.0).to_degrees())),
+            "min" => {
+                return Ok(DslVal::Num(
+                    arg_f64(pos, kw, 0, "a", 0.0).min(arg_f64(pos, kw, 1, "b", 0.0)),
+                ));
+            }
+            "max" => {
+                return Ok(DslVal::Num(
+                    arg_f64(pos, kw, 0, "a", 0.0).max(arg_f64(pos, kw, 1, "b", 0.0)),
+                ));
+            }
+            "pow" => {
+                return Ok(DslVal::Num(
+                    arg_f64(pos, kw, 0, "a", 0.0).powf(arg_f64(pos, kw, 1, "b", 1.0)),
+                ));
+            }
+            "clamp" => {
+                let x = arg_f64(pos, kw, 0, "x", 0.0);
+                let lo = arg_f64(pos, kw, 1, "lo", 0.0);
+                let hi = arg_f64(pos, kw, 2, "hi", 1.0);
+                return Ok(DslVal::Num(x.clamp(lo, hi)));
+            }
+            "lerp" => {
+                let a = arg_f64(pos, kw, 0, "a", 0.0);
+                let b = arg_f64(pos, kw, 1, "b", 1.0);
+                let t = arg_f64(pos, kw, 2, "t", 0.5);
+                return Ok(DslVal::Num(a + (b - a) * t));
+            }
+            _ => {}
+        }
+
+        // Dispatch scene-level configuration directives
+        match name {
+            "env" | "environment" => {
+                let preset_str = arg_str(pos, kw, 0, "preset").unwrap_or("studio");
+                let preset = parse_env_preset(preset_str);
+                self.environment = Some(Environment3DSpec {
+                    preset,
+                    intensity: arg_f32(pos, kw, 1, "intensity", 1.0),
+                    rotation_deg: kw.get("rotation_deg").and_then(DslVal::as_f32).unwrap_or(0.0),
+                    sun_elevation_deg: kw.get("sun_elevation").and_then(DslVal::as_f32),
+                    sun_azimuth_deg: kw.get("sun_azimuth").and_then(DslVal::as_f32),
+                    turbidity: kw.get("turbidity").and_then(DslVal::as_f32),
+                    visible_background: kw
+                        .get("bg")
+                        .or_else(|| kw.get("visible_background"))
+                        .and_then(DslVal::as_bool)
+                        .unwrap_or(false),
+                });
+                return Ok(DslVal::Unit);
+            }
+            "camera" => {
+                let mut cam = self.camera.clone().unwrap_or_default();
+                if let Some(p) = kw.get("pos").or_else(|| kw.get("position")).or_else(|| pos.first()).and_then(DslVal::as_vec3) {
+                    cam.position = Some(p);
+                }
+                if let Some(t) = kw.get("target").or_else(|| pos.get(1)).and_then(DslVal::as_vec3) {
+                    cam.target = Some(t);
+                }
+                if let Some(fov) = kw.get("fov").or_else(|| kw.get("fov_deg")).and_then(DslVal::as_f32) {
+                    cam.fov_deg = fov;
+                }
+                if let Some(tt) = kw.get("turntable").or_else(|| kw.get("turntable_deg_per_sec")).and_then(DslVal::as_f32) {
+                    cam.turntable_deg_per_sec = tt;
+                }
+                if let Some(d) = kw.get("dolly").and_then(DslVal::as_f32) {
+                    cam.dolly = d;
+                }
+                self.camera = Some(cam);
+                return Ok(DslVal::Unit);
+            }
+            "view" => {
+                let v_str = arg_str(pos, kw, 0, "preset").unwrap_or("iso");
+                self.view = Some(parse_view_preset(v_str));
+                return Ok(DslVal::Unit);
+            }
+            "shading" => {
+                let s_str = arg_str(pos, kw, 0, "mode").unwrap_or("pbr");
+                self.shading = Some(parse_shading_mode(s_str));
+                return Ok(DslVal::Unit);
+            }
+            "ground" | "ground_grid" => {
+                self.ground_grid = Some(
+                    pos.first()
+                        .and_then(DslVal::as_bool)
+                        .or_else(|| kw.get("enabled").and_then(DslVal::as_bool))
+                        .unwrap_or(true),
+                );
+                return Ok(DslVal::Unit);
+            }
+            "bg" | "background" => {
+                if let Some(top) = arg_str(pos, kw, 0, "top").or_else(|| kw.get("color").and_then(DslVal::as_str)) {
+                    self.background_top = Some(top.to_string());
+                    self.background_bottom = Some(
+                        arg_str(pos, kw, 1, "bottom")
+                            .unwrap_or(top)
+                            .to_string(),
+                    );
+                }
+                return Ok(DslVal::Unit);
+            }
+            "fog" => {
+                self.fog = Some(Fog3DSpec {
+                    density: arg_f32(pos, kw, 0, "density", 0.045),
+                    start: arg_f32(pos, kw, 1, "start", 2.0),
+                    height_falloff: kw.get("height_falloff").and_then(DslVal::as_f32).unwrap_or(0.0),
+                    base_height: kw.get("base_height").and_then(DslVal::as_f32).unwrap_or(0.0),
+                    color: kw.get("color").and_then(DslVal::as_str).map(ToOwned::to_owned),
+                });
+                return Ok(DslVal::Unit);
+            }
+            "post" => {
+                let mut post = self.post.clone().unwrap_or_default();
+                if let Some(v) = kw.get("exposure").and_then(DslVal::as_f32) {
+                    post.exposure = v;
+                }
+                if let Some(v) = kw.get("bloom").or_else(|| kw.get("bloom_strength")).and_then(DslVal::as_f32) {
+                    post.bloom_strength = v;
+                }
+                if let Some(v) = kw.get("ssao").and_then(DslVal::as_bool) {
+                    post.ssao = v;
+                }
+                if let Some(v) = kw.get("rt_shadows").or_else(|| kw.get("raytraced_shadows")).and_then(DslVal::as_bool) {
+                    post.raytraced_shadows = v;
+                }
+                if let Some(v) = kw.get("rt_reflections").or_else(|| kw.get("raytraced_reflections")).and_then(DslVal::as_bool) {
+                    post.raytraced_reflections = v;
+                }
+                if let Some(v) = kw.get("rt_ao").or_else(|| kw.get("raytraced_ao")).and_then(DslVal::as_bool) {
+                    post.raytraced_ao = v;
+                }
+                if let Some(tm) = kw.get("tone_mapping").and_then(DslVal::as_str) {
+                    post.tone_mapping = match tm.to_ascii_lowercase().as_str() {
+                        "agx" => ToneMapping3D::Agx,
+                        "reinhard" => ToneMapping3D::Reinhard,
+                        "linear" => ToneMapping3D::Linear,
+                        _ => ToneMapping3D::AcesFilmic,
+                    };
+                }
+                self.post = Some(post);
+                return Ok(DslVal::Unit);
+            }
+            "anim_part" => {
+                let target = arg_str(pos, kw, 0, "target").unwrap_or("").to_string();
+                let mode = parse_part_match_mode(kw.get("mode").or_else(|| kw.get("match_mode")).and_then(DslVal::as_str).unwrap_or("contains"));
+                let pa = PartAnimation3D {
+                    target,
+                    match_mode: mode,
+                    pivot: kw.get("pivot").and_then(DslVal::as_vec3).unwrap_or([0.0; 3]),
+                    position: kw.get("pos").or_else(|| kw.get("position")).and_then(DslVal::as_vec3).unwrap_or([0.0; 3]),
+                    rotation_deg: kw.get("rot").or_else(|| kw.get("rotation_deg")).and_then(DslVal::as_vec3).unwrap_or([0.0; 3]),
+                    scale: kw.get("scale").and_then(DslVal::as_vec3).unwrap_or([1.0; 3]),
+                    spin_deg_per_sec: kw.get("spin").and_then(DslVal::as_vec3).unwrap_or([0.0; 3]),
+                    bob_amp: kw.get("bob").or_else(|| kw.get("bob_amp")).and_then(DslVal::as_f32).unwrap_or(0.0),
+                    bob_freq: kw.get("bob_freq").or_else(|| kw.get("freq")).and_then(DslVal::as_f32).unwrap_or(1.0),
+                    bob_phase: kw.get("phase").and_then(DslVal::as_f32).unwrap_or(0.0),
+                    sway_deg: kw.get("sway").or_else(|| kw.get("sway_deg")).and_then(DslVal::as_vec3).unwrap_or([0.0; 3]),
+                    sway_freq: kw.get("sway_freq").or_else(|| kw.get("freq")).and_then(DslVal::as_f32).unwrap_or(1.0),
+                    keyframes: Vec::new(),
+                    loop_mode: parse_loop_mode(kw.get("loop_mode").and_then(DslVal::as_str).unwrap_or("loop")),
+                };
+                self.part_animations.push(pa);
+                return Ok(DslVal::Unit);
+            }
+            _ => {}
+        }
+
+        // Dispatch pipe modifiers (operate on `piped` Object3D or list of Object3Ds)
+        if let Some(lhs) = piped {
+            return eval_pipe_stage(name, lhs, pos, kw);
+        }
+
+        // Dispatch geometry constructors
+        let obj = eval_geometry_constructor(name, pos, kw)?;
+        Ok(DslVal::Obj(Box::new(obj)))
+    }
+}
+
+fn eval_geometry_constructor(
+    name: &str,
+    pos: &[DslVal],
+    kw: &BTreeMap<String, DslVal>,
+) -> ZStudioResult<Object3D> {
+    match name {
+        "box" => {
+            let w = arg_f32(pos, kw, 0, "w", 1.0);
+            let h = arg_f32(pos, kw, 1, "h", w);
+            let d = arg_f32(pos, kw, 2, "d", h);
+            let bevel = arg_f32(pos, kw, 3, "bevel", 0.0);
+            Ok(Object3D {
+                geometry: Some(Primitive3D::Box {
+                    size: [w, h, d],
+                    bevel,
+                }),
+                ..Default::default()
+            })
+        }
+        "sphere" => Ok(Object3D {
+            geometry: Some(Primitive3D::Sphere {
+                radius: arg_f32(pos, kw, 0, "r", 0.5),
+                segments: arg_f32(pos, kw, 1, "seg", 32.0).clamp(6.0, 72.0) as u16,
+                rings: arg_f32(pos, kw, 2, "rings", 20.0).clamp(4.0, 48.0) as u16,
+            }),
+            ..Default::default()
+        }),
+        "ico" | "icosphere" => Ok(Object3D {
+            geometry: Some(Primitive3D::Icosphere {
+                radius: arg_f32(pos, kw, 0, "r", 0.5),
+                subdivisions: arg_f32(pos, kw, 1, "sub", 2.0).clamp(0.0, 4.0) as u8,
+            }),
+            ..Default::default()
+        }),
+        "cyl" | "cylinder" => {
+            let r = arg_f32(pos, kw, 0, "r", 0.5);
+            let h = arg_f32(pos, kw, 1, "h", 1.0);
+            let r_top = kw.get("r_top").and_then(DslVal::as_f32).unwrap_or(r);
+            let r_bot = kw.get("r_bot").and_then(DslVal::as_f32).unwrap_or(r);
+            let seg = arg_f32(pos, kw, 2, "seg", 32.0).clamp(3.0, 96.0) as u16;
+            let open_ended = kw.get("open").and_then(DslVal::as_bool).unwrap_or(false);
+            Ok(Object3D {
+                geometry: Some(Primitive3D::Cylinder {
+                    radius_top: r_top,
+                    radius_bottom: r_bot,
+                    height: h,
+                    segments: seg,
+                    open_ended,
+                }),
+                ..Default::default()
+            })
+        }
+        "cone" => Ok(Object3D {
+            geometry: Some(Primitive3D::Cone {
+                radius: arg_f32(pos, kw, 0, "r", 0.5),
+                height: arg_f32(pos, kw, 1, "h", 1.0),
+                segments: arg_f32(pos, kw, 2, "seg", 32.0).clamp(3.0, 96.0) as u16,
+            }),
+            ..Default::default()
+        }),
+        "capsule" => Ok(Object3D {
+            geometry: Some(Primitive3D::Capsule {
+                radius: arg_f32(pos, kw, 0, "r", 0.35),
+                length: arg_f32(pos, kw, 1, "len", 1.0),
+                segments: arg_f32(pos, kw, 2, "seg", 24.0).clamp(6.0, 64.0) as u16,
+                rings: kw.get("rings").and_then(DslVal::as_f32).unwrap_or(10.0).clamp(3.0, 24.0) as u16,
+            }),
+            ..Default::default()
+        }),
+        "torus" => Ok(Object3D {
+            geometry: Some(Primitive3D::Torus {
+                major_radius: arg_f32(pos, kw, 0, "major", 1.0),
+                minor_radius: arg_f32(pos, kw, 1, "minor", 0.3),
+                radial_segments: kw.get("rseg").and_then(DslVal::as_f32).unwrap_or(20.0).clamp(6.0, 48.0) as u16,
+                tubular_segments: kw.get("tseg").and_then(DslVal::as_f32).unwrap_or(32.0).clamp(8.0, 72.0) as u16,
+            }),
+            ..Default::default()
+        }),
+        "plane" => Ok(Object3D {
+            geometry: Some(Primitive3D::Plane {
+                width: arg_f32(pos, kw, 0, "w", 6.0),
+                depth: arg_f32(pos, kw, 1, "d", arg_f32(pos, kw, 0, "w", 6.0)),
+                subdivisions: arg_f32(pos, kw, 2, "sub", 1.0).clamp(1.0, 32.0) as u16,
+            }),
+            ..Default::default()
+        }),
+        "extrude" | "extrude2d" => {
+            let mut pts = Vec::new();
+            let mut svg_path = None;
+            if let Some(first) = pos.first().or_else(|| kw.get("points")) {
+                match first {
+                    DslVal::List(arr) => {
+                        for item in arr {
+                            if let Some(p) = item.as_vec2() {
+                                pts.push(p);
+                            }
+                        }
+                    }
+                    DslVal::Str(d) => svg_path = Some(d.clone()),
+                    _ => {}
+                }
+            }
+            if let Some(d) = kw.get("svg_path").and_then(DslVal::as_str) {
+                svg_path = Some(d.to_string());
+            }
+            Ok(Object3D {
+                geometry: Some(Primitive3D::Extrude2d {
+                    points: pts,
+                    svg_path,
+                    depth: arg_f32(pos, kw, 1, "depth", 0.2),
+                    bevel: arg_f32(pos, kw, 2, "bevel", 0.0),
+                }),
+                ..Default::default()
+            })
+        }
+        "lathe" => {
+            let mut profile = Vec::new();
+            if let Some(DslVal::List(arr)) = pos.first().or_else(|| kw.get("profile")) {
+                for item in arr {
+                    if let Some(p) = item.as_vec2() {
+                        profile.push(p);
+                    }
+                }
+            }
+            Ok(Object3D {
+                geometry: Some(Primitive3D::Lathe {
+                    profile,
+                    segments: arg_f32(pos, kw, 1, "seg", 32.0).clamp(4.0, 96.0) as u16,
+                }),
+                ..Default::default()
+            })
+        }
+        "tube" => {
+            let mut path = Vec::new();
+            if let Some(DslVal::List(arr)) = pos.first().or_else(|| kw.get("path")) {
+                for item in arr {
+                    if let Some(p) = item.as_vec3() {
+                        path.push(p);
+                    }
+                }
+            }
+            Ok(Object3D {
+                geometry: Some(Primitive3D::Tube {
+                    path,
+                    radius: arg_f32(pos, kw, 1, "r", 0.12),
+                    tubular_segments: kw.get("seg").and_then(DslVal::as_f32).unwrap_or(32.0).clamp(4.0, 128.0) as u16,
+                    radial_segments: kw.get("rseg").and_then(DslVal::as_f32).unwrap_or(12.0).clamp(4.0, 36.0) as u16,
+                    closed: kw.get("closed").and_then(DslVal::as_bool).unwrap_or(false),
+                }),
+                ..Default::default()
+            })
+        }
+        "gear" => Ok(Object3D {
+            geometry: Some(Primitive3D::Gear {
+                teeth: arg_f32(pos, kw, 0, "teeth", 16.0).clamp(6.0, 48.0) as u16,
+                module: arg_f32(pos, kw, 1, "module", 0.14),
+                thickness: arg_f32(pos, kw, 2, "thick", 0.28),
+                bore_radius: arg_f32(pos, kw, 3, "bore", 0.25),
+            }),
+            ..Default::default()
+        }),
+        "text3d" => Ok(Object3D {
+            geometry: Some(Primitive3D::Text3D {
+                text: arg_str(pos, kw, 0, "text").unwrap_or("ZENKO").to_string(),
+                depth: arg_f32(pos, kw, 1, "depth", 0.28),
+                bevel: arg_f32(pos, kw, 2, "bevel", 0.03),
+                bold: kw.get("bold").and_then(DslVal::as_bool).unwrap_or(true),
+                italic: kw.get("italic").and_then(DslVal::as_bool).unwrap_or(false),
+                mono: kw.get("mono").and_then(DslVal::as_bool).unwrap_or(false),
+                letter_spacing: kw.get("spacing").and_then(DslVal::as_f32).unwrap_or(0.04),
+            }),
+            ..Default::default()
+        }),
+        "group" => {
+            let mut children = Vec::new();
+            for item in pos {
+                item.collect_objects(&mut children);
+            }
+            Ok(Object3D {
+                children,
+                ..Default::default()
+            })
+        }
+        other => Err(ZStudioError::invalid_arg(
+            format!("unknown 3D DSL constructor `{other}`"),
+            "Use `box`, `sphere`, `ico`, `cyl`, `cone`, `capsule`, `torus`, `plane`, `extrude`, `lathe`, `tube`, `gear`, `text3d`, or `group`.",
+        )),
+    }
+}
+
+fn eval_pipe_stage(
+    name: &str,
+    lhs: DslVal,
+    pos: &[DslVal],
+    kw: &BTreeMap<String, DslVal>,
+) -> ZStudioResult<DslVal> {
+    // Auto-wrap a list of objects (e.g. from `[... for i in range(n)]`) into a group Object3D
+    let mut obj = match lhs {
+        DslVal::Obj(o) => *o,
+        DslVal::List(items) => {
+            let mut children = Vec::new();
+            for item in items {
+                item.collect_objects(&mut children);
+            }
+            Object3D {
+                children,
+                ..Default::default()
+            }
+        }
+        other => {
+            return Err(ZStudioError::invalid_arg(
+                format!("cannot pipe non-geometry value {other:?} into `{name}`"),
+                "Pipe `|` stages operate on 3D geometry objects or lists of objects.",
+            ));
+        }
+    };
+
+    match name {
+        "at" | "pos" | "position" => {
+            let v = extract_vec3_args(pos, kw, obj.position);
+            obj.position = v;
+        }
+        "move" | "translate" => {
+            let d = extract_vec3_args(pos, kw, [0.0; 3]);
+            obj.position = [
+                obj.position[0] + d[0],
+                obj.position[1] + d[1],
+                obj.position[2] + d[2],
+            ];
+        }
+        "rot" | "rotate" => {
+            let r = extract_vec3_args(pos, kw, [0.0; 3]);
+            obj.rotation_deg = [
+                obj.rotation_deg[0] + r[0],
+                obj.rotation_deg[1] + r[1],
+                obj.rotation_deg[2] + r[2],
+            ];
+        }
+        "scale" => {
+            let s = match pos.len() {
+                1 => {
+                    let v = pos[0].as_vec3().unwrap_or([1.0; 3]);
+                    v
+                }
+                _ => extract_vec3_args(pos, kw, [1.0; 3]),
+            };
+            obj.scale = [obj.scale[0] * s[0], obj.scale[1] * s[1], obj.scale[2] * s[2]];
+        }
+        "pivot" => {
+            obj.pivot = extract_vec3_args(pos, kw, [0.0; 3]);
+        }
+        "id" | "name" => {
+            if let Some(s) = arg_str(pos, kw, 0, "id") {
+                obj.id = Some(s.to_string());
+            }
+        }
+        "mirror" => {
+            let axis = arg_str(pos, kw, 0, "axis").unwrap_or("x").to_ascii_lowercase();
+            let keep_orig = kw.get("keep").and_then(DslVal::as_bool).unwrap_or(true);
+            let mut twin = obj.clone();
+            match axis.as_str() {
+                "y" => {
+                    twin.position[1] = -twin.position[1];
+                    twin.pivot[1] = -twin.pivot[1];
+                    twin.scale[1] = -twin.scale[1];
+                    twin.sway_deg[0] = -twin.sway_deg[0];
+                    twin.sway_deg[2] = -twin.sway_deg[2];
+                }
+                "z" => {
+                    twin.position[2] = -twin.position[2];
+                    twin.pivot[2] = -twin.pivot[2];
+                    twin.scale[2] = -twin.scale[2];
+                    twin.sway_deg[0] = -twin.sway_deg[0];
+                    twin.sway_deg[1] = -twin.sway_deg[1];
+                }
+                _ => {
+                    twin.position[0] = -twin.position[0];
+                    twin.pivot[0] = -twin.pivot[0];
+                    twin.scale[0] = -twin.scale[0];
+                    twin.sway_deg[1] = -twin.sway_deg[1];
+                    twin.sway_deg[2] = -twin.sway_deg[2];
+                }
+            }
+            if let Some(ref base_id) = twin.id {
+                twin.id = Some(format!("{base_id}_mirror_{axis}"));
+            }
+            if keep_orig {
+                return Ok(DslVal::Obj(Box::new(Object3D {
+                    children: vec![obj, twin],
+                    ..Default::default()
+                })));
+            }
+            return Ok(DslVal::Obj(Box::new(twin)));
+        }
+        "array_linear" | "linear" => {
+            let count = arg_f32(pos, kw, 0, "count", 3.0).clamp(1.0, 64.0) as u16;
+            let dx = arg_f32(pos, kw, 1, "dx", 1.0);
+            let dy = arg_f32(pos, kw, 2, "dy", 0.0);
+            let dz = arg_f32(pos, kw, 3, "dz", 0.0);
+            obj.pattern_linear = Some(LinearPattern3D {
+                count,
+                step: [dx, dy, dz],
+            });
+        }
+        "array_radial" | "radial" => {
+            let count = arg_f32(pos, kw, 0, "count", 6.0).clamp(1.0, 64.0) as u16;
+            let radius = arg_f32(pos, kw, 1, "radius", 1.0);
+            let axis = parse_axis_3d(arg_str(pos, kw, 2, "axis").unwrap_or("y"));
+            obj.pattern_radial = Some(RadialPattern3D {
+                count,
+                radius,
+                axis,
+            });
+        }
+        "on" => {
+            let gap = arg_f32(pos, kw, 1, "gap", 0.0);
+            if let Some(base_obj) = pos.first().and_then(DslVal::as_obj)
+                && let (Some((my_lo, _)), Some((_, base_hi))) =
+                    (flatten_object_aabb_t0(&obj), flatten_object_aabb_t0(base_obj))
+            {
+                let delta_y = (base_hi.y + gap) - my_lo.y;
+                obj.position[1] += delta_y;
+            }
+        }
+        "align" => {
+            let axis_s = arg_str(pos, kw, 0, "axis").unwrap_or("y");
+            let anchor = arg_str(pos, kw, 1, "anchor").unwrap_or("min");
+            let target = arg_f32(pos, kw, 2, "val", 0.0);
+            if let Some((lo, hi)) = flatten_object_aabb_t0(&obj) {
+                let idx = match axis_s.to_ascii_lowercase().as_str() {
+                    "x" => 0,
+                    "z" => 2,
+                    _ => 1,
+                };
+                let cur = match anchor.to_ascii_lowercase().as_str() {
+                    "max" => hi.axis(idx),
+                    "center" | "mid" => 0.5 * (lo.axis(idx) + hi.axis(idx)),
+                    _ => lo.axis(idx),
+                };
+                obj.position[idx] += target - cur;
+            }
+        }
+        "union" | "cut" | "sub" | "subtract" | "intersect" => {
+            let op = match name {
+                "union" => BooleanOp3D::Union,
+                "intersect" => BooleanOp3D::Intersect,
+                _ => BooleanOp3D::Subtract,
+            };
+            let Some(other) = pos.first().and_then(DslVal::as_obj) else {
+                return Err(ZStudioError::invalid_arg(
+                    format!("CSG `{name}` expects a second geometry operand"),
+                    "Example: `box(2,1,2) | cut(cyl(0.4, 2))`",
+                ));
+            };
+            let res = arg_f32(pos, kw, 1, "res", 36.0).clamp(16.0, 64.0) as u16;
+            let base_geom = obj.geometry.clone().unwrap_or(Primitive3D::Box {
+                size: [1.0, 1.0, 1.0],
+                bevel: 0.0,
+            });
+            let tool_geom = other.geometry.clone().unwrap_or(Primitive3D::Box {
+                size: [1.0, 1.0, 1.0],
+                bevel: 0.0,
+            });
+            obj.geometry = Some(Primitive3D::BooleanCsg {
+                op,
+                a: Box::new(base_geom),
+                b: Box::new(tool_geom),
+                a_offset: [0.0, 0.0, 0.0],
+                b_offset: [
+                    other.position[0] - obj.position[0],
+                    other.position[1] - obj.position[1],
+                    other.position[2] - obj.position[2],
+                ],
+                resolution: Some(res),
+            });
+        }
+        "mat" | "material" => {
+            apply_material_args(&mut obj.material, pos, kw);
+            // Propagate material down to children that haven't set a custom color yet when piping onto a group
+            if obj.geometry.is_none() && !obj.children.is_empty() {
+                for ch in &mut obj.children {
+                    apply_material_args(&mut ch.material, pos, kw);
+                }
+            }
+        }
+        "spin" => {
+            obj.spin_deg_per_sec = extract_vec3_args(pos, kw, [0.0; 3]);
+        }
+        "bob" => {
+            obj.bob_amp = arg_f32(pos, kw, 0, "amp", 0.25);
+            obj.bob_freq = arg_f32(pos, kw, 1, "freq", 1.0);
+            obj.bob_phase = arg_f32(pos, kw, 2, "phase", 0.0);
+        }
+        "sway" => {
+            obj.sway_deg = [
+                arg_f32(pos, kw, 0, "rx", 0.0),
+                arg_f32(pos, kw, 1, "ry", 0.0),
+                arg_f32(pos, kw, 2, "rz", 0.0),
+            ];
+            if let Some(f) = kw.get("freq").or_else(|| pos.get(3)).and_then(DslVal::as_f32) {
+                obj.sway_freq = f;
+            }
+            if let Some(p) = kw.get("phase").and_then(DslVal::as_f32) {
+                obj.bob_phase = p;
+            }
+        }
+        "kf" | "keyframe" => {
+            let t = arg_f32(pos, kw, 0, "t", 0.0);
+            let kf = Keyframe3D {
+                time_sec: t,
+                position: kw.get("pos").or_else(|| kw.get("position")).and_then(DslVal::as_vec3),
+                rotation_deg: kw.get("rot").or_else(|| kw.get("rotation_deg")).and_then(DslVal::as_vec3),
+                scale: kw.get("scale").and_then(DslVal::as_vec3),
+                easing: parse_easing_3d(kw.get("ease").or_else(|| kw.get("easing")).and_then(DslVal::as_str).unwrap_or("ease_in_out")),
+            };
+            obj.keyframes.push(kf);
+        }
+        "loop_mode" => {
+            let lm = arg_str(pos, kw, 0, "mode").unwrap_or("loop");
+            obj.loop_mode = parse_loop_mode(lm);
+        }
+        other => {
+            return Err(ZStudioError::invalid_arg(
+                format!("unknown 3D DSL pipe stage `{other}`"),
+                "Valid stages: `at`, `move`, `rot`, `scale`, `pivot`, `mirror`, `on`, `align`, `array_linear`, `array_radial`, `union`, `cut`, `intersect`, `mat`, `spin`, `bob`, `sway`, `kf`, `loop_mode`.",
+            ));
+        }
+    }
+
+    Ok(DslVal::Obj(Box::new(obj)))
+}
+
+fn apply_material_args(
+    mat: &mut Material3D,
+    pos: &[DslVal],
+    kw: &BTreeMap<String, DslVal>,
+) {
+    if let Some(c) = pos.first().and_then(DslVal::as_str)
+        .or_else(|| kw.get("color").and_then(DslVal::as_str))
+        .or_else(|| kw.get("albedo").and_then(DslVal::as_str))
+    {
+        mat.color = c.to_string();
+    }
+    if let Some(c) = kw.get("secondary").or_else(|| kw.get("secondary_color")).and_then(DslVal::as_str) {
+        mat.secondary_color = Some(c.to_string());
+    }
+    if let Some(v) = kw.get("metal").or_else(|| kw.get("metallic")).and_then(DslVal::as_f32) {
+        mat.metallic = v;
+    }
+    if let Some(v) = kw.get("rough").or_else(|| kw.get("roughness")).and_then(DslVal::as_f32) {
+        mat.roughness = v;
+    }
+    if let Some(v) = kw.get("clearcoat").and_then(DslVal::as_f32) {
+        mat.clearcoat = v;
+    }
+    if let Some(v) = kw.get("trans").or_else(|| kw.get("transmission")).and_then(DslVal::as_f32) {
+        mat.transmission = v;
+    }
+    if let Some(v) = kw.get("ior").and_then(DslVal::as_f32) {
+        mat.ior = v;
+    }
+    if let Some(v) = kw.get("thickness").and_then(DslVal::as_f32) {
+        mat.thickness = v;
+    }
+    if let Some(c) = kw.get("attenuation").or_else(|| kw.get("attenuation_color")).and_then(DslVal::as_str) {
+        mat.attenuation_color = Some(c.to_string());
+    }
+    if let Some(v) = kw.get("sheen").and_then(DslVal::as_f32) {
+        mat.sheen = v;
+    }
+    if let Some(v) = kw.get("irid").or_else(|| kw.get("iridescence")).and_then(DslVal::as_f32) {
+        mat.iridescence = v;
+    }
+    if let Some(v) = kw.get("sss").or_else(|| kw.get("subsurface")).and_then(DslVal::as_f32) {
+        mat.subsurface = v;
+    }
+    if let Some(v) = kw.get("bump").or_else(|| kw.get("bump_strength")).and_then(DslVal::as_f32) {
+        mat.bump_strength = v;
+    }
+    if let Some(v) = kw.get("triplanar").and_then(DslVal::as_bool) {
+        mat.triplanar = v;
+    }
+    if let Some(c) = kw.get("emissive").and_then(DslVal::as_str) {
+        mat.emissive = Some(c.to_string());
+        if mat.emissive_strength <= 0.0 {
+            mat.emissive_strength = 1.0;
+        }
+    }
+    if let Some(v) = kw.get("emissive_strength").and_then(DslVal::as_f32) {
+        mat.emissive_strength = v;
+    }
+    if let Some(v) = kw.get("opacity").and_then(DslVal::as_f32) {
+        mat.opacity = v;
+    }
+    if let Some(v) = kw.get("double_sided").and_then(DslVal::as_bool) {
+        mat.double_sided = v;
+    }
+    if let Some(v) = kw.get("flat").or_else(|| kw.get("flat_shading")).and_then(DslVal::as_bool) {
+        mat.flat_shading = v;
+    }
+    if let Some(t) = kw.get("tex").or_else(|| kw.get("texture")).and_then(DslVal::as_str) {
+        mat.texture = match t.to_ascii_lowercase().as_str() {
+            "checker" => ProceduralTexture3D::Checker,
+            "grid" => ProceduralTexture3D::Grid,
+            "brushed_metal" | "brushed" => ProceduralTexture3D::BrushedMetal,
+            "marble" => ProceduralTexture3D::Marble,
+            "wood" => ProceduralTexture3D::Wood,
+            "carbon" => ProceduralTexture3D::Carbon,
+            "dots" => ProceduralTexture3D::Dots,
+            _ => ProceduralTexture3D::None,
+        };
+    }
+    if let Some(v) = kw.get("tex_scale").or_else(|| kw.get("texture_scale")).and_then(DslVal::as_f32) {
+        mat.texture_scale = v;
+    }
+}
+
+fn arg_f64(pos: &[DslVal], kw: &BTreeMap<String, DslVal>, idx: usize, key: &str, default: f64) -> f64 {
+    kw.get(key)
+        .and_then(DslVal::as_f64)
+        .or_else(|| pos.get(idx).and_then(DslVal::as_f64))
+        .unwrap_or(default)
+}
+
+fn arg_f32(pos: &[DslVal], kw: &BTreeMap<String, DslVal>, idx: usize, key: &str, default: f32) -> f32 {
+    arg_f64(pos, kw, idx, key, f64::from(default)) as f32
+}
+
+fn arg_str<'a>(pos: &'a [DslVal], kw: &'a BTreeMap<String, DslVal>, idx: usize, key: &str) -> Option<&'a str> {
+    kw.get(key)
+        .and_then(DslVal::as_str)
+        .or_else(|| pos.get(idx).and_then(DslVal::as_str))
+}
+
+fn extract_vec3_args(pos: &[DslVal], kw: &BTreeMap<String, DslVal>, fallback: [f32; 3]) -> [f32; 3] {
+    if let Some(v) = pos.first().and_then(|v| match v {
+        DslVal::List(_) => v.as_vec3(),
+        _ => None,
+    }) {
+        return v;
+    }
+    [
+        arg_f32(pos, kw, 0, "x", fallback[0]),
+        arg_f32(pos, kw, 1, "y", fallback[1]),
+        arg_f32(pos, kw, 2, "z", fallback[2]),
+    ]
+}
+
+fn parse_env_preset(s: &str) -> EnvironmentPreset3D {
+    match s.to_ascii_lowercase().as_str() {
+        "daylight" => EnvironmentPreset3D::Daylight,
+        "sunset" => EnvironmentPreset3D::Sunset,
+        "overcast" => EnvironmentPreset3D::Overcast,
+        "night_neon" | "neon" => EnvironmentPreset3D::NightNeon,
+        "clean_white" | "white" => EnvironmentPreset3D::CleanWhite,
+        "void" => EnvironmentPreset3D::Void,
+        _ => EnvironmentPreset3D::Studio,
+    }
+}
+
+fn parse_view_preset(s: &str) -> ViewPreset3D {
+    match s.to_ascii_lowercase().as_str() {
+        "front" => ViewPreset3D::Front,
+        "back" => ViewPreset3D::Back,
+        "left" => ViewPreset3D::Left,
+        "right" => ViewPreset3D::Right,
+        "top" => ViewPreset3D::Top,
+        "quad" => ViewPreset3D::Quad,
+        "custom" => ViewPreset3D::Custom,
+        _ => ViewPreset3D::Iso,
+    }
+}
+
+fn parse_shading_mode(s: &str) -> ShadingMode3D {
+    match s.to_ascii_lowercase().as_str() {
+        "path_trace" | "pathtrace" => ShadingMode3D::PathTrace,
+        "cel_toon" | "toon" => ShadingMode3D::CelToon,
+        "clay" => ShadingMode3D::Clay,
+        "normal" => ShadingMode3D::Normal,
+        "wireframe" => ShadingMode3D::Wireframe,
+        _ => ShadingMode3D::Pbr,
+    }
+}
+
+fn parse_axis_3d(s: &str) -> Axis3D {
+    match s.to_ascii_lowercase().as_str() {
+        "x" => Axis3D::X,
+        "z" => Axis3D::Z,
+        _ => Axis3D::Y,
+    }
+}
+
+fn parse_easing_3d(s: &str) -> Easing3D {
+    match s.to_ascii_lowercase().as_str() {
+        "linear" => Easing3D::Linear,
+        "ease_in" => Easing3D::EaseIn,
+        "ease_out" => Easing3D::EaseOut,
+        "smooth_step" | "smoothstep" => Easing3D::SmoothStep,
+        "step" => Easing3D::Step,
+        _ => Easing3D::EaseInOut,
+    }
+}
+
+fn parse_loop_mode(s: &str) -> LoopMode3D {
+    match s.to_ascii_lowercase().as_str() {
+        "clamp" => LoopMode3D::Clamp,
+        "ping_pong" | "pingpong" => LoopMode3D::PingPong,
+        _ => LoopMode3D::Loop,
+    }
+}
+
+fn parse_part_match_mode(s: &str) -> PartMatchMode3D {
+    match s.to_ascii_lowercase().as_str() {
+        "exact" => PartMatchMode3D::Exact,
+        "prefix" => PartMatchMode3D::Prefix,
+        "suffix" => PartMatchMode3D::Suffix,
+        _ => PartMatchMode3D::Contains,
+    }
+}
+
+/// Compiles a `ZStudio-Pipe` parametric 3D script (with optional existing scene part bindings
+/// for incremental stateful editing) into a typed `CompiledDsl3D`.
+pub fn compile_zstudio_dsl(
+    src: &str,
+    existing_parts: &BTreeMap<String, Object3D>,
+) -> ZStudioResult<CompiledDsl3D> {
+    let tokens = lex_dsl(src)?;
+    let mut parser = Parser::new(tokens);
+    let stmts = parser.parse_program()?;
+    let mut ctx = EvalCtx::new(existing_parts);
+
+    for stmt in stmts {
+        match stmt {
+            Stmt::Def { name, params, body } => {
+                ctx.macros.insert(name, MacroDef { params, body });
+            }
+            Stmt::Assign { name, expr } => {
+                let val = ctx.eval_expr(&expr)?;
+                ctx.vars.insert(name.clone(), val.clone());
+                // Names starting with `_` are private local helpers (not emitted to scene).
+                if !name.starts_with('_') {
+                    let mut collected = Vec::new();
+                    val.collect_objects(&mut collected);
+                    if collected.len() == 1 {
+                        let mut single = collected.remove(0);
+                        if single.id.is_none() {
+                            single.id = Some(name.clone());
+                        }
+                        ctx.named_parts.insert(name, single);
+                    } else if !collected.is_empty() {
+                        ctx.named_parts.insert(
+                            name.clone(),
+                            Object3D {
+                                id: Some(name),
+                                children: collected,
+                                ..Default::default()
+                            },
+                        );
+                    }
+                }
+            }
+            Stmt::Expr(expr) => {
+                let val = ctx.eval_expr(&expr)?;
+                val.collect_objects(&mut ctx.anonymous_parts);
+            }
+        }
+    }
+
+    let _ = Vec3::ZERO;
+    Ok(CompiledDsl3D {
+        named_parts: ctx.named_parts,
+        anonymous_parts: ctx.anonymous_parts,
+        part_animations: ctx.part_animations,
+        camera: ctx.camera,
+        view: ctx.view,
+        shading: ctx.shading,
+        environment: ctx.environment,
+        lights: ctx.lights,
+        fog: ctx.fog,
+        background_top: ctx.background_top,
+        background_bottom: ctx.background_bottom,
+        ground_grid: ctx.ground_grid,
+        post: ctx.post,
+    })
+}
