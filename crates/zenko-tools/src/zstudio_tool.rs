@@ -37,14 +37,14 @@ use zenko_zcraft::constants::{
 use zenko_zstudio::{
     AudioEnvelopeCurve, Axis3D, BLEND_MODE_NAMES, BlendMode, BrandKitSpec, CANVAS_PRESETS,
     CaptionStyle, DEFAULT_STUDIO_AUDIO_RATE, DIAGRAM_KIND_NAMES, DeckToVideoOptions, DiagramSpec,
-    Export3DFormat, HtmlCompileOptions, HtmlRenderEngineMode, LinearImageF32, MAX_ANIM_FRAMES,
-    MaskSpec, NleClip,
+    Export3DFormat, HtmlCompileOptions, HtmlRenderEngineMode, ImageTraceOptions, LinearImageF32,
+    MAX_ANIM_FRAMES, MaskSpec, NleClip,
     NleColorGrade, NleEditSpec, NleOverlay, PHOTO_LUT_PRESETS, PhotoOp, ProjectPatchOp,
     SOUNDTRACK_KINDS, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS, STUDIO_RECIPES, STUDIO_TEMPLATES,
     STUDIO_VIDEO_FORMATS, SafeZoneProfile, Scene3DSessionStore, Scene3DSpec, Scene3DTxOp,
     SceneTransitionKind, SfxEvent, SfxKind, SoundtrackKind, StudioAnimFormat, StudioCanvasSpec,
     StudioImageFormat, StudioMotionSpec, StudioPhotoSpec, StudioProjectFile, StudioProjectPayload,
-    StudioVideoFormat, VideoEncoderMode, ZStudioError, analyze_part_features,
+    StudioVideoFormat, SvgOptimizeOptions, VideoEncoderMode, ZStudioError, analyze_part_features,
     analyze_reference_gif_bytes, analyze_reference_rgba_sequence, analyze_wav_audio,
     apply_brand_kit_to_motion, apply_photo_pipeline_f32, apply_project_patches, audit_3d_print_dfm,
     compare_png_renders,
@@ -59,14 +59,16 @@ use zenko_zstudio::{
     export_scene3d_to_blueprint_svg, export_scene3d_to_glb, export_scene3d_to_obj,
     export_scene3d_to_step, export_scene3d_to_stl, extract_brand_from_html_or_css,
     ffmpeg_is_available, flatten_scene3d_public, html_has_scene_blocks, inspect_project,
-    lint_assembly, list_studio_recipes, list_studio_templates, mix_voice_bgm_and_sfx, parse_srt,
+    lint_assembly, list_studio_recipes, list_studio_templates, mix_voice_bgm_and_sfx,
+    optimize_svg, parse_srt,
     parse_vtt, reflow_motion_spec_for_preset, render_motion_storyboard_with_safe_zone,
     render_nle_edit, render_scene3d_to_pixmap, render_scene3d_to_png, render_scene3d_to_rgba8,
     render_scopes_rgba, render_snapshot_frames, render_studio_animation, render_studio_diagram,
     render_studio_scene,
     render_studio_template, render_studio_video, resolve_canvas_preset, rgba8_to_premul_pixmap,
     sanitize_slug, section_slice_mesh, serialize_srt, split_text_to_caption_cues,
-    synthesize_soundtrack_wav, wav_duration_sec, wrap_html_for_browser_capture,
+    synthesize_soundtrack_wav, trace_image_to_svg, wav_duration_sec,
+    wrap_html_for_browser_capture,
 };
 
 pub struct ZStudioTool {
@@ -187,7 +189,12 @@ impl Tool for ZStudioTool {
             ("subtitle", json!({ "type": "string", "description": "Optional diagram subtitle." })),
             ("background", json!({ "type": "object", "description": "Background spec (`kind`: `solid|linear_gradient|radial_gradient|dot_grid|line_grid`)." })),
             ("padding", json!({ "type": "number", "description": "Outer canvas padding in pixels." })),
-            ("root", json!({ "type": "object", "description": "Root `SceneNode` tree (`kind`: `row|column|grid|stack|card|spacer|text|badge|stat_tile|progress_bar|code_block|terminal|rect|circle|ellipse|line|path|path_boolean|repeater|text_on_path|particles|masked_group|transform_group|split_text|viewport_3d|chart|qr_code|svg_embed|image|animated_counter|device_mockup|spotlight_callout|audio_visualizer`)." })),
+            ("root", json!({ "type": "object", "description": "Root `SceneNode` tree (`kind`: `row|column|grid|stack|card|spacer|text|badge|stat_tile|progress_bar|code_block|terminal|rect|circle|ellipse|line|path|path_boolean|repeater|text_on_path|star|polygon|arc|spiral|arrow|variable_stroke|envelope_warp|shape_blend|text_outline|mesh_gradient|halftone|particles|masked_group|transform_group|split_text|viewport_3d|chart|qr_code|svg_embed|image|animated_counter|device_mockup|spotlight_callout|audio_visualizer`). Nodes support 16 `blend_mode`s, live `filter` (`gaussian_blur|drop_shadow|offset`), `conic`/`pattern` fills, gradient `stroke_paint`, and `stroke_cap`/`stroke_join`/`fill_rule`." })),
+            ("trace_image_path", json!({ "type": "string", "description": "For `create_svg`: raster PNG/JPEG/WebP/GIF path vectorized in pure Rust (Oklab K-Means++ or Otsu monochrome + crack-edge contours + Schneider cubic Bézier refitting) into clean multi-layer SVG." })),
+            ("trace", json!({ "type": "object", "description": "Optional Image Trace settings for `trace_image_path` (`colors`: 2..=32, `monochrome`: bool, `speckle_area`, `corner_threshold_deg`, `curve_tolerance_px`, `precision`)." })),
+            ("optimize", json!({ "type": "boolean", "description": "For `create_svg`: run pure-Rust SVGO-class optimizer (strips editor metadata/comments, compacts `<path d>`, rounds decimals, minifies `#rrggbb` -> `#rgb`)." })),
+            ("optimize_svg_path", json!({ "type": "string", "description": "For `create_svg`: existing `.svg` path to optimize cleanly with Zenko's pure-Rust SVGO optimizer." })),
+            ("optimize_precision", json!({ "type": "integer", "description": "Decimal precision (`0..=4`, default `2`) when `optimize` or `optimize_svg_path` is used." })),
             ("caption_style", json!({ "type": "string", "enum": ["lower_third", "karaoke_pill", "kinetic_slam"], "description": "Burned caption style (`lower_third`, word-highlighted `karaoke_pill`, or Reels/Shorts `kinetic_slam`)." })),
             ("bgm_path", json!({ "type": "string", "description": "Optional `.wav` background music path mixed under voiceover with automatic sidechain ducking & LUFS normalization." })),
             ("soundtrack", json!({ "type": "string", "enum": SOUNDTRACK_KINDS, "description": "Built-in 100% pure-Rust procedural soundtrack / ambient audio bed (`warm_ambient`, `lofi_pad`, `purr_lullaby`, `pulse_synth`, `cinematic_swell`, `soft_rain`) muxed directly into MP4/WebM with zero external plugins." })),
@@ -432,6 +439,149 @@ async fn handle_create_scene(
     args: &Value,
     default_fmt: StudioImageFormat,
 ) -> std::result::Result<ToolOutput, ZStudioError> {
+    // 1. Pure-Rust Bitmap -> Multi-Layer Vector SVG Image Trace (`trace_image_path`)
+    if let Some(trace_path) = args
+        .get("trace_image_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let (src_path, img) = decode_jailed_raster_rgba(ctx, trace_path).await?;
+        let trace_opts: ImageTraceOptions = args
+            .get("trace")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|e| {
+                ZStudioError::invalid_arg(
+                    format!("invalid `trace` options: {e}"),
+                    "Supported fields: `colors`, `monochrome`, `speckle_area`, `corner_threshold_deg`, `curve_tolerance_px`, `precision`.",
+                )
+            })?
+            .unwrap_or_default();
+
+        let trace_res =
+            tokio::task::spawn_blocking(move || trace_image_to_svg(&img, &trace_opts))
+                .await
+                .map_err(|e| ZStudioError::render(format!("image trace worker failed: {e}")))??;
+
+        let stem = src_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(|s| format!("{s}-traced"))
+            .unwrap_or_else(|| "traced-vector".into());
+        let raw_out = args
+            .get("output")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| default_vault_output(&stem, "svg"));
+        let out_path = resolve_output_path(ctx, &raw_out)?;
+        let svg_bytes = trace_res.svg.into_bytes();
+        let vault_ref = write_output_with_vault(ctx, args, &out_path, &svg_bytes).await?;
+        let display_out =
+            format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+
+        let mut out = ToolOutput::ok(
+            json!({
+                "success": true,
+                "action": "create_svg",
+                "mode": "image_trace",
+                "output": display_out,
+                "vault_path": vault_ref,
+                "format": "svg",
+                "mime_type": "image/svg+xml",
+                "width": trace_res.width,
+                "height": trace_res.height,
+                "bytes": svg_bytes.len(),
+                "palette": trace_res.palette,
+                "layer_count": trace_res.layers.len(),
+                "total_paths": trace_res.total_paths,
+                "cubic_segments": trace_res.cubic_segments,
+            })
+            .to_string(),
+        );
+        out.metadata = Some(json!({
+            "path": out_path.display().to_string(),
+            "hub_path": vault_ref,
+            "bytes": svg_bytes.len(),
+            "vision_attached": false,
+        }));
+        return Ok(out);
+    }
+
+    // 2. Standalone SVGO-Class SVG Optimizer (`optimize_svg_path`)
+    if let Some(opt_path) = args
+        .get("optimize_svg_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let (src_path, raw_bytes) = read_jailed_media_bytes(ctx, opt_path).await?;
+        let raw_svg = String::from_utf8(raw_bytes).map_err(|_| {
+            ZStudioError::invalid_arg(
+                "input `.svg` file is not valid UTF-8",
+                "Provide a valid UTF-8 SVG file for optimization.",
+            )
+        })?;
+        let precision = args
+            .get("optimize_precision")
+            .and_then(Value::as_u64)
+            .map(|v| v as usize)
+            .unwrap_or(2);
+        let opt_opts = SvgOptimizeOptions {
+            precision,
+            ..Default::default()
+        };
+        let report = tokio::task::spawn_blocking(move || optimize_svg(&raw_svg, &opt_opts))
+            .await
+            .map_err(|e| ZStudioError::render(format!("svg optimize worker failed: {e}")))?;
+
+        let stem = src_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(|s| format!("{s}-min"))
+            .unwrap_or_else(|| "optimized".into());
+        let raw_out = args
+            .get("output")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| default_vault_output(&stem, "svg"));
+        let out_path = resolve_output_path(ctx, &raw_out)?;
+        let out_bytes = report.svg.into_bytes();
+        let vault_ref = write_output_with_vault(ctx, args, &out_path, &out_bytes).await?;
+        let display_out =
+            format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+
+        let mut out = ToolOutput::ok(
+            json!({
+                "success": true,
+                "action": "create_svg",
+                "mode": "optimize_svg",
+                "output": display_out,
+                "vault_path": vault_ref,
+                "format": "svg",
+                "mime_type": "image/svg+xml",
+                "original_bytes": report.original_bytes,
+                "optimized_bytes": report.optimized_bytes,
+                "reduction_pct": report.reduction_pct,
+                "paths_compacted": report.paths_compacted,
+                "comments_stripped": report.comments_stripped,
+            })
+            .to_string(),
+        );
+        out.metadata = Some(json!({
+            "path": out_path.display().to_string(),
+            "hub_path": vault_ref,
+            "bytes": out_bytes.len(),
+            "vision_attached": false,
+        }));
+        return Ok(out);
+    }
+
     // Allow shorthand `template` directly on `create_image` / `create_svg`.
     if args
         .get("template")
@@ -443,16 +593,25 @@ async fn handle_create_scene(
 
     let mut scene_val = args.clone();
     if let Some(obj) = scene_val.as_object_mut() {
-        obj.remove("action");
-        obj.remove("output");
-        obj.remove("format");
-        obj.remove("save_to_vault");
-        obj.remove("attach_preview");
+        for key in [
+            "action",
+            "output",
+            "format",
+            "save_to_vault",
+            "attach_preview",
+            "optimize",
+            "optimize_precision",
+            "optimize_svg_path",
+            "trace_image_path",
+            "trace",
+        ] {
+            obj.remove(key);
+        }
     }
     let spec: StudioCanvasSpec = serde_json::from_value(scene_val).map_err(|e| {
         ZStudioError::invalid_arg(
             format!("invalid studio scene specification: {e}"),
-            "Provide `root` and/or `layers` with valid `SceneNode` kinds (`row`, `column`, `grid`, `card`, `text`, `code_block`, `chart`, etc.).",
+            "Provide `root` and/or `layers` with valid `SceneNode` kinds (`row`, `column`, `grid`, `card`, `text`, `star`, `polygon`, `variable_stroke`, `text_outline`, `mesh_gradient`, `svg_embed`, etc.).",
         )
     })?;
     let stem = spec.title.as_deref().unwrap_or("studio").to_string();
@@ -466,11 +625,33 @@ async fn handle_create_scene(
     } else {
         "create_image"
     };
+    let want_opt = matches!(fmt, StudioImageFormat::Svg)
+        && args.get("optimize").and_then(Value::as_bool).unwrap_or(false);
+    let opt_prec = args
+        .get("optimize_precision")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize)
+        .unwrap_or(2);
 
-    let (bytes, receipt) =
-        tokio::task::spawn_blocking(move || render_studio_scene(&spec, fmt))
-            .await
-            .map_err(|e| ZStudioError::render(format!("zstudio worker join failed: {e}")))??;
+    let (bytes, receipt) = tokio::task::spawn_blocking(move || {
+        let (mut bytes, mut receipt) = render_studio_scene(&spec, fmt)?;
+        if want_opt
+            && let Ok(svg_str) = String::from_utf8(bytes.clone())
+        {
+            let rep = optimize_svg(
+                &svg_str,
+                &SvgOptimizeOptions {
+                    precision: opt_prec,
+                    ..Default::default()
+                },
+            );
+            bytes = rep.svg.into_bytes();
+            receipt.bytes = bytes.len();
+        }
+        Ok::<_, ZStudioError>((bytes, receipt))
+    })
+    .await
+    .map_err(|e| ZStudioError::render(format!("zstudio worker join failed: {e}")))??;
 
     finalize_studio_artifact(ctx, args, action_name, &stem, fmt, bytes, receipt).await
 }

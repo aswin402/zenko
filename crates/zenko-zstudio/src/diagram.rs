@@ -521,6 +521,7 @@ fn compile_sugiyama_diagram(spec: &DiagramSpec) -> ZStudioResult<StudioCanvasSpe
                 morph_progress: None,
                 trim_start: None,
                 trim_end: None,
+                expand_stroke_px: None,
                 dashed: edge.dashed,
                 style: BoxStyle {
                     stroke: Some(stroke_tok.into()),
@@ -599,6 +600,7 @@ fn compile_sugiyama_diagram(spec: &DiagramSpec) -> ZStudioResult<StudioCanvasSpe
             morph_progress: None,
             trim_start: None,
             trim_end: None,
+            expand_stroke_px: None,
             dashed: edge.dashed,
             style: BoxStyle {
                 stroke: Some(stroke_tok.into()),
@@ -744,6 +746,7 @@ fn emit_diagram_node(
             morph_progress: None,
             trim_start: None,
             trim_end: None,
+            expand_stroke_px: None,
             dashed: false,
             style: BoxStyle {
                 fill: Some(PaintSpec::Color(fill_tok.into())),
@@ -1096,6 +1099,7 @@ fn compile_sequence_diagram(spec: &DiagramSpec) -> ZStudioResult<StudioCanvasSpe
                 morph_progress: None,
                 trim_start: None,
                 trim_end: None,
+                expand_stroke_px: None,
                 dashed: msg.dashed,
                 style: BoxStyle {
                     stroke: Some(color_tok.into()),
@@ -1241,6 +1245,7 @@ fn compile_mindmap_diagram(spec: &DiagramSpec) -> ZStudioResult<StudioCanvasSpec
                 morph_progress: None,
                 trim_start: None,
                 trim_end: None,
+                expand_stroke_px: None,
                 dashed: false,
                 style: BoxStyle {
                     stroke: Some("accent".into()),
@@ -1275,6 +1280,7 @@ fn compile_mindmap_diagram(spec: &DiagramSpec) -> ZStudioResult<StudioCanvasSpec
                         morph_progress: None,
                         trim_start: None,
                         trim_end: None,
+                        expand_stroke_px: None,
                         dashed: false,
                         style: BoxStyle {
                             stroke: Some("border".into()),

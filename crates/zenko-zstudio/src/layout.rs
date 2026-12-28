@@ -11,8 +11,10 @@ use crate::constants::{
     DEFAULT_CARD_RADIUS_PX, DEFAULT_FONT_SIZE_PX, DEFAULT_GAP_PX, DEFAULT_LINE_HEIGHT_MULT,
     DEFAULT_PADDING_PX, MAX_SCENE_NODES, MAX_TREE_DEPTH, Rgba8, is_code_keyword,
 };
+use crate::darkroom::LinearImageF32;
 use crate::engine3d::render_scene3d_to_png;
 use crate::error::{ZStudioError, ZStudioResult};
+use crate::photo_ops::{BlendMode, decode_image_rgba};
 use crate::scene::{
     AudioVisualizerStyle, BackgroundSpec, BoxStyle, DeviceFrameKind, FlexAlign, FlexJustify,
     ImageFit, LayoutAudit, PaintSpec, ResolvedPaint, SceneNode, ShadowSpec, StudioCanvasSpec,
@@ -20,6 +22,13 @@ use crate::scene::{
 };
 use crate::svg_path::{interpolate_bez_path, parse_svg_path_d, trim_bez_path};
 use crate::text_shape::{StudioFontSet, StudioFontStyle};
+use crate::vector::{
+    MeshGradientSpec, StrokeCap, StrokeJoin, TextOutlineOptions, VectorFillRule, VectorFilterSpec,
+    blend_bez_paths_steps, build_arc_path, build_arrow_path, build_regular_polygon_path,
+    build_spiral_path, build_star_path, compile_svg_dom_to_commands, expand_stroke_to_path,
+    expand_variable_width_stroke, generate_vector_halftone, refit_bez_path_cubics,
+    tessellate_mesh_gradient, text_to_bez_path, warp_bez_path_envelope,
+};
 use crate::vector_ops::{
     PathSampler, RepeaterMode, boolean_svg_d_list,
 };
@@ -30,7 +39,6 @@ use vello_cpu::kurbo::{Affine, BezPath};
 use zenko_zcraft::charts::{ChartKind, ChartSpec, chart_series_color, nice_axis_ceil};
 use zenko_zcraft::constants::{DocumentTheme, QR_INK_DARK, QR_QUIET_LIGHT};
 use zenko_zcraft::qr::encode_qr_matrix;
-use zenko_zcraft::slides::svg_compile::{SvgColor, SvgPrimitive, parse_svg_canvas};
 
 #[derive(Debug, Clone)]
 pub struct ResolvedScene {
@@ -108,6 +116,17 @@ pub enum DrawCmd {
         stroke: Option<(Rgba8, f32, bool)>,
         opacity: f32,
     },
+    StyledPath {
+        path: BezPath,
+        fill: Option<ResolvedPaint>,
+        fill_rule: VectorFillRule,
+        stroke_paint: Option<ResolvedPaint>,
+        stroke_width: f32,
+        stroke_cap: StrokeCap,
+        stroke_join: StrokeJoin,
+        dash: Vec<f32>,
+        opacity: f32,
+    },
     TextLine {
         text: String,
         x: f32,
@@ -146,6 +165,14 @@ pub enum DrawCmd {
         affine: [f64; 6],
     },
     PopTransform,
+    PushLayer {
+        blend_mode: BlendMode,
+        opacity: f32,
+        filter: Option<VectorFilterSpec>,
+        mask_path: Option<BezPath>,
+        mask_luminance: bool,
+    },
+    PopLayer,
 }
 
 struct LayoutCtx<'a> {
@@ -478,7 +505,10 @@ fn node_flex(node: &SceneNode) -> f32 {
         | SceneNode::MaskedGroup { style, .. }
         | SceneNode::TransformGroup { style, .. }
         | SceneNode::SplitText { style, .. }
-        | SceneNode::Viewport3D { style, .. } => style.flex.unwrap_or(0.0).max(0.0),
+        | SceneNode::Viewport3D { style, .. }
+        | SceneNode::MeshGradient { style, .. }
+        | SceneNode::Halftone { style, .. }
+        | SceneNode::TextOutline { style, .. } => style.flex.unwrap_or(0.0).max(0.0),
         SceneNode::Spacer { flex, .. } => flex.unwrap_or(0.0).max(0.0),
         SceneNode::Circle { .. }
         | SceneNode::Ellipse { .. }
@@ -486,7 +516,15 @@ fn node_flex(node: &SceneNode) -> f32 {
         | SceneNode::Path { .. }
         | SceneNode::PathBoolean { .. }
         | SceneNode::Repeater { .. }
-        | SceneNode::TextOnPath { .. } => 0.0,
+        | SceneNode::TextOnPath { .. }
+        | SceneNode::Star { .. }
+        | SceneNode::Polygon { .. }
+        | SceneNode::Arc { .. }
+        | SceneNode::Spiral { .. }
+        | SceneNode::Arrow { .. }
+        | SceneNode::VariableStroke { .. }
+        | SceneNode::EnvelopeWarp { .. }
+        | SceneNode::ShapeBlend { .. } => 0.0,
     }
 }
 
@@ -829,6 +867,44 @@ fn measure_node(ctx: &LayoutCtx<'_>, node: &SceneNode, avail_w: f32, avail_h: f3
             style.width.unwrap_or(avail_w),
             style.height.unwrap_or(avail_h.min(480.0)),
         ),
+        SceneNode::Star { outer_r, style, .. }
+        | SceneNode::Arc { outer_r, style, .. }
+        | SceneNode::Spiral { outer_r, style, .. } => (
+            style.width.unwrap_or(outer_r * 2.0),
+            style.height.unwrap_or(outer_r * 2.0),
+        ),
+        SceneNode::Polygon { radius, style, .. } => (
+            style.width.unwrap_or(radius * 2.0),
+            style.height.unwrap_or(radius * 2.0),
+        ),
+        SceneNode::Arrow {
+            x1,
+            y1,
+            x2,
+            y2,
+            head_width,
+            style,
+            ..
+        } => (
+            style.width.unwrap_or((x2 - x1).abs().max(*head_width)),
+            style.height.unwrap_or((y2 - y1).abs().max(*head_width)),
+        ),
+        SceneNode::VariableStroke { style, .. }
+        | SceneNode::EnvelopeWarp { style, .. }
+        | SceneNode::ShapeBlend { style, .. }
+        | SceneNode::MeshGradient { style, .. }
+        | SceneNode::Halftone { style, .. } => (
+            style.width.unwrap_or(avail_w),
+            style.height.unwrap_or(200.0),
+        ),
+        SceneNode::TextOutline { text, size, style, .. } => {
+            let sz = size.unwrap_or(48.0).clamp(8.0, 240.0);
+            let tw = ctx.fonts.measure_width_px(text, sz, StudioFontStyle::Bold);
+            (
+                style.width.unwrap_or(tw.min(avail_w)),
+                style.height.unwrap_or(sz * 1.25),
+            )
+        }
     }
 }
 
@@ -959,7 +1035,18 @@ fn node_transform_affine(node: &SceneNode, x: f32, y: f32, w: f32, h: f32) -> Op
         | SceneNode::Image { style, .. }
         | SceneNode::TransformGroup { style, .. }
         | SceneNode::SplitText { style, .. }
-        | SceneNode::Viewport3D { style, .. } => style,
+        | SceneNode::Viewport3D { style, .. }
+        | SceneNode::Star { style, .. }
+        | SceneNode::Polygon { style, .. }
+        | SceneNode::Arc { style, .. }
+        | SceneNode::Spiral { style, .. }
+        | SceneNode::Arrow { style, .. }
+        | SceneNode::VariableStroke { style, .. }
+        | SceneNode::EnvelopeWarp { style, .. }
+        | SceneNode::ShapeBlend { style, .. }
+        | SceneNode::TextOutline { style, .. }
+        | SceneNode::MeshGradient { style, .. }
+        | SceneNode::Halftone { style, .. } => style,
         SceneNode::Spacer { .. } => return None,
     };
 
@@ -1022,11 +1109,164 @@ fn layout_node(
     } else {
         false
     };
-    let res = layout_node_inner(ctx, node, x, y, w, h, parent_bg, parent_opacity, depth);
+    let (pushed_layer, inner_opacity) = if let Some(st) = node_style_opt(node) {
+        let bm = st.blend_mode.unwrap_or(BlendMode::Normal);
+        let filter = st.filter.as_ref().map(|f| resolve_filter_color(f, ctx.theme));
+        if bm != BlendMode::Normal || filter.is_some() {
+            ctx.commands.push(DrawCmd::PushLayer {
+                blend_mode: bm,
+                opacity: parent_opacity,
+                filter,
+                mask_path: None,
+                mask_luminance: false,
+            });
+            (true, 1.0)
+        } else {
+            (false, parent_opacity)
+        }
+    } else {
+        (false, parent_opacity)
+    };
+    let res = layout_node_inner(ctx, node, x, y, w, h, parent_bg, inner_opacity, depth);
+    if pushed_layer {
+        ctx.commands.push(DrawCmd::PopLayer);
+    }
     if pushed_tf {
         ctx.commands.push(DrawCmd::PopTransform);
     }
     res
+}
+
+fn node_style_opt(node: &SceneNode) -> Option<&BoxStyle> {
+    match node {
+        SceneNode::Row { style, .. }
+        | SceneNode::Column { style, .. }
+        | SceneNode::Grid { style, .. }
+        | SceneNode::Stack { style, .. }
+        | SceneNode::Card { style, .. }
+        | SceneNode::Text { style, .. }
+        | SceneNode::Badge { style, .. }
+        | SceneNode::StatTile { style, .. }
+        | SceneNode::ProgressBar { style, .. }
+        | SceneNode::CodeBlock { style, .. }
+        | SceneNode::Terminal { style, .. }
+        | SceneNode::Rect { style, .. }
+        | SceneNode::Circle { style, .. }
+        | SceneNode::Ellipse { style, .. }
+        | SceneNode::Line { style, .. }
+        | SceneNode::Path { style, .. }
+        | SceneNode::PathBoolean { style, .. }
+        | SceneNode::Repeater { style, .. }
+        | SceneNode::TextOnPath { style, .. }
+        | SceneNode::Particles { style, .. }
+        | SceneNode::MaskedGroup { style, .. }
+        | SceneNode::AnimatedCounter { style, .. }
+        | SceneNode::DeviceMockup { style, .. }
+        | SceneNode::SpotlightCallout { style, .. }
+        | SceneNode::AudioVisualizer { style, .. }
+        | SceneNode::Chart { style, .. }
+        | SceneNode::QrCode { style, .. }
+        | SceneNode::SvgEmbed { style, .. }
+        | SceneNode::Image { style, .. }
+        | SceneNode::TransformGroup { style, .. }
+        | SceneNode::SplitText { style, .. }
+        | SceneNode::Viewport3D { style, .. }
+        | SceneNode::Star { style, .. }
+        | SceneNode::Polygon { style, .. }
+        | SceneNode::Arc { style, .. }
+        | SceneNode::Spiral { style, .. }
+        | SceneNode::Arrow { style, .. }
+        | SceneNode::VariableStroke { style, .. }
+        | SceneNode::EnvelopeWarp { style, .. }
+        | SceneNode::ShapeBlend { style, .. }
+        | SceneNode::TextOutline { style, .. }
+        | SceneNode::MeshGradient { style, .. }
+        | SceneNode::Halftone { style, .. } => Some(style),
+        SceneNode::Spacer { .. } => None,
+    }
+}
+
+fn resolve_filter_color(spec: &VectorFilterSpec, theme: &DocumentTheme) -> VectorFilterSpec {
+    match spec {
+        VectorFilterSpec::DropShadow {
+            dx,
+            dy,
+            std_dev,
+            color,
+        } => {
+            let c = Rgba8::resolve(color, theme).unwrap_or(Rgba8::new(0, 0, 0, 140));
+            VectorFilterSpec::DropShadow {
+                dx: *dx,
+                dy: *dy,
+                std_dev: *std_dev,
+                color: format!("#{:02x}{:02x}{:02x}{:02x}", c.r, c.g, c.b, c.a),
+            }
+        }
+        other => other.clone(),
+    }
+}
+
+fn emit_styled_vector_path(
+    ctx: &mut LayoutCtx<'_>,
+    path: BezPath,
+    rect: (f32, f32, f32, f32),
+    style: &BoxStyle,
+    default_fill: Option<ResolvedPaint>,
+    dashed: bool,
+    opacity: f32,
+) {
+    let fill = style
+        .fill
+        .as_ref()
+        .and_then(|s| ResolvedPaint::from_spec(s, rect, ctx.theme))
+        .or(default_fill);
+    let stroke_paint = style
+        .stroke_paint
+        .as_ref()
+        .and_then(|s| ResolvedPaint::from_spec(s, rect, ctx.theme))
+        .or_else(|| {
+            style
+                .stroke
+                .as_deref()
+                .and_then(|s| Rgba8::resolve(s, ctx.theme))
+                .map(ResolvedPaint::Solid)
+        });
+    let dash = style
+        .stroke_dash
+        .clone()
+        .unwrap_or_else(|| if dashed { vec![6.0, 5.0] } else { Vec::new() });
+    let use_styled = style.stroke_paint.is_some()
+        || style.stroke_cap.is_some()
+        || style.stroke_join.is_some()
+        || style.fill_rule.is_some()
+        || style.stroke_dash.is_some();
+
+    if use_styled {
+        ctx.commands.push(DrawCmd::StyledPath {
+            path,
+            fill,
+            fill_rule: style.fill_rule.unwrap_or(VectorFillRule::NonZero),
+            stroke_paint,
+            stroke_width: style.stroke_width.unwrap_or(2.0).max(0.5),
+            stroke_cap: style.stroke_cap.unwrap_or(StrokeCap::Round),
+            stroke_join: style.stroke_join.unwrap_or(StrokeJoin::Round),
+            dash,
+            opacity,
+        });
+    } else {
+        let simple_stroke = match stroke_paint {
+            Some(ResolvedPaint::Solid(c)) => {
+                Some((c, style.stroke_width.unwrap_or(2.0).max(0.5), dashed))
+            }
+            _ => None,
+        };
+        ctx.commands.push(DrawCmd::Path {
+            path,
+            fill,
+            stroke: simple_stroke,
+            opacity,
+        });
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1867,6 +2107,7 @@ fn layout_node_inner(
             morph_progress,
             trim_start,
             trim_end,
+            expand_stroke_px,
             dashed,
             style,
         } => {
@@ -1884,20 +2125,24 @@ fn layout_node_inner(
                     f64::from(trim_end.unwrap_or(1.0)),
                 );
             }
-            let fill = style.fill.as_ref().and_then(|s| {
-                ResolvedPaint::from_spec(s, (x, y, w, h), ctx.theme)
-            });
-            let stroke = style
-                .stroke
-                .as_deref()
-                .and_then(|s| Rgba8::resolve(s, ctx.theme))
-                .map(|c| (c, style.stroke_width.unwrap_or(2.0).max(0.5), *dashed));
-            ctx.commands.push(DrawCmd::Path {
-                path: parsed,
-                fill,
-                stroke,
-                opacity: op,
-            });
+            if let Some(ew) = expand_stroke_px
+                && *ew > 0.1
+            {
+                let dash64: Vec<f64> = style
+                    .stroke_dash
+                    .as_ref()
+                    .map(|d| d.iter().map(|&v| f64::from(v)).collect())
+                    .unwrap_or_else(|| if *dashed { vec![6.0, 5.0] } else { Vec::new() });
+                parsed = expand_stroke_to_path(
+                    &parsed,
+                    f64::from(*ew),
+                    style.stroke_cap.unwrap_or(StrokeCap::Round),
+                    style.stroke_join.unwrap_or(StrokeJoin::Round),
+                    4.0,
+                    &dash64,
+                );
+            }
+            emit_styled_vector_path(ctx, parsed, (x, y, w, h), style, None, *dashed, op);
             Ok(())
         }
         SceneNode::PathBoolean {
@@ -1905,26 +2150,31 @@ fn layout_node_inner(
             paths,
             offset_px,
             simplify_px,
+            smooth_tol,
+            expand_stroke_px,
             dashed,
             style,
         } => {
             let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
-            let combined = boolean_svg_d_list(paths, *bool_op, *offset_px, *simplify_px)?;
-            let fill = style
-                .fill
-                .as_ref()
-                .and_then(|s| ResolvedPaint::from_spec(s, (x, y, w, h), ctx.theme));
-            let stroke = style
-                .stroke
-                .as_deref()
-                .and_then(|s| Rgba8::resolve(s, ctx.theme))
-                .map(|c| (c, style.stroke_width.unwrap_or(2.0).max(0.5), *dashed));
-            ctx.commands.push(DrawCmd::Path {
-                path: combined,
-                fill,
-                stroke,
-                opacity: op,
-            });
+            let mut combined = boolean_svg_d_list(paths, *bool_op, *offset_px, *simplify_px)?;
+            if let Some(tol) = smooth_tol
+                && *tol > 1e-3
+            {
+                combined = refit_bez_path_cubics(&combined, f64::from(*tol), 42.0);
+            }
+            if let Some(ew) = expand_stroke_px
+                && *ew > 0.1
+            {
+                combined = expand_stroke_to_path(
+                    &combined,
+                    f64::from(*ew),
+                    style.stroke_cap.unwrap_or(StrokeCap::Round),
+                    style.stroke_join.unwrap_or(StrokeJoin::Round),
+                    4.0,
+                    &[],
+                );
+            }
+            emit_styled_vector_path(ctx, combined, (x, y, w, h), style, None, *dashed, op);
             Ok(())
         }
         SceneNode::Repeater {
@@ -2988,6 +3238,336 @@ fn layout_node_inner(
             ctx.record_bounds_check(bx, by, bw, bh);
             Ok(())
         }
+        SceneNode::Star {
+            cx,
+            cy,
+            points,
+            outer_r,
+            inner_r,
+            corner_radius,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let px = cx.unwrap_or(style.x.unwrap_or(x) + style.width.unwrap_or(w) * 0.5);
+            let py = cy.unwrap_or(style.y.unwrap_or(y) + style.height.unwrap_or(h) * 0.5);
+            let path = build_star_path(
+                f64::from(px),
+                f64::from(py),
+                *points,
+                f64::from(*outer_r),
+                f64::from(*inner_r),
+                f64::from(*corner_radius),
+                0.0,
+            );
+            let rect = (px - outer_r, py - outer_r, outer_r * 2.0, outer_r * 2.0);
+            let def_fill = Some(ResolvedPaint::Solid(Rgba8::from_rgb(ctx.theme.accent)));
+            emit_styled_vector_path(ctx, path, rect, style, def_fill, false, op);
+            Ok(())
+        }
+        SceneNode::Polygon {
+            cx,
+            cy,
+            sides,
+            radius,
+            corner_radius,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let px = cx.unwrap_or(style.x.unwrap_or(x) + style.width.unwrap_or(w) * 0.5);
+            let py = cy.unwrap_or(style.y.unwrap_or(y) + style.height.unwrap_or(h) * 0.5);
+            let path = build_regular_polygon_path(
+                f64::from(px),
+                f64::from(py),
+                *sides,
+                f64::from(*radius),
+                f64::from(*corner_radius),
+                0.0,
+            );
+            let rect = (px - radius, py - radius, radius * 2.0, radius * 2.0);
+            let def_fill = Some(ResolvedPaint::Solid(Rgba8::from_rgb(ctx.theme.surface)));
+            emit_styled_vector_path(ctx, path, rect, style, def_fill, false, op);
+            Ok(())
+        }
+        SceneNode::Arc {
+            cx,
+            cy,
+            outer_r,
+            inner_r,
+            start_angle_deg,
+            end_angle_deg,
+            pie,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let px = cx.unwrap_or(style.x.unwrap_or(x) + style.width.unwrap_or(w) * 0.5);
+            let py = cy.unwrap_or(style.y.unwrap_or(y) + style.height.unwrap_or(h) * 0.5);
+            let path = build_arc_path(
+                f64::from(px),
+                f64::from(py),
+                f64::from(*outer_r),
+                f64::from(*inner_r),
+                f64::from(*start_angle_deg),
+                f64::from(*end_angle_deg),
+                *pie,
+            );
+            let rect = (px - outer_r, py - outer_r, outer_r * 2.0, outer_r * 2.0);
+            let def_fill = (*pie || *inner_r > 0.5)
+                .then(|| ResolvedPaint::Solid(Rgba8::from_rgb(ctx.theme.accent)));
+            emit_styled_vector_path(ctx, path, rect, style, def_fill, false, op);
+            Ok(())
+        }
+        SceneNode::Spiral {
+            cx,
+            cy,
+            turns,
+            inner_r,
+            outer_r,
+            growth,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let px = cx.unwrap_or(style.x.unwrap_or(x) + style.width.unwrap_or(w) * 0.5);
+            let py = cy.unwrap_or(style.y.unwrap_or(y) + style.height.unwrap_or(h) * 0.5);
+            let path = build_spiral_path(
+                f64::from(px),
+                f64::from(py),
+                f64::from(*turns),
+                f64::from(*inner_r),
+                f64::from(*outer_r),
+                f64::from(*growth),
+            );
+            let rect = (px - outer_r, py - outer_r, outer_r * 2.0, outer_r * 2.0);
+            let mut spiral_style = style.clone();
+            if spiral_style.stroke.is_none() && spiral_style.stroke_paint.is_none() {
+                spiral_style.stroke = Some("accent".into());
+            }
+            emit_styled_vector_path(ctx, path, rect, &spiral_style, None, false, op);
+            Ok(())
+        }
+        SceneNode::Arrow {
+            x1,
+            y1,
+            x2,
+            y2,
+            shaft_width,
+            head_length,
+            head_width,
+            double_headed,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let path = build_arrow_path(
+                f64::from(*x1),
+                f64::from(*y1),
+                f64::from(*x2),
+                f64::from(*y2),
+                f64::from(*shaft_width),
+                f64::from(*head_length),
+                f64::from(*head_width),
+                *double_headed,
+            );
+            let rx = x1.min(*x2);
+            let ry = y1.min(*y2);
+            let rw = (x2 - x1).abs().max(*head_width);
+            let rh = (y2 - y1).abs().max(*head_width);
+            let def_fill = Some(ResolvedPaint::Solid(Rgba8::from_rgb(ctx.theme.accent)));
+            emit_styled_vector_path(ctx, path, (rx, ry, rw, rh), style, def_fill, false, op);
+            Ok(())
+        }
+        SceneNode::VariableStroke {
+            d,
+            widths,
+            cap,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let center = parse_svg_path_d(d);
+            let outlined = expand_variable_width_stroke(&center, widths, *cap);
+            let def_fill = Some(ResolvedPaint::Solid(Rgba8::from_rgb(ctx.theme.accent)));
+            emit_styled_vector_path(ctx, outlined, (x, y, w, h), style, def_fill, false, op);
+            Ok(())
+        }
+        SceneNode::EnvelopeWarp { d, warp, style } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let raw = parse_svg_path_d(d);
+            let warped = warp_bez_path_envelope(&raw, warp);
+            let def_fill = Some(ResolvedPaint::Solid(Rgba8::from_rgb(ctx.theme.accent)));
+            emit_styled_vector_path(ctx, warped, (x, y, w, h), style, def_fill, false, op);
+            Ok(())
+        }
+        SceneNode::ShapeBlend {
+            from_d,
+            to_d,
+            steps,
+            from_color,
+            to_color,
+            spine_d,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let from_bp = parse_svg_path_d(from_d);
+            let to_bp = parse_svg_path_d(to_d);
+            let spine_bp = spine_d.as_deref().map(parse_svg_path_d);
+            let c0 = Rgba8::resolve(from_color, ctx.theme)
+                .unwrap_or_else(|| Rgba8::from_rgb(ctx.theme.accent));
+            let c1 = Rgba8::resolve(to_color, ctx.theme)
+                .unwrap_or_else(|| Rgba8::from_rgb(ctx.theme.ink_primary));
+            let blend_steps =
+                blend_bez_paths_steps(&from_bp, &to_bp, *steps, c0, c1, spine_bp.as_ref());
+            let stroke = style
+                .stroke
+                .as_deref()
+                .and_then(|s| Rgba8::resolve(s, ctx.theme))
+                .map(|c| (c, style.stroke_width.unwrap_or(1.5).max(0.5), false));
+            for st in blend_steps {
+                ctx.commands.push(DrawCmd::Path {
+                    path: st.path,
+                    fill: Some(ResolvedPaint::Solid(st.color)),
+                    stroke,
+                    opacity: op,
+                });
+            }
+            Ok(())
+        }
+        SceneNode::TextOutline {
+            text,
+            size,
+            bold,
+            italic,
+            mono,
+            letter_spacing,
+            font_base64,
+            expand_stroke_px,
+            warp,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let sz = size.unwrap_or(48.0).clamp(8.0, 256.0);
+            let custom_bytes = font_base64.as_deref().and_then(decode_base64_clean);
+            let opts = TextOutlineOptions {
+                size_px: sz,
+                style: StudioFontStyle::from_flags(*bold, *italic, *mono),
+                origin_x: bx,
+                baseline_y: by + sz * 0.85,
+                letter_spacing_px: letter_spacing.unwrap_or(0.0),
+                custom_font_bytes: custom_bytes.as_deref(),
+            };
+            let (mut bp, adv) = text_to_bez_path(text, &opts)?;
+            if let Some(ew) = expand_stroke_px
+                && *ew > 0.1
+            {
+                bp = expand_stroke_to_path(
+                    &bp,
+                    f64::from(*ew),
+                    style.stroke_cap.unwrap_or(StrokeCap::Round),
+                    style.stroke_join.unwrap_or(StrokeJoin::Round),
+                    4.0,
+                    &[],
+                );
+            }
+            if let Some(w_spec) = warp {
+                bp = warp_bez_path_envelope(&bp, w_spec);
+            }
+            let def_fill = Some(ResolvedPaint::Solid(Rgba8::from_rgb(ctx.theme.ink_primary)));
+            emit_styled_vector_path(ctx, bp, (bx, by, adv.max(16.0), sz * 1.2), style, def_fill, false, op);
+            Ok(())
+        }
+        SceneNode::MeshGradient {
+            rows,
+            cols,
+            colors,
+            subdivisions,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let bh = style.height.unwrap_or(h);
+            let radius = style.radius.unwrap_or(0.0);
+            let clipped = radius > 0.5;
+            if clipped {
+                let rect = vello_cpu::kurbo::Rect::new(
+                    f64::from(bx),
+                    f64::from(by),
+                    f64::from(bx + bw),
+                    f64::from(by + bh),
+                );
+                let rr = vello_cpu::kurbo::RoundedRect::from_rect(rect, f64::from(radius));
+                ctx.commands.push(DrawCmd::PushClip {
+                    path: vello_cpu::kurbo::Shape::to_path(&rr, 0.15),
+                });
+            }
+            let spec = MeshGradientSpec {
+                rows: *rows,
+                cols: *cols,
+                colors: colors.clone(),
+                subdivisions: *subdivisions,
+            };
+            for cell in tessellate_mesh_gradient(bx, by, bw, bh, &spec, ctx.theme) {
+                ctx.commands.push(DrawCmd::FillRect {
+                    x: cell.x,
+                    y: cell.y,
+                    w: cell.w,
+                    h: cell.h,
+                    radius: 0.0,
+                    paint: ResolvedPaint::Solid(cell.color),
+                    opacity: op,
+                    rotation_deg: 0.0,
+                });
+            }
+            if clipped {
+                ctx.commands.push(DrawCmd::PopClip);
+            }
+            ctx.record_bounds_check(bx, by, bw, bh);
+            Ok(())
+        }
+        SceneNode::Halftone {
+            image_base64,
+            cell_px,
+            angle_deg,
+            shape,
+            invert,
+            color,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let bh = style.height.unwrap_or(h);
+            let _ = emit_box_chrome(ctx, bx, by, bw, bh, style, 0.0, op);
+            let lin_src = image_base64
+                .as_deref()
+                .and_then(decode_base64_clean)
+                .and_then(|bytes| decode_image_rgba(&bytes).ok())
+                .map(|img| LinearImageF32::from_rgba8(&img));
+            let path = generate_vector_halftone(
+                bx,
+                by,
+                bw,
+                bh,
+                lin_src.as_ref(),
+                *cell_px,
+                *angle_deg,
+                *shape,
+                *invert,
+            );
+            let ink = color
+                .as_deref()
+                .and_then(|c| Rgba8::resolve(c, ctx.theme))
+                .unwrap_or_else(|| Rgba8::from_rgb(ctx.theme.accent));
+            ctx.commands.push(DrawCmd::Path {
+                path,
+                fill: Some(ResolvedPaint::Solid(ink)),
+                stroke: None,
+                opacity: op,
+            });
+            ctx.record_bounds_check(bx, by, bw, bh);
+            Ok(())
+        }
     }
 }
 
@@ -3827,10 +4407,6 @@ fn emit_chart(
     }
 }
 
-fn svg_color_to_rgba(c: &SvgColor) -> Rgba8 {
-    Rgba8::new(c.r, c.g, c.b, (c.alpha.clamp(0.0, 1.0) * 255.0).round() as u8)
-}
-
 fn emit_svg_embed(
     ctx: &mut LayoutCtx<'_>,
     x: f32,
@@ -3840,167 +4416,7 @@ fn emit_svg_embed(
     svg: &str,
     opacity: f32,
 ) {
-    let canvas = parse_svg_canvas(svg, ctx.theme);
-    let vb_w = canvas.vb_w.max(1.0);
-    let vb_h = canvas.vb_h.max(1.0);
-    let scale = (w / vb_w).min(h / vb_h);
-    let ox = x + (w - vb_w * scale) * 0.5 - canvas.vb_x * scale;
-    let oy = y + (h - vb_h * scale) * 0.5 - canvas.vb_y * scale;
-
-    for prim in canvas.primitives {
-        match prim {
-            SvgPrimitive::Rect {
-                x: rx,
-                y: ry,
-                w: rw,
-                h: rh,
-                rx: cr,
-                fill,
-                stroke,
-                stroke_width,
-            } => {
-                if let Some(f) = fill {
-                    ctx.commands.push(DrawCmd::FillRect {
-                        x: ox + rx * scale,
-                        y: oy + ry * scale,
-                        w: rw * scale,
-                        h: rh * scale,
-                        radius: cr * scale,
-                        paint: ResolvedPaint::Solid(svg_color_to_rgba(&f)),
-                        opacity,
-                        rotation_deg: 0.0,
-                    });
-                }
-                if let Some(s) = stroke {
-                    ctx.commands.push(DrawCmd::StrokeRect {
-                        x: ox + rx * scale,
-                        y: oy + ry * scale,
-                        w: rw * scale,
-                        h: rh * scale,
-                        radius: cr * scale,
-                        color: svg_color_to_rgba(&s),
-                        width: (stroke_width * scale).max(0.8),
-                        dash: Vec::new(),
-                        opacity,
-                        rotation_deg: 0.0,
-                    });
-                }
-            }
-            SvgPrimitive::Ellipse {
-                cx,
-                cy,
-                rx,
-                ry,
-                fill,
-                stroke,
-                stroke_width,
-            } => {
-                ctx.commands.push(DrawCmd::Ellipse {
-                    cx: ox + cx * scale,
-                    cy: oy + cy * scale,
-                    rx: rx * scale,
-                    ry: ry * scale,
-                    fill: fill.map(|c| ResolvedPaint::Solid(svg_color_to_rgba(&c))),
-                    stroke: stroke.map(|c| (svg_color_to_rgba(&c), (stroke_width * scale).max(0.8))),
-                    opacity,
-                });
-            }
-            SvgPrimitive::Line {
-                x1,
-                y1,
-                x2,
-                y2,
-                stroke,
-                stroke_width,
-                arrow_end,
-            } => {
-                let c = stroke
-                    .as_ref()
-                    .map(svg_color_to_rgba)
-                    .unwrap_or_else(|| Rgba8::from_rgb(ctx.theme.border));
-                let sw = (stroke_width * scale).max(1.0);
-                let sx1 = ox + x1 * scale;
-                let sy1 = oy + y1 * scale;
-                let sx2 = ox + x2 * scale;
-                let sy2 = oy + y2 * scale;
-                ctx.commands.push(DrawCmd::Line {
-                    x1: sx1,
-                    y1: sy1,
-                    x2: sx2,
-                    y2: sy2,
-                    color: c,
-                    width: sw,
-                    dashed: false,
-                    opacity,
-                });
-                if arrow_end {
-                    emit_arrowhead(&mut ctx.commands, sx1, sy1, sx2, sy2, c, sw, opacity);
-                }
-            }
-            SvgPrimitive::Polyline {
-                points,
-                closed,
-                fill,
-                stroke,
-                stroke_width,
-            } => {
-                if points.len() >= 2 {
-                    let mut p = BezPath::new();
-                    for (i, &(px, py)) in points.iter().enumerate() {
-                        let gx = f64::from(ox + px * scale);
-                        let gy = f64::from(oy + py * scale);
-                        if i == 0 {
-                            p.move_to((gx, gy));
-                        } else {
-                            p.line_to((gx, gy));
-                        }
-                    }
-                    if closed {
-                        p.close_path();
-                    }
-                    ctx.commands.push(DrawCmd::Path {
-                        path: p,
-                        fill: fill.map(|c| ResolvedPaint::Solid(svg_color_to_rgba(&c))),
-                        stroke: stroke
-                            .map(|c| (svg_color_to_rgba(&c), (stroke_width * scale).max(0.8), false)),
-                        opacity,
-                    });
-                }
-            }
-            SvgPrimitive::Text {
-                x: tx,
-                y: ty,
-                text,
-                font_size,
-                bold,
-                anchor,
-                fill,
-            } => {
-                let sz = (font_size * scale).clamp(8.0, 120.0);
-                let fs = if bold {
-                    StudioFontStyle::Bold
-                } else {
-                    StudioFontStyle::Regular
-                };
-                let tw = ctx.fonts.measure_width_px(&text, sz, fs);
-                let shift = match anchor.as_str() {
-                    "middle" => tw * 0.5,
-                    "end" => tw,
-                    _ => 0.0,
-                };
-                ctx.commands.push(DrawCmd::TextLine {
-                    text,
-                    x: ox + tx * scale - shift,
-                    baseline_y: oy + ty * scale,
-                    size_px: sz,
-                    style: fs,
-                    color: svg_color_to_rgba(&fill),
-                    letter_spacing: 0.0,
-                    opacity,
-                });
-            }
-        }
-    }
+    let _ = compile_svg_dom_to_commands(svg, x, y, w, h, opacity, ctx.theme, &mut ctx.commands);
 }
 
 /// Minimal zero-dep RFC 4648 Base64 decoder (ignores whitespace) for inline PNG/WebP data.
@@ -4443,6 +4859,55 @@ fn transform_draw_cmd(
             }
         }
         DrawCmd::PopTransform => DrawCmd::PopTransform,
+        DrawCmd::StyledPath {
+            mut path,
+            mut fill,
+            fill_rule,
+            mut stroke_paint,
+            stroke_width,
+            stroke_cap,
+            stroke_join,
+            dash,
+            opacity,
+        } => {
+            path.apply_affine(affine);
+            if let Some(ref mut f) = fill {
+                xform_paint(f, pivot_x, pivot_y, dx, dy, rot_deg, sx, sy);
+            }
+            if let Some(ref mut sp) = stroke_paint {
+                xform_paint(sp, pivot_x, pivot_y, dx, dy, rot_deg, sx, sy);
+            }
+            DrawCmd::StyledPath {
+                path,
+                fill,
+                fill_rule,
+                stroke_paint,
+                stroke_width: stroke_width * avg_s,
+                stroke_cap,
+                stroke_join,
+                dash,
+                opacity: opacity * op_mul,
+            }
+        }
+        DrawCmd::PushLayer {
+            blend_mode,
+            opacity,
+            filter,
+            mut mask_path,
+            mask_luminance,
+        } => {
+            if let Some(ref mut mp) = mask_path {
+                mp.apply_affine(affine);
+            }
+            DrawCmd::PushLayer {
+                blend_mode,
+                opacity: opacity * op_mul,
+                filter,
+                mask_path,
+                mask_luminance,
+            }
+        }
+        DrawCmd::PopLayer => DrawCmd::PopLayer,
     }
 }
 
@@ -4458,7 +4923,7 @@ fn xform_paint(
     sy: f32,
 ) {
     match paint {
-        ResolvedPaint::Solid(_) => {}
+        ResolvedPaint::Solid(_) | ResolvedPaint::Pattern { .. } => {}
         ResolvedPaint::LinearGradient { x0, y0, x1, y1, .. } => {
             let (nx0, ny0) = xform_point(*x0, *y0, pivot_x, pivot_y, dx, dy, rot_deg, sx, sy);
             let (nx1, ny1) = xform_point(*x1, *y1, pivot_x, pivot_y, dx, dy, rot_deg, sx, sy);
@@ -4472,6 +4937,17 @@ fn xform_paint(
             *cx = ncx;
             *cy = ncy;
             *r *= (sx.abs() + sy.abs()) * 0.5;
+        }
+        ResolvedPaint::ConicGradient {
+            cx,
+            cy,
+            start_angle_deg,
+            ..
+        } => {
+            let (ncx, ncy) = xform_point(*cx, *cy, pivot_x, pivot_y, dx, dy, rot_deg, sx, sy);
+            *cx = ncx;
+            *cy = ncy;
+            *start_angle_deg += rot_deg;
         }
     }
 }

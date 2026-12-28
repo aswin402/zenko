@@ -986,7 +986,18 @@ fn node_box_style(node: &SceneNode) -> Option<&BoxStyle> {
         | SceneNode::Image { style, .. }
         | SceneNode::TransformGroup { style, .. }
         | SceneNode::SplitText { style, .. }
-        | SceneNode::Viewport3D { style, .. } => Some(style),
+        | SceneNode::Viewport3D { style, .. }
+        | SceneNode::Star { style, .. }
+        | SceneNode::Polygon { style, .. }
+        | SceneNode::Arc { style, .. }
+        | SceneNode::Spiral { style, .. }
+        | SceneNode::Arrow { style, .. }
+        | SceneNode::VariableStroke { style, .. }
+        | SceneNode::EnvelopeWarp { style, .. }
+        | SceneNode::ShapeBlend { style, .. }
+        | SceneNode::TextOutline { style, .. }
+        | SceneNode::MeshGradient { style, .. }
+        | SceneNode::Halftone { style, .. } => Some(style),
         SceneNode::Spacer { .. } => None,
     }
 }
@@ -1024,7 +1035,18 @@ fn node_box_style_mut(node: &mut SceneNode) -> Option<&mut BoxStyle> {
         | SceneNode::Image { style, .. }
         | SceneNode::TransformGroup { style, .. }
         | SceneNode::SplitText { style, .. }
-        | SceneNode::Viewport3D { style, .. } => Some(style),
+        | SceneNode::Viewport3D { style, .. }
+        | SceneNode::Star { style, .. }
+        | SceneNode::Polygon { style, .. }
+        | SceneNode::Arc { style, .. }
+        | SceneNode::Spiral { style, .. }
+        | SceneNode::Arrow { style, .. }
+        | SceneNode::VariableStroke { style, .. }
+        | SceneNode::EnvelopeWarp { style, .. }
+        | SceneNode::ShapeBlend { style, .. }
+        | SceneNode::TextOutline { style, .. }
+        | SceneNode::MeshGradient { style, .. }
+        | SceneNode::Halftone { style, .. } => Some(style),
         SceneNode::Spacer { .. } => None,
     }
 }

@@ -1603,6 +1603,24 @@ fn transform_draw_cmd(cmd: &mut DrawCmd, dx: f32, dy: f32, opacity_mult: f32) {
                 shift_paint(p, dx, dy);
             }
         }
+        DrawCmd::StyledPath {
+            path,
+            fill,
+            stroke_paint,
+            opacity,
+            ..
+        } => {
+            if dx.abs() > 1e-4 || dy.abs() > 1e-4 {
+                path.apply_affine(Affine::translate((f64::from(dx), f64::from(dy))));
+            }
+            *opacity *= om;
+            if let Some(p) = fill {
+                shift_paint(p, dx, dy);
+            }
+            if let Some(sp) = stroke_paint {
+                shift_paint(sp, dx, dy);
+            }
+        }
         DrawCmd::TextLine {
             x,
             baseline_y,
@@ -1638,19 +1656,31 @@ fn transform_draw_cmd(cmd: &mut DrawCmd, dx: f32, dy: f32, opacity_mult: f32) {
             }
         }
         DrawCmd::PopTransform => {}
+        DrawCmd::PushLayer {
+            opacity, mask_path, ..
+        } => {
+            *opacity *= om;
+            if let Some(mp) = mask_path
+                && (dx.abs() > 1e-4 || dy.abs() > 1e-4)
+            {
+                mp.apply_affine(Affine::translate((f64::from(dx), f64::from(dy))));
+            }
+        }
+        DrawCmd::PopLayer => {}
     }
 }
 
 fn shift_paint(paint: &mut ResolvedPaint, dx: f32, dy: f32) {
     match paint {
-        ResolvedPaint::Solid(_) => {}
+        ResolvedPaint::Solid(_) | ResolvedPaint::Pattern { .. } => {}
         ResolvedPaint::LinearGradient { x0, y0, x1, y1, .. } => {
             *x0 += dx;
             *y0 += dy;
             *x1 += dx;
             *y1 += dy;
         }
-        ResolvedPaint::RadialGradient { cx, cy, .. } => {
+        ResolvedPaint::RadialGradient { cx, cy, .. }
+        | ResolvedPaint::ConicGradient { cx, cy, .. } => {
             *cx += dx;
             *cy += dy;
         }
@@ -1690,7 +1720,18 @@ fn node_style_ref(node: &SceneNode) -> Option<&BoxStyle> {
         | SceneNode::MaskedGroup { style, .. }
         | SceneNode::TransformGroup { style, .. }
         | SceneNode::SplitText { style, .. }
-        | SceneNode::Viewport3D { style, .. } => Some(style),
+        | SceneNode::Viewport3D { style, .. }
+        | SceneNode::Star { style, .. }
+        | SceneNode::Polygon { style, .. }
+        | SceneNode::Arc { style, .. }
+        | SceneNode::Spiral { style, .. }
+        | SceneNode::Arrow { style, .. }
+        | SceneNode::VariableStroke { style, .. }
+        | SceneNode::EnvelopeWarp { style, .. }
+        | SceneNode::ShapeBlend { style, .. }
+        | SceneNode::TextOutline { style, .. }
+        | SceneNode::MeshGradient { style, .. }
+        | SceneNode::Halftone { style, .. } => Some(style),
         SceneNode::Spacer { .. } => None,
     }
 }
@@ -1792,7 +1833,18 @@ fn node_style_mut(node: &mut SceneNode) -> Option<&mut BoxStyle> {
         | SceneNode::MaskedGroup { style, .. }
         | SceneNode::TransformGroup { style, .. }
         | SceneNode::SplitText { style, .. }
-        | SceneNode::Viewport3D { style, .. } => Some(style),
+        | SceneNode::Viewport3D { style, .. }
+        | SceneNode::Star { style, .. }
+        | SceneNode::Polygon { style, .. }
+        | SceneNode::Arc { style, .. }
+        | SceneNode::Spiral { style, .. }
+        | SceneNode::Arrow { style, .. }
+        | SceneNode::VariableStroke { style, .. }
+        | SceneNode::EnvelopeWarp { style, .. }
+        | SceneNode::ShapeBlend { style, .. }
+        | SceneNode::TextOutline { style, .. }
+        | SceneNode::MeshGradient { style, .. }
+        | SceneNode::Halftone { style, .. } => Some(style),
         SceneNode::Spacer { .. } => None,
     }
 }

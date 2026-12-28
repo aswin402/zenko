@@ -4,20 +4,23 @@
 use crate::constants::Rgba8;
 use crate::error::{ZStudioError, ZStudioResult};
 use crate::layout::{DrawCmd, ResolvedScene};
-use crate::photo_ops::composite_premul_source_over;
+use crate::photo_ops::{BlendMode, composite_premul_source_over};
 use crate::scene::{ImageFit, ResolvedPaint};
 use crate::text_shape::{StudioFontSet, StudioFontStyle};
 use crate::timeline::SceneTransitionKind;
+use crate::vector::{VectorFillRule, VectorFilterSpec, VectorPatternKind};
 use image_webp::{ColorType as WebpColorType, WebPEncoder};
 use std::io::Cursor;
 use std::sync::Arc;
+use vello_cpu::filter_effects::{EdgeMode, Filter, FilterPrimitive};
 use vello_cpu::kurbo::{Affine, Circle, Ellipse, Line, PathEl, Point, Rect, RoundedRect, Shape, Stroke};
 use vello_cpu::peniko::{
-    ColorStop, ColorStops, Extend, Gradient, ImageAlphaType, ImageSampler, LinearGradientPosition,
-    RadialGradientPosition,
+    BlendMode as PenikoBlendMode, ColorStop, ColorStops, Extend, Fill as PenikoFill, Gradient,
+    ImageAlphaType, ImageSampler, LinearGradientPosition, Mix, RadialGradientPosition,
+    SweepGradientPosition,
 };
 use vello_cpu::{
-    Image, ImageSource, Level, Pixmap, RasterizerSettings, RenderContext, RenderMode,
+    Image, ImageSource, Level, Mask, Pixmap, RasterizerSettings, RenderContext, RenderMode,
     RenderSettings, Resources,
 };
 
@@ -105,15 +108,18 @@ impl StudioRasterSession {
         let mut shared_prefix = 0usize;
         let mut clip_depth = 0usize;
         let mut transform_depth = 0usize;
+        let mut layer_depth = 0usize;
         for (idx, cmd) in scene.commands.iter().take(raw_prefix).enumerate() {
             match cmd {
                 DrawCmd::PushClip { .. } => clip_depth += 1,
                 DrawCmd::PopClip => clip_depth = clip_depth.saturating_sub(1),
                 DrawCmd::PushTransform { .. } => transform_depth += 1,
                 DrawCmd::PopTransform => transform_depth = transform_depth.saturating_sub(1),
+                DrawCmd::PushLayer { .. } => layer_depth += 1,
+                DrawCmd::PopLayer => layer_depth = layer_depth.saturating_sub(1),
                 _ => {}
             }
-            if clip_depth == 0 && transform_depth == 0 {
+            if clip_depth == 0 && transform_depth == 0 && layer_depth == 0 {
                 shared_prefix = idx + 1;
             }
         }
@@ -620,6 +626,43 @@ impl Fnv64 {
                     self.rgba(col);
                 }
             }
+            ResolvedPaint::ConicGradient {
+                cx,
+                cy,
+                start_angle_deg,
+                stops,
+            } => {
+                self.u8(4);
+                self.f32(*cx);
+                self.f32(*cy);
+                self.f32(*start_angle_deg);
+                self.u32(stops.len() as u32);
+                for &(off, col) in stops {
+                    self.f32(off);
+                    self.rgba(col);
+                }
+            }
+            ResolvedPaint::Pattern {
+                kind,
+                color,
+                background,
+                spacing,
+                stroke_width,
+                angle_deg,
+            } => {
+                self.u8(5);
+                self.u8(*kind as u8);
+                self.rgba(*color);
+                if let Some(bg) = background {
+                    self.u8(1);
+                    self.rgba(*bg);
+                } else {
+                    self.u8(0);
+                }
+                self.f32(*spacing);
+                self.f32(*stroke_width);
+                self.f32(*angle_deg);
+            }
         }
     }
 }
@@ -953,6 +996,114 @@ fn hash_draw_cmd(cmd: &DrawCmd) -> u64 {
         DrawCmd::PopTransform => {
             h.u8(14);
         }
+        DrawCmd::StyledPath {
+            path,
+            fill,
+            fill_rule,
+            stroke_paint,
+            stroke_width,
+            stroke_cap,
+            stroke_join,
+            dash,
+            opacity,
+        } => {
+            h.u8(15);
+            for el in path.elements() {
+                match el {
+                    PathEl::MoveTo(p) => {
+                        h.u8(1);
+                        h.f64(p.x);
+                        h.f64(p.y);
+                    }
+                    PathEl::LineTo(p) => {
+                        h.u8(2);
+                        h.f64(p.x);
+                        h.f64(p.y);
+                    }
+                    PathEl::QuadTo(p1, p2) => {
+                        h.u8(3);
+                        h.f64(p1.x);
+                        h.f64(p1.y);
+                        h.f64(p2.x);
+                        h.f64(p2.y);
+                    }
+                    PathEl::CurveTo(p1, p2, p3) => {
+                        h.u8(4);
+                        h.f64(p1.x);
+                        h.f64(p1.y);
+                        h.f64(p2.x);
+                        h.f64(p2.y);
+                        h.f64(p3.x);
+                        h.f64(p3.y);
+                    }
+                    PathEl::ClosePath => h.u8(5),
+                }
+            }
+            if let Some(f) = fill {
+                h.u8(1);
+                h.paint(f);
+            } else {
+                h.u8(0);
+            }
+            h.u8(*fill_rule as u8);
+            if let Some(sp) = stroke_paint {
+                h.u8(1);
+                h.paint(sp);
+            } else {
+                h.u8(0);
+            }
+            h.f32(*stroke_width);
+            h.u8(*stroke_cap as u8);
+            h.u8(*stroke_join as u8);
+            h.u32(dash.len() as u32);
+            for &d in dash {
+                h.f32(d);
+            }
+            h.f32(*opacity);
+        }
+        DrawCmd::PushLayer {
+            blend_mode,
+            opacity,
+            filter,
+            mask_path,
+            mask_luminance,
+        } => {
+            h.u8(16);
+            h.u8(*blend_mode as u8);
+            h.f32(*opacity);
+            if let Some(f) = filter {
+                match f {
+                    VectorFilterSpec::GaussianBlur { std_dev } => {
+                        h.u8(1);
+                        h.f32(*std_dev);
+                    }
+                    VectorFilterSpec::DropShadow {
+                        dx,
+                        dy,
+                        std_dev,
+                        color,
+                    } => {
+                        h.u8(2);
+                        h.f32(*dx);
+                        h.f32(*dy);
+                        h.f32(*std_dev);
+                        h.bytes(color.as_bytes());
+                    }
+                    VectorFilterSpec::Offset { dx, dy } => {
+                        h.u8(3);
+                        h.f32(*dx);
+                        h.f32(*dy);
+                    }
+                }
+            } else {
+                h.u8(0);
+            }
+            h.u8(u8::from(*mask_luminance));
+            h.u32(mask_path.as_ref().map_or(0, |p| p.elements().len() as u32));
+        }
+        DrawCmd::PopLayer => {
+            h.u8(17);
+        }
     }
     h.0
 }
@@ -1262,6 +1413,63 @@ fn draw_command_slice(
             DrawCmd::PopTransform => {
                 let _ = transform_stack.pop();
             }
+            DrawCmd::StyledPath {
+                path,
+                fill,
+                fill_rule,
+                stroke_paint,
+                stroke_width,
+                stroke_cap,
+                stroke_join,
+                dash,
+                opacity,
+            } => {
+                if *opacity <= 0.001 {
+                    continue;
+                }
+                ctx.set_fill_rule(match fill_rule {
+                    VectorFillRule::EvenOdd => PenikoFill::EvenOdd,
+                    VectorFillRule::NonZero => PenikoFill::NonZero,
+                });
+                if let Some(p) = fill {
+                    apply_paint(ctx, p, *opacity);
+                    ctx.fill_path(path);
+                }
+                ctx.set_fill_rule(PenikoFill::NonZero);
+                if let Some(sp) = stroke_paint {
+                    apply_paint(ctx, sp, *opacity);
+                    let mut st = Stroke::new(f64::from(*stroke_width))
+                        .with_caps(stroke_cap.to_kurbo())
+                        .with_join(stroke_join.to_kurbo());
+                    if !dash.is_empty() {
+                        let d64: Vec<f64> = dash.iter().map(|&v| f64::from(v)).collect();
+                        st = st.with_dashes(0.0, d64);
+                    }
+                    ctx.set_stroke(st);
+                    ctx.stroke_path(path);
+                }
+            }
+            DrawCmd::PushLayer {
+                blend_mode,
+                opacity,
+                filter,
+                mask_path,
+                mask_luminance,
+            } => {
+                let peniko_bm = Some(to_peniko_blend(*blend_mode));
+                let vello_filter = filter.as_ref().map(to_vello_filter);
+                let vello_mask = mask_path.as_ref().map(|mp| {
+                    rasterize_path_mask(ctx.width(), ctx.height(), mp, base_tf, *mask_luminance)
+                });
+                ctx.push_layer(None, peniko_bm, Some(*opacity), vello_mask, vello_filter);
+                clip_depth += 1;
+            }
+            DrawCmd::PopLayer => {
+                if clip_depth > 0 {
+                    ctx.pop_layer();
+                    clip_depth -= 1;
+                }
+            }
         }
     }
     while clip_depth > 0 {
@@ -1371,5 +1579,196 @@ fn apply_paint(ctx: &mut RenderContext, paint: &ResolvedPaint, opacity: f32) {
             };
             ctx.set_paint(grad);
         }
+        ResolvedPaint::ConicGradient {
+            cx,
+            cy,
+            start_angle_deg,
+            stops,
+        } => {
+            let color_stops: Vec<ColorStop> = stops
+                .iter()
+                .map(|&(off, col)| ColorStop::from((off, apply_opacity(col, opacity).to_vello_color())))
+                .collect();
+            let start_rad = start_angle_deg.to_radians();
+            let end_rad = start_rad + std::f32::consts::TAU;
+            let grad = Gradient {
+                kind: SweepGradientPosition::new(
+                    Point::new(f64::from(*cx), f64::from(*cy)),
+                    start_rad,
+                    end_rad,
+                )
+                .into(),
+                stops: ColorStops::from(color_stops.as_slice()),
+                extend: Extend::Repeat,
+                ..Default::default()
+            };
+            ctx.set_paint(grad);
+        }
+        ResolvedPaint::Pattern {
+            kind,
+            color,
+            background,
+            spacing,
+            stroke_width,
+            angle_deg,
+        } => {
+            let tile = rasterize_pattern_tile(
+                *kind,
+                apply_opacity(*color, opacity),
+                background.map(|b| apply_opacity(b, opacity)),
+                *spacing,
+                *stroke_width,
+            );
+            ctx.set_paint(Image {
+                image: ImageSource::Pixmap(Arc::new(tile)),
+                sampler: ImageSampler {
+                    x_extend: Extend::Repeat,
+                    y_extend: Extend::Repeat,
+                    ..Default::default()
+                },
+            });
+            if angle_deg.abs() > 1e-3 {
+                ctx.set_paint_transform(Affine::rotate(f64::from(*angle_deg).to_radians()));
+            }
+        }
     }
+}
+
+fn to_peniko_blend(mode: BlendMode) -> PenikoBlendMode {
+    let mix = match mode {
+        BlendMode::Normal => Mix::Normal,
+        BlendMode::Multiply => Mix::Multiply,
+        BlendMode::Screen => Mix::Screen,
+        BlendMode::Overlay => Mix::Overlay,
+        BlendMode::SoftLight => Mix::SoftLight,
+        BlendMode::HardLight => Mix::HardLight,
+        BlendMode::ColorDodge => Mix::ColorDodge,
+        BlendMode::ColorBurn => Mix::ColorBurn,
+        BlendMode::Darken => Mix::Darken,
+        BlendMode::Lighten => Mix::Lighten,
+        BlendMode::Difference => Mix::Difference,
+        BlendMode::Exclusion => Mix::Exclusion,
+        BlendMode::Hue => Mix::Hue,
+        BlendMode::Saturation => Mix::Saturation,
+        BlendMode::Color => Mix::Color,
+        BlendMode::Luminosity => Mix::Luminosity,
+    };
+    PenikoBlendMode::from(mix)
+}
+
+fn to_vello_filter(spec: &VectorFilterSpec) -> Filter {
+    match spec {
+        VectorFilterSpec::GaussianBlur { std_dev } => {
+            let s = std_dev.clamp(0.0, 64.0);
+            Filter::from_primitive(FilterPrimitive::GaussianBlur {
+                std_deviation_x: s,
+                std_deviation_y: s,
+                edge_mode: EdgeMode::None,
+            })
+        }
+        VectorFilterSpec::DropShadow {
+            dx,
+            dy,
+            std_dev,
+            color,
+        } => {
+            let theme = zenko_zcraft::constants::resolve_theme(None);
+            let col = Rgba8::resolve(color, theme).unwrap_or(Rgba8::new(0, 0, 0, 140));
+            Filter::from_primitive(FilterPrimitive::DropShadow {
+                dx: *dx,
+                dy: *dy,
+                std_deviation: std_dev.clamp(0.0, 48.0),
+                color: col.to_vello_color(),
+                edge_mode: EdgeMode::None,
+            })
+        }
+        VectorFilterSpec::Offset { dx, dy } => {
+            Filter::from_primitive(FilterPrimitive::Offset { dx: *dx, dy: *dy })
+        }
+    }
+}
+
+fn rasterize_path_mask(
+    width: u16,
+    height: u16,
+    path: &vello_cpu::kurbo::BezPath,
+    tf: Affine,
+    luminance: bool,
+) -> Mask {
+    let mut mctx = RenderContext::new_with(
+        width,
+        height,
+        RenderSettings {
+            level: Level::new(),
+            num_threads: 0,
+        },
+    );
+    let mut res = Resources::new();
+    mctx.set_transform(tf);
+    mctx.set_paint(Rgba8::new(255, 255, 255, 255).to_vello_color());
+    mctx.fill_path(path);
+    mctx.flush();
+    let mut pm = Pixmap::new(width, height);
+    mctx.render(&mut pm, &mut res);
+    if luminance {
+        Mask::new_luminance(&pm)
+    } else {
+        Mask::new_alpha(&pm)
+    }
+}
+
+fn rasterize_pattern_tile(
+    kind: VectorPatternKind,
+    fg: Rgba8,
+    bg: Option<Rgba8>,
+    spacing: f32,
+    stroke_width: f32,
+) -> Pixmap {
+    let sz = (spacing.round() as u16).clamp(6, 128);
+    let sf = f64::from(sz);
+    let mut pctx = RenderContext::new_with(
+        sz,
+        sz,
+        RenderSettings {
+            level: Level::new(),
+            num_threads: 0,
+        },
+    );
+    let mut res = Resources::new();
+    if let Some(bg_col) = bg {
+        pctx.set_paint(bg_col.to_vello_color());
+        pctx.fill_rect(&Rect::new(0.0, 0.0, sf, sf));
+    }
+    pctx.set_paint(fg.to_vello_color());
+    let sw = f64::from(stroke_width.clamp(0.5, 24.0));
+    match kind {
+        VectorPatternKind::Dots => {
+            let c = Circle::new((sf * 0.5, sf * 0.5), (sw * 0.75).clamp(1.0, sf * 0.42));
+            pctx.fill_path(&c.to_path(0.15));
+        }
+        VectorPatternKind::Lines => {
+            pctx.set_stroke(Stroke::new(sw));
+            pctx.stroke_path(&Line::new((0.0, sf * 0.5), (sf, sf * 0.5)).to_path(0.15));
+        }
+        VectorPatternKind::Crosshatch => {
+            pctx.set_stroke(Stroke::new(sw));
+            pctx.stroke_path(&Line::new((0.0, sf * 0.5), (sf, sf * 0.5)).to_path(0.15));
+            pctx.stroke_path(&Line::new((sf * 0.5, 0.0), (sf * 0.5, sf)).to_path(0.15));
+        }
+        VectorPatternKind::Checker => {
+            let h = sf * 0.5;
+            pctx.fill_rect(&Rect::new(0.0, 0.0, h, h));
+            pctx.fill_rect(&Rect::new(h, h, sf, sf));
+        }
+        VectorPatternKind::DiagonalStripes => {
+            pctx.set_stroke(Stroke::new(sw));
+            pctx.stroke_path(&Line::new((-sf * 0.5, sf), (sf, -sf * 0.5)).to_path(0.15));
+            pctx.stroke_path(&Line::new((0.0, sf), (sf, 0.0)).to_path(0.15));
+            pctx.stroke_path(&Line::new((0.0, sf * 1.5), (sf * 1.5, 0.0)).to_path(0.15));
+        }
+    }
+    pctx.flush();
+    let mut pm = Pixmap::new(sz, sz);
+    pctx.render(&mut pm, &mut res);
+    pm
 }

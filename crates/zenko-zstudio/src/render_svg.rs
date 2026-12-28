@@ -3,8 +3,10 @@
 
 use crate::constants::Rgba8;
 use crate::layout::{DrawCmd, ResolvedScene};
+use crate::photo_ops::BlendMode;
 use crate::scene::ResolvedPaint;
 use crate::svg_path::bez_path_to_svg_d;
+use crate::vector::{VectorFillRule, VectorFilterSpec, VectorPatternKind};
 use std::fmt::Write as _;
 use zenko_zcraft::escape_xml;
 
@@ -310,6 +312,127 @@ pub fn render_scene_to_svg(scene: &ResolvedScene) -> String {
                     body.push_str("  </g>\n");
                 }
             }
+            DrawCmd::StyledPath {
+                path,
+                fill,
+                fill_rule,
+                stroke_paint,
+                stroke_width,
+                stroke_cap,
+                stroke_join,
+                dash,
+                opacity,
+            } => {
+                if *opacity <= 0.001 {
+                    continue;
+                }
+                let d = bez_path_to_svg_d(path);
+                if d.is_empty() {
+                    continue;
+                }
+                let (fill_attr, fill_op) = match fill {
+                    Some(p) => encode_paint_svg(p, *opacity, &mut defs, &mut def_counter),
+                    None => ("none".to_string(), String::new()),
+                };
+                let rule_attr = match fill_rule {
+                    VectorFillRule::EvenOdd => r#" fill-rule="evenodd""#,
+                    VectorFillRule::NonZero => "",
+                };
+                let stroke_attr = if let Some(sp) = stroke_paint {
+                    let (s_val, s_op) = encode_paint_svg(sp, *opacity, &mut defs, &mut def_counter);
+                    let s_op_fixed = s_op.replace("fill-opacity", "stroke-opacity");
+                    let dash_attr = if dash.is_empty() {
+                        String::new()
+                    } else {
+                        let list: Vec<String> = dash.iter().map(|v| format!("{v:.1}")).collect();
+                        format!(r#" stroke-dasharray="{}""#, list.join(" "))
+                    };
+                    format!(
+                        r#" stroke="{s_val}" stroke-width="{stroke_width:.2}" stroke-linecap="{}" stroke-linejoin="{}"{s_op_fixed}{dash_attr}"#,
+                        stroke_cap.as_svg_str(),
+                        stroke_join.as_svg_str()
+                    )
+                } else {
+                    String::new()
+                };
+                let _ = writeln!(
+                    body,
+                    r#"  <path d="{d}" fill="{fill_attr}"{fill_op}{rule_attr}{stroke_attr}/>"#
+                );
+            }
+            DrawCmd::PushLayer {
+                blend_mode,
+                opacity,
+                filter,
+                mask_path,
+                mask_luminance,
+            } => {
+                let mut attrs = String::new();
+                if *blend_mode != BlendMode::Normal {
+                    let _ = write!(
+                        attrs,
+                        r#" style="mix-blend-mode:{}""#,
+                        svg_blend_mode_css(*blend_mode)
+                    );
+                }
+                if *opacity < 0.999 {
+                    let _ = write!(attrs, r#" opacity="{opacity:.3}""#);
+                }
+                if let Some(fspec) = filter {
+                    def_counter += 1;
+                    let fid = format!("zs-flt-{def_counter}");
+                    match fspec {
+                        VectorFilterSpec::GaussianBlur { std_dev } => {
+                            let _ = write!(
+                                defs,
+                                r#"<filter id="{fid}" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="{std_dev:.2}"/></filter>"#
+                            );
+                        }
+                        VectorFilterSpec::DropShadow {
+                            dx,
+                            dy,
+                            std_dev,
+                            color,
+                        } => {
+                            let theme = zenko_zcraft::constants::resolve_theme(None);
+                            let c = Rgba8::resolve(color, theme).unwrap_or(Rgba8::new(0, 0, 0, 140));
+                            let (hex, op) = c.to_svg_fill_and_opacity();
+                            let op_str = op.unwrap_or_else(|| "1".into());
+                            let _ = write!(
+                                defs,
+                                r#"<filter id="{fid}" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="{dx:.2}" dy="{dy:.2}" stdDeviation="{std_dev:.2}" flood-color="{hex}" flood-opacity="{op_str}"/></filter>"#
+                            );
+                        }
+                        VectorFilterSpec::Offset { dx, dy } => {
+                            let _ = write!(
+                                defs,
+                                r#"<filter id="{fid}"><feOffset dx="{dx:.2}" dy="{dy:.2}"/></filter>"#
+                            );
+                        }
+                    }
+                    let _ = write!(attrs, r#" filter="url(#{fid})""#);
+                }
+                if let Some(mp) = mask_path {
+                    let md = bez_path_to_svg_d(mp);
+                    if !md.is_empty() {
+                        def_counter += 1;
+                        let mid = format!("zs-msk-{def_counter}");
+                        let mtype = if *mask_luminance { "luminance" } else { "alpha" };
+                        let _ = write!(
+                            defs,
+                            r##"<mask id="{mid}" mask-type="{mtype}"><path d="{md}" fill="#ffffff"/></mask>"##
+                        );
+                        let _ = write!(attrs, r#" mask="url(#{mid})""#);
+                    }
+                }
+                let _ = writeln!(body, "  <g{attrs}>");
+                clip_stack.push(true);
+            }
+            DrawCmd::PopLayer => {
+                if clip_stack.pop() == Some(true) {
+                    body.push_str("  </g>\n");
+                }
+            }
         }
     }
     while let Some(pushed) = clip_stack.pop() {
@@ -402,6 +525,125 @@ fn encode_paint_svg(
             defs.push_str("</radialGradient>");
             (format!("url(#{id})"), String::new())
         }
+        ResolvedPaint::ConicGradient {
+            cx,
+            cy,
+            start_angle_deg,
+            stops,
+        } => {
+            // SVG 1.1/2.0 lacks native `<conicGradient>`, so emit an aligned smooth linearGradient fallback in `<defs>`
+            *counter += 1;
+            let id = format!("zs-cg-{counter}");
+            let rad = start_angle_deg.to_radians();
+            let span = 180.0_f32;
+            let x1 = cx - rad.cos() * span;
+            let y1 = cy - rad.sin() * span;
+            let x2 = cx + rad.cos() * span;
+            let y2 = cy + rad.sin() * span;
+            let _ = write!(
+                defs,
+                r#"<linearGradient id="{id}" gradientUnits="userSpaceOnUse" x1="{x1:.2}" y1="{y1:.2}" x2="{x2:.2}" y2="{y2:.2}">"#
+            );
+            for &(off, col) in stops {
+                let (hex, op) = apply_opacity(col, opacity).to_svg_fill_and_opacity();
+                let op_attr = op
+                    .map(|o| format!(r#" stop-opacity="{o}""#))
+                    .unwrap_or_default();
+                let _ = write!(
+                    defs,
+                    r#"<stop offset="{:.1}%" stop-color="{hex}"{op_attr}/>"#,
+                    off * 100.0
+                );
+            }
+            defs.push_str("</linearGradient>");
+            (format!("url(#{id})"), String::new())
+        }
+        ResolvedPaint::Pattern {
+            kind,
+            color,
+            background,
+            spacing,
+            stroke_width,
+            angle_deg,
+        } => {
+            *counter += 1;
+            let id = format!("zs-pat-{counter}");
+            let s = spacing.clamp(4.0, 128.0);
+            let h = s * 0.5;
+            let (fg_hex, fg_op) = apply_opacity(*color, opacity).to_svg_fill_and_opacity();
+            let fg_op_attr = fg_op
+                .map(|o| format!(r#" opacity="{o}""#))
+                .unwrap_or_default();
+            let tf = if angle_deg.abs() > 1e-3 {
+                format!(r#" patternTransform="rotate({angle_deg:.2})""#)
+            } else {
+                String::new()
+            };
+            let _ = write!(
+                defs,
+                r#"<pattern id="{id}" width="{s:.2}" height="{s:.2}" patternUnits="userSpaceOnUse"{tf}>"#
+            );
+            if let Some(bg_col) = background {
+                let (bg_hex, _) = apply_opacity(*bg_col, opacity).to_svg_fill_and_opacity();
+                let _ = write!(defs, r#"<rect width="{s:.2}" height="{s:.2}" fill="{bg_hex}"/>"#);
+            }
+            match kind {
+                VectorPatternKind::Dots => {
+                    let r = (stroke_width * 0.75).clamp(1.0, s * 0.42);
+                    let _ = write!(
+                        defs,
+                        r#"<circle cx="{h:.2}" cy="{h:.2}" r="{r:.2}" fill="{fg_hex}"{fg_op_attr}/>"#
+                    );
+                }
+                VectorPatternKind::Lines => {
+                    let _ = write!(
+                        defs,
+                        r#"<line x1="0" y1="{h:.2}" x2="{s:.2}" y2="{h:.2}" stroke="{fg_hex}" stroke-width="{stroke_width:.2}"{fg_op_attr}/>"#
+                    );
+                }
+                VectorPatternKind::Crosshatch => {
+                    let _ = write!(
+                        defs,
+                        r#"<line x1="0" y1="{h:.2}" x2="{s:.2}" y2="{h:.2}" stroke="{fg_hex}" stroke-width="{stroke_width:.2}"{fg_op_attr}/><line x1="{h:.2}" y1="0" x2="{h:.2}" y2="{s:.2}" stroke="{fg_hex}" stroke-width="{stroke_width:.2}"{fg_op_attr}/>"#
+                    );
+                }
+                VectorPatternKind::Checker => {
+                    let _ = write!(
+                        defs,
+                        r#"<rect width="{h:.2}" height="{h:.2}" fill="{fg_hex}"{fg_op_attr}/><rect x="{h:.2}" y="{h:.2}" width="{h:.2}" height="{h:.2}" fill="{fg_hex}"{fg_op_attr}/>"#
+                    );
+                }
+                VectorPatternKind::DiagonalStripes => {
+                    let _ = write!(
+                        defs,
+                        r#"<line x1="0" y1="{s:.2}" x2="{s:.2}" y2="0" stroke="{fg_hex}" stroke-width="{stroke_width:.2}"{fg_op_attr}/>"#
+                    );
+                }
+            }
+            defs.push_str("</pattern>");
+            (format!("url(#{id})"), String::new())
+        }
+    }
+}
+
+const fn svg_blend_mode_css(mode: BlendMode) -> &'static str {
+    match mode {
+        BlendMode::Normal => "normal",
+        BlendMode::Multiply => "multiply",
+        BlendMode::Screen => "screen",
+        BlendMode::Overlay => "overlay",
+        BlendMode::SoftLight => "soft-light",
+        BlendMode::HardLight => "hard-light",
+        BlendMode::ColorDodge => "color-dodge",
+        BlendMode::ColorBurn => "color-burn",
+        BlendMode::Darken => "darken",
+        BlendMode::Lighten => "lighten",
+        BlendMode::Difference => "difference",
+        BlendMode::Exclusion => "exclusion",
+        BlendMode::Hue => "hue",
+        BlendMode::Saturation => "saturation",
+        BlendMode::Color => "color",
+        BlendMode::Luminosity => "luminosity",
     }
 }
 

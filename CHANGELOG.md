@@ -4,6 +4,24 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.344] - 2026-12-28
+
+Shipped **Phase 2 of the LightCraft/VectorCraft 2D Photo & SVG upgrade** for Zenko's native Rust `zenko-zstudio`, adding a VectorCraft-class pure-Rust SVG & Vector Illustration Engine with zero new external crate dependencies.
+
+### VectorCraft Core Geometry, Strokes, Primitives, Warps & Effects (`crates/zenko-zstudio/src/vector/curves.rs`, `mod.rs`)
+- **Schneider Cubic Bézier Refitting & Curve-Preserving Booleans:** Added Philip J. Schneider C1 cubic Bézier spline fitting (`fit_cubic_bezier_chain` / `refit_bez_path_cubics`) with sharp-corner preservation and `boolean_bez_paths_smooth` (`PathBoolean.smooth_tol`), turning planar booleans and traced shapes into smooth minimal-node cubics.
+- **Expand Stroke & Variable-Width Stroke Profile (Width Tool):** Added Nehab 2020 Euler-spiral stroke-to-outline expansion (`expand_stroke_to_path` via `vello_cpu::kurbo::stroke` with explicit closed contours) and asymmetric/symmetric calligraphic variable-width stroke profiles (`expand_variable_width_stroke` / `SceneNode::VariableStroke`).
+- **Parametric Vector Primitives, Envelope Warp, Shape Blend, Halftone & Coons Mesh Gradients:** Added `SceneNode::Star`, `Polygon`, `Arc`, `Spiral`, `Arrow`, `EnvelopeWarp` (`Arc`, `Arch`, `Flag`, `Wave`, `Bulge`, `Perspective`, `Quad`), `ShapeBlend` (Oklab color ramp + optional spine path), resolution-independent vector `Halftone` (`Circle`/`Diamond`/`Square`/`Line`), and seam-free perceptual Oklab Coons-Patch `MeshGradient`.
+
+### Full-Spec SVG DOM Importer, Bitmap Image Trace, Text-to-Outlines & SVGO Optimizer (`vector/{svg_import,image_trace,text_outline,svg_optimize}.rs`)
+- **Full-Spec Zero-Regex SVG DOM Importer (`svg_import.rs`):** Replaced polyline-flattening `SvgEmbed` compilation with a full pure-Rust XML/SVG DOM parser preserving true cubic/quadratic Béziers, `<defs>` `<linearGradient>`/`<radialGradient>`/`<clipPath>`/`<mask>`/`<filter>`/`<symbol>`/`<use>`, `<style>` CSS selectors, hierarchical `transform` matrices, `mix-blend-mode`, `rgb()`/`hsl()`/binary-searched W3C named colors, and `<text>`/`<tspan>`.
+- **Pure-Rust Bitmap → Vector SVG Image Trace (`image_trace.rs`):** Added Oklab K-Means++ color quantization + Otsu monochrome binarization, connected-component speckle suppression, exact watertight grid-crack contour extraction, corner-preserving Chaikin smoothing, and Schneider cubic Bézier refitting (`zstudio(action="create_svg", trace_image_path="...")`).
+- **OpenType Text-to-Outlines (`text_outline.rs`):** Added `text_to_bez_path` / `SceneNode::TextOutline` via `rustybuzz::ttf_parser::OutlineBuilder` (with optional custom `.ttf`/`.otf` font bytes, stroke expansion, and envelope warp) for font-free SVG/PDF typography.
+- **SVGO-Class Pure-Rust SVG Optimizer (`svg_optimize.rs`):** Added deterministic zero-regex metadata/comment stripping, compact `H`/`V`/`C` `<path d>` serialization, numeric precision rounding, `#rrggbb -> #rgb` minification, and empty container pruning (`optimize: true` / `optimize_svg_path`).
+
+### 16 Blend Modes, Masks, Filters, Conic/Pattern Paints & Gradient Strokes (`scene.rs`, `layout.rs`, `render_raster.rs`, `render_svg.rs`, `vector_ops.rs`, `timeline.rs`, `project.rs`, `zstudio_tool.rs`)
+- **Unified Vector Compositing Across Raster, SVG & PDF:** Added `DrawCmd::PushLayer`/`PopLayer` and `DrawCmd::StyledPath`, wiring all 16 W3C/Photoshop `blend_mode`s, live `filter`s (`gaussian_blur`, `drop_shadow`, `offset`), alpha/luminance `<mask>` layers, `Conic` sweep gradients, tiled `Pattern` fills (`dots`, `lines`, `crosshatch`, `checker`, `diagonal_stripes`), gradient `stroke_paint`, custom `stroke_cap`/`stroke_join`/`stroke_dash`, and `fill_rule` (`non_zero`/`even_odd`) across `vello_cpu`, standalone SVG, and `krilla` Vector PDF — verified with 4 new test suites (39/39 `zenko-zstudio` tests passing).
+
 ## [0.1.343] - 2026-12-28
 
 Shipped **Phase 1 of the LightCraft/VectorCraft 2D Photo Darkroom & SVG upgrade** for Zenko's native Rust `zenko-zstudio`, adding a 32-bit scene-referred linear photo darkroom engine, pure-Rust JPEG + EXIF auto-orient decoding, 16-bit PNG export, composable local adjustment masking, Mertens multi-exposure HDR fusion, RGB Parade / Luma Waveform / CbCr Vectorscope scopes, and non-destructive `.zstudio.json` Photo projects.

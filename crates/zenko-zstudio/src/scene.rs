@@ -8,6 +8,11 @@ use crate::constants::{
 };
 use crate::engine3d::Scene3DSpec;
 use crate::error::{ZStudioError, ZStudioResult};
+use crate::photo_ops::BlendMode;
+use crate::vector::{
+    EnvelopeWarpSpec, HalftoneShape, StrokeCap, StrokeJoin, VectorFillRule, VectorFilterSpec,
+    VectorPatternKind, VectorPatternSpec, WidthProfileStop,
+};
 use crate::vector_ops::{PathBooleanOp, RepeaterMode};
 use crate::vfx::{MaskRevealKind, ParticlePreset, ParticleShape};
 use serde::{Deserialize, Serialize};
@@ -156,6 +161,19 @@ pub enum GradientPaintSpec {
         radius: f32,
         stops: Vec<GradientStopSpec>,
     },
+    Conic {
+        #[serde(default = "default_half")]
+        cx: f32,
+        #[serde(default = "default_half")]
+        cy: f32,
+        #[serde(default)]
+        start_angle_deg: f32,
+        stops: Vec<GradientStopSpec>,
+    },
+    Pattern {
+        #[serde(flatten)]
+        pattern: VectorPatternSpec,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -283,6 +301,27 @@ pub struct BoxStyle {
     /// Minimum font size floor in pixels when `fit_text` is enabled (defaults to `12.0`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_font_size: Option<f32>,
+    /// W3C/Photoshop compositing blend mode applied to this node/layer (`multiply`, `screen`, `overlay`, etc.).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend_mode: Option<BlendMode>,
+    /// Optional SVG/Vello live filter (`gaussian_blur`, `drop_shadow`, `offset`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<VectorFilterSpec>,
+    /// Optional gradient/pattern stroke paint (takes precedence over solid `stroke` color).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_paint: Option<PaintSpec>,
+    /// Stroke line cap (`round`, `butt`, `square`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_cap: Option<StrokeCap>,
+    /// Stroke line join (`round`, `miter`, `bevel`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_join: Option<StrokeJoin>,
+    /// Optional explicit stroke dash pattern in pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_dash: Option<Vec<f32>>,
+    /// Path fill rule (`non_zero` or `even_odd`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_rule: Option<VectorFillRule>,
 }
 
 /// Declarative visual modes for `SceneNode::AudioVisualizer` (FFT spectrum / waveform / radial).
@@ -517,13 +556,16 @@ pub enum SceneNode {
         trim_start: Option<f32>,
         #[serde(default)]
         trim_end: Option<f32>,
+        /// When set, expands the stroke of `d` into a filled vector outline (`kurbo::stroke`).
+        #[serde(default)]
+        expand_stroke_px: Option<f32>,
         #[serde(default)]
         dashed: bool,
         #[serde(flatten)]
         style: BoxStyle,
     },
     /// Exact pure-Rust planar pathfinder boolean (`unite`, `subtract`, `intersect`, `exclude`)
-    /// with optional parallel offset & simplification.
+    /// with optional parallel offset, Schneider cubic refitting (`smooth_tol`), & stroke expansion.
     PathBoolean {
         #[serde(default)]
         op: PathBooleanOp,
@@ -532,6 +574,10 @@ pub enum SceneNode {
         offset_px: Option<f32>,
         #[serde(default)]
         simplify_px: Option<f32>,
+        #[serde(default)]
+        smooth_tol: Option<f32>,
+        #[serde(default)]
+        expand_stroke_px: Option<f32>,
         #[serde(default)]
         dashed: bool,
         #[serde(flatten)]
@@ -782,6 +828,175 @@ pub enum SceneNode {
         #[serde(flatten)]
         style: BoxStyle,
     },
+    /// Parametric Star polygon with optional rounded corners.
+    Star {
+        #[serde(default)]
+        cx: Option<f32>,
+        #[serde(default)]
+        cy: Option<f32>,
+        #[serde(default = "default_star_points")]
+        points: u32,
+        #[serde(default = "default_outer_r")]
+        outer_r: f32,
+        #[serde(default = "default_inner_r")]
+        inner_r: f32,
+        #[serde(default)]
+        corner_radius: f32,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    /// Parametric Regular Polygon (`sides >= 3`) with optional rounded corners.
+    Polygon {
+        #[serde(default)]
+        cx: Option<f32>,
+        #[serde(default)]
+        cy: Option<f32>,
+        #[serde(default = "default_poly_sides")]
+        sides: u32,
+        #[serde(default = "default_outer_r")]
+        radius: f32,
+        #[serde(default)]
+        corner_radius: f32,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    /// Parametric exact cubic-Bézier Arc, Pie Wedge, or Donut Ring segment.
+    Arc {
+        #[serde(default)]
+        cx: Option<f32>,
+        #[serde(default)]
+        cy: Option<f32>,
+        #[serde(default = "default_outer_r")]
+        outer_r: f32,
+        #[serde(default)]
+        inner_r: f32,
+        #[serde(default)]
+        start_angle_deg: f32,
+        #[serde(default = "default_arc_end")]
+        end_angle_deg: f32,
+        #[serde(default)]
+        pie: bool,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    /// Smooth cubic-fitted Archimedean or logarithmic Spiral vector path.
+    Spiral {
+        #[serde(default)]
+        cx: Option<f32>,
+        #[serde(default)]
+        cy: Option<f32>,
+        #[serde(default = "default_spiral_turns")]
+        turns: f32,
+        #[serde(default = "default_spiral_in")]
+        inner_r: f32,
+        #[serde(default = "default_outer_r")]
+        outer_r: f32,
+        #[serde(default = "default_one_f32")]
+        growth: f32,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    /// Clean parametric single or double-headed vector Arrow polygon.
+    Arrow {
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        #[serde(default = "default_arrow_shaft")]
+        shaft_width: f32,
+        #[serde(default = "default_arrow_head_len")]
+        head_length: f32,
+        #[serde(default = "default_arrow_head_w")]
+        head_width: f32,
+        #[serde(default)]
+        double_headed: bool,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    /// VectorCraft Width Tool: variable-width calligraphic stroke outline along any SVG `d` path.
+    VariableStroke {
+        d: String,
+        #[serde(default)]
+        widths: Vec<WidthProfileStop>,
+        #[serde(default)]
+        cap: StrokeCap,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    /// Non-linear 2D envelope mesh warp (`arc`, `arch`, `flag`, `wave`, `bulge`, `perspective`, `quad`).
+    EnvelopeWarp {
+        d: String,
+        warp: EnvelopeWarpSpec,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    /// Interpolated vector Shape Blend between `from_d` and `to_d` (Oklab color ramp + optional spine).
+    ShapeBlend {
+        from_d: String,
+        to_d: String,
+        #[serde(default = "default_blend_steps")]
+        steps: u32,
+        #[serde(default = "default_blend_from")]
+        from_color: String,
+        #[serde(default = "default_blend_to")]
+        to_color: String,
+        #[serde(default)]
+        spine_d: Option<String>,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    /// OpenType Text-to-Outlines (`TextToPath`) with optional custom `.ttf`/`.otf` base64 font,
+    /// stroke expansion, and envelope mesh warp (renders identically everywhere with zero font deps).
+    TextOutline {
+        text: String,
+        #[serde(default)]
+        size: Option<f32>,
+        #[serde(default)]
+        bold: bool,
+        #[serde(default)]
+        italic: bool,
+        #[serde(default)]
+        mono: bool,
+        #[serde(default)]
+        letter_spacing: Option<f32>,
+        #[serde(default)]
+        font_base64: Option<String>,
+        #[serde(default)]
+        expand_stroke_px: Option<f32>,
+        #[serde(default)]
+        warp: Option<EnvelopeWarpSpec>,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    /// Perceptual Oklab Coons-Patch Mesh Gradient lattice (`rows x cols` colors).
+    MeshGradient {
+        #[serde(default = "default_mesh_grid")]
+        rows: usize,
+        #[serde(default = "default_mesh_grid")]
+        cols: usize,
+        colors: Vec<String>,
+        #[serde(default = "default_mesh_sub")]
+        subdivisions: usize,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    /// Resolution-independent Vector Halftone screen (dot/diamond/square/line patterns).
+    Halftone {
+        #[serde(default)]
+        image_base64: Option<String>,
+        #[serde(default = "default_halftone_cell")]
+        cell_px: f32,
+        #[serde(default = "default_halftone_angle")]
+        angle_deg: f32,
+        #[serde(default)]
+        shape: HalftoneShape,
+        #[serde(default)]
+        invert: bool,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -831,6 +1046,20 @@ pub enum ResolvedPaint {
         r: f32,
         stops: Vec<(f32, Rgba8)>,
     },
+    ConicGradient {
+        cx: f32,
+        cy: f32,
+        start_angle_deg: f32,
+        stops: Vec<(f32, Rgba8)>,
+    },
+    Pattern {
+        kind: VectorPatternKind,
+        color: Rgba8,
+        background: Option<Rgba8>,
+        spacing: f32,
+        stroke_width: f32,
+        angle_deg: f32,
+    },
 }
 
 impl ResolvedPaint {
@@ -866,6 +1095,39 @@ impl ResolvedPaint {
                     cy: y + h * cy.clamp(0.0, 1.0),
                     r: w.max(h) * radius.clamp(0.05, 2.0),
                     stops: resolved_stops,
+                })
+            }
+            PaintSpec::Gradient(GradientPaintSpec::Conic {
+                cx,
+                cy,
+                start_angle_deg,
+                stops,
+            }) => {
+                let resolved_stops = resolve_stops(stops, theme);
+                if resolved_stops.is_empty() {
+                    return None;
+                }
+                Some(Self::ConicGradient {
+                    cx: x + w * cx.clamp(0.0, 1.0),
+                    cy: y + h * cy.clamp(0.0, 1.0),
+                    start_angle_deg: *start_angle_deg,
+                    stops: resolved_stops,
+                })
+            }
+            PaintSpec::Gradient(GradientPaintSpec::Pattern { pattern }) => {
+                let color = Rgba8::resolve(&pattern.color, theme)
+                    .unwrap_or_else(|| Rgba8::from_rgb(theme.accent));
+                let background = pattern
+                    .background
+                    .as_deref()
+                    .and_then(|bg| Rgba8::resolve(bg, theme));
+                Some(Self::Pattern {
+                    kind: pattern.pattern_kind,
+                    color,
+                    background,
+                    spacing: pattern.spacing.clamp(4.0, 128.0),
+                    stroke_width: pattern.stroke_width.clamp(0.5, 24.0),
+                    angle_deg: pattern.angle_deg,
                 })
             }
         }
@@ -953,4 +1215,55 @@ fn default_one_f32() -> f32 {
 }
 fn default_particle_seed() -> u64 {
     42
+}
+fn default_star_points() -> u32 {
+    5
+}
+fn default_poly_sides() -> u32 {
+    6
+}
+fn default_outer_r() -> f32 {
+    64.0
+}
+fn default_inner_r() -> f32 {
+    28.0
+}
+fn default_arc_end() -> f32 {
+    270.0
+}
+fn default_spiral_turns() -> f32 {
+    3.0
+}
+fn default_spiral_in() -> f32 {
+    6.0
+}
+fn default_arrow_shaft() -> f32 {
+    10.0
+}
+fn default_arrow_head_len() -> f32 {
+    24.0
+}
+fn default_arrow_head_w() -> f32 {
+    26.0
+}
+fn default_blend_steps() -> u32 {
+    8
+}
+fn default_blend_from() -> String {
+    "accent".into()
+}
+fn default_blend_to() -> String {
+    "fg".into()
+}
+fn default_mesh_grid() -> usize {
+    2
+}
+fn default_mesh_sub() -> usize {
+    10
+}
+fn default_halftone_cell() -> f32 {
+    10.0
+}
+fn default_halftone_angle() -> f32 {
+    30.0
 }

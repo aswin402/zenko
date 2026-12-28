@@ -335,6 +335,17 @@ fn paint_to_background(paint: PaintSpec) -> BackgroundSpec {
             radius,
             stops,
         },
+        PaintSpec::Gradient(GradientPaintSpec::Conic {
+            start_angle_deg,
+            stops,
+            ..
+        }) => BackgroundSpec::LinearGradient {
+            angle_deg: start_angle_deg,
+            stops,
+        },
+        PaintSpec::Gradient(GradientPaintSpec::Pattern { pattern }) => BackgroundSpec::Solid {
+            color: pattern.background.unwrap_or(pattern.color),
+        },
     }
 }
 

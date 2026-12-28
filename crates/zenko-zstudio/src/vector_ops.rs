@@ -1084,6 +1084,74 @@ fn draw_cmd_to_pdf_surface(
                 surface.pop();
             }
         }
+        DrawCmd::StyledPath {
+            path,
+            fill,
+            fill_rule,
+            stroke_paint,
+            stroke_width,
+            stroke_cap,
+            stroke_join,
+            dash,
+            opacity,
+        } => {
+            if *opacity <= 0.001 {
+                return;
+            }
+            if let Some(kp) = bez_path_to_krilla(path) {
+                if let Some(fp) = fill {
+                    let mut kf = krilla_fill_from_paint(fp, *opacity);
+                    kf.rule = match fill_rule {
+                        crate::vector::VectorFillRule::EvenOdd => FillRule::EvenOdd,
+                        crate::vector::VectorFillRule::NonZero => FillRule::NonZero,
+                    };
+                    surface.set_stroke(None);
+                    surface.set_fill(Some(kf));
+                    surface.draw_path(&kp);
+                }
+                if let Some(sp) = stroke_paint {
+                    let stroke_col = match sp {
+                        ResolvedPaint::Solid(c) => *c,
+                        ResolvedPaint::LinearGradient { stops, .. }
+                        | ResolvedPaint::RadialGradient { stops, .. }
+                        | ResolvedPaint::ConicGradient { stops, .. } => stops
+                            .first()
+                            .map(|(_, c)| *c)
+                            .unwrap_or(Rgba8::new(234, 88, 41, 255)),
+                        ResolvedPaint::Pattern { color, .. } => *color,
+                    };
+                    let mut ks = krilla_stroke(stroke_col, *stroke_width, dash, *opacity);
+                    ks.line_cap = match stroke_cap {
+                        crate::vector::StrokeCap::Butt => LineCap::Butt,
+                        crate::vector::StrokeCap::Round => LineCap::Round,
+                        crate::vector::StrokeCap::Square => LineCap::Square,
+                    };
+                    ks.line_join = match stroke_join {
+                        crate::vector::StrokeJoin::Miter => LineJoin::Miter,
+                        crate::vector::StrokeJoin::Round => LineJoin::Round,
+                        crate::vector::StrokeJoin::Bevel => LineJoin::Bevel,
+                    };
+                    surface.set_fill(None);
+                    surface.set_stroke(Some(ks));
+                    surface.draw_path(&kp);
+                }
+            }
+        }
+        DrawCmd::PushLayer { mask_path, .. } => {
+            if let Some(mp) = mask_path
+                && let Some(kp) = bez_path_to_krilla(mp)
+            {
+                surface.push_clip_path(&kp, &FillRule::NonZero);
+                clip_stack.push(true);
+            } else {
+                clip_stack.push(false);
+            }
+        }
+        DrawCmd::PopLayer => {
+            if clip_stack.pop() == Some(true) {
+                surface.pop();
+            }
+        }
     }
 }
 
@@ -1178,6 +1246,39 @@ fn krilla_fill_from_paint(paint: &ResolvedPaint, opacity: f32) -> Fill {
                 rule: FillRule::NonZero,
             }
         }
+        ResolvedPaint::ConicGradient {
+            cx,
+            cy,
+            start_angle_deg,
+            stops,
+        } => {
+            let rad = start_angle_deg.to_radians();
+            let span = 180.0_f32;
+            let k_stops: Vec<KrillaStop> = stops
+                .iter()
+                .map(|&(off, col)| KrillaStop {
+                    offset: NormalizedF32::new(off.clamp(0.0, 1.0)).unwrap_or(NormalizedF32::ZERO),
+                    color: rgb::Color::new(col.r, col.g, col.b).into(),
+                    opacity: norm_alpha(col, opacity),
+                })
+                .collect();
+            let grad = KrillaLinearGrad {
+                x1: cx - rad.cos() * span,
+                y1: cy - rad.sin() * span,
+                x2: cx + rad.cos() * span,
+                y2: cy + rad.sin() * span,
+                transform: Transform::identity(),
+                spread_method: SpreadMethod::Pad,
+                stops: k_stops,
+                anti_alias: true,
+            };
+            Fill {
+                paint: KrillaPaint::from(grad),
+                opacity: NormalizedF32::ONE,
+                rule: FillRule::NonZero,
+            }
+        }
+        ResolvedPaint::Pattern { color, .. } => krilla_solid_fill(*color, opacity),
     }
 }
 

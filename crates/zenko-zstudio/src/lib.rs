@@ -37,6 +37,7 @@ pub mod svg_path;
 pub mod templates;
 pub mod text_shape;
 pub mod timeline;
+pub mod vector;
 pub mod vector_ops;
 pub mod vfx;
 
@@ -175,6 +176,17 @@ pub use templates::{
 pub use timeline::{
     CaptionCue, CompiledMotionTimeline, CompiledSceneEntry, EntrancePreset, MotionProperty,
     MotionSceneSpec, MotionTrack, SceneTransitionKind, StudioMotionSpec,
+};
+pub use vector::{
+    EnvelopeWarpSpec, HalftoneShape, ImageTraceOptions, ImageTraceResult, ImportedSvgMeta,
+    MeshCellPatch, MeshGradientSpec, ShapeBlendStep, StrokeCap, StrokeJoin, SvgOptimizeOptions,
+    SvgOptimizeReport, TextOutlineOptions, TracedVectorLayer, VectorFillRule, VectorFilterSpec,
+    VectorPatternKind, VectorPatternSpec, WidthProfileStop, bez_path_to_compact_svg_d,
+    blend_bez_paths_steps, boolean_bez_paths_smooth, build_arc_path, build_arrow_path,
+    build_regular_polygon_path, build_spiral_path, build_star_path, compile_svg_dom_to_commands,
+    expand_stroke_to_path, expand_variable_width_stroke, fit_cubic_bezier_chain,
+    generate_vector_halftone, optimize_svg, refit_bez_path_cubics, tessellate_mesh_gradient,
+    text_to_bez_path, trace_image_to_svg, warp_bez_path_envelope,
 };
 pub use vector_ops::{
     PATH_BOOLEAN_OPS, PathBooleanOp, PathSample, PathSampler, RepeaterMode, boolean_bez_paths,
@@ -882,6 +894,7 @@ mod tests {
                                     morph_progress: Some(0.5),
                                     trim_start: None,
                                     trim_end: None,
+                                    expand_stroke_px: None,
                                     dashed: false,
                                     style: BoxStyle {
                                         stroke: Some("accent".into()),
@@ -1629,6 +1642,8 @@ LUT_3D_SIZE 2
                     paths: vec![sq_a, sq_b],
                     offset_px: Some(4.0),
                     simplify_px: Some(0.5),
+                    smooth_tol: None,
+                    expand_stroke_px: None,
                     dashed: false,
                     style: BoxStyle {
                         fill: Some(PaintSpec::Color("accent".into())),
@@ -3554,5 +3569,361 @@ LUT_3D_SIZE 2
             inspect_project(&reloaded).source_path.as_deref(),
             Some("hub:zstudio/sunset.jpg")
         );
+    }
+
+    #[test]
+    fn vector_phase2_schneider_refit_booleans_expand_stroke_and_variable_width() {
+        use vello_cpu::kurbo::{Circle, PathEl, Shape};
+
+        // 1. Schneider cubic Bézier refitting turns circular point loop into compact CurveTo cubics
+        let pts: Vec<[f64; 2]> = (0..64)
+            .map(|i| {
+                let a = (i as f64) * std::f64::consts::TAU / 64.0;
+                [100.0 + a.cos() * 50.0, 100.0 + a.sin() * 50.0]
+            })
+            .collect();
+        let fitted = fit_cubic_bezier_chain(&pts, true, 0.5, 45.0);
+        let cubics = fitted
+            .elements()
+            .iter()
+            .filter(|el| matches!(el, PathEl::CurveTo(..)))
+            .count();
+        assert!(cubics >= 4 && cubics <= 24, "expected compact smooth cubics, got {cubics}");
+
+        // 2. Curve-preserving boolean union of 2 overlapping circles preserves smooth CurveTo splines
+        let c1 = Circle::new((60.0, 60.0), 40.0).to_path(0.15);
+        let c2 = Circle::new((95.0, 60.0), 40.0).to_path(0.15);
+        let united = boolean_bez_paths_smooth(&c1, &c2, PathBooleanOp::Unite, 0.6);
+        assert!(
+            united
+                .elements()
+                .iter()
+                .any(|el| matches!(el, PathEl::CurveTo(..))),
+            "curve-preserving boolean must emit smooth cubic CurveTo elements"
+        );
+        let bb = united.bounding_box();
+        assert!(bb.width() > 110.0 && bb.height() > 75.0);
+
+        // 3. Expand Stroke (`kurbo::stroke`) converts open curve into compact closed outline curves
+        let open_curve = parse_svg_path_d("M 20 80 C 60 10 140 10 180 80");
+        let expanded =
+            expand_stroke_to_path(&open_curve, 12.0, StrokeCap::Round, StrokeJoin::Round, 4.0, &[]);
+        assert!(
+            expanded.elements().len() >= 5
+                && expanded
+                    .elements()
+                    .iter()
+                    .any(|el| matches!(el, PathEl::ClosePath)),
+            "expanded stroke must emit a closed filled outline: got {} elements",
+            expanded.elements().len()
+        );
+        assert!(expanded.bounding_box().height() > 16.0);
+
+        // 4. Variable-Width Stroke Profile (Width Tool) creates tapered calligraphic filled outline
+        let tapered = expand_variable_width_stroke(
+            &open_curve,
+            &[
+                WidthProfileStop {
+                    t: 0.0,
+                    width: Some(2.0),
+                    left: None,
+                    right: None,
+                },
+                WidthProfileStop {
+                    t: 0.5,
+                    width: Some(22.0),
+                    left: None,
+                    right: None,
+                },
+                WidthProfileStop {
+                    t: 1.0,
+                    width: Some(2.0),
+                    left: None,
+                    right: None,
+                },
+            ],
+            StrokeCap::Round,
+        );
+        assert!(
+            tapered
+                .elements()
+                .iter()
+                .any(|el| matches!(el, PathEl::CurveTo(..))),
+            "variable-width stroke outline should be smoothly cubic-fitted"
+        );
+        assert!(tapered.bounding_box().width() > 150.0);
+    }
+
+    #[test]
+    fn vector_phase2_primitives_warps_blends_paints_blend_modes_filters_and_pdf() {
+        let canvas_json = json!({
+            "width": 640,
+            "height": 420,
+            "title": "VectorCraft Showcase",
+            "layers": [
+                {
+                    "kind": "mesh_gradient",
+                    "x": 16, "y": 16, "width": 240, "height": 140, "radius": 14,
+                    "rows": 2, "cols": 2,
+                    "colors": ["#0a0a0b", "#ea5829", "#141417", "#f5f5f6"],
+                    "subdivisions": 6
+                },
+                {
+                    "kind": "star",
+                    "cx": 360, "cy": 90, "points": 5, "outer_r": 54, "inner_r": 24, "corner_radius": 5,
+                    "fill": { "kind": "conic", "cx": 0.5, "cy": 0.5, "start_angle_deg": 0, "stops": [
+                        { "offset": 0.0, "color": "#ea5829" },
+                        { "offset": 0.5, "color": "#f5f5f6" },
+                        { "offset": 1.0, "color": "#ea5829" }
+                    ]},
+                    "filter": { "kind": "drop_shadow", "dx": 3, "dy": 5, "std_dev": 4, "color": "#00000099" }
+                },
+                {
+                    "kind": "polygon",
+                    "cx": 520, "cy": 90, "sides": 6, "radius": 48, "corner_radius": 6,
+                    "fill": { "kind": "pattern", "pattern_kind": "crosshatch", "color": "#ea5829", "background": "#141417", "spacing": 12, "stroke_width": 1.5 },
+                    "stroke_paint": { "kind": "linear", "angle_deg": 45, "stops": [
+                        { "offset": 0.0, "color": "#ea5829" },
+                        { "offset": 1.0, "color": "#f5f5f6" }
+                    ]},
+                    "stroke_width": 3.0,
+                    "stroke_cap": "round",
+                    "stroke_join": "round"
+                },
+                {
+                    "kind": "arc",
+                    "cx": 80, "cy": 250, "outer_r": 46, "inner_r": 24, "start_angle_deg": 0, "end_angle_deg": 250,
+                    "fill": "#ea5829",
+                    "blend_mode": "screen"
+                },
+                {
+                    "kind": "spiral",
+                    "cx": 210, "cy": 250, "turns": 2.5, "inner_r": 4, "outer_r": 44,
+                    "stroke": "#f5f5f6", "stroke_width": 2.5
+                },
+                {
+                    "kind": "arrow",
+                    "x1": 280, "y1": 250, "x2": 395, "y2": 250, "shaft_width": 10, "head_length": 22, "head_width": 28,
+                    "fill": "#ea5829", "blend_mode": "multiply"
+                },
+                {
+                    "kind": "variable_stroke",
+                    "d": "M 420 220 C 460 190 540 280 600 220",
+                    "widths": [
+                        { "t": 0.0, "width": 2.0 },
+                        { "t": 0.5, "width": 16.0 },
+                        { "t": 1.0, "width": 2.0 }
+                    ],
+                    "fill": "#f5f5f6"
+                },
+                {
+                    "kind": "envelope_warp",
+                    "d": "M 30 330 L 210 330 L 210 385 L 30 385 Z",
+                    "warp": { "kind": "arch", "bend": 0.45 },
+                    "fill": "#ea5829"
+                },
+                {
+                    "kind": "shape_blend",
+                    "from_d": "M 250 330 L 290 330 L 290 370 L 250 370 Z",
+                    "to_d": "M 380 330 L 420 350 L 380 375 Z",
+                    "steps": 5,
+                    "from_color": "#ea5829",
+                    "to_color": "#f5f5f6"
+                },
+                {
+                    "kind": "halftone",
+                    "x": 460, "y": 310, "width": 150, "height": 85,
+                    "cell_px": 10, "angle_deg": 30, "shape": "diamond", "color": "#ea5829"
+                }
+            ]
+        });
+        let spec: StudioCanvasSpec = serde_json::from_value(canvas_json).expect("vector canvas spec");
+
+        let (png, _) = render_studio_scene(&spec, StudioImageFormat::Png).expect("vector png");
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let (svg_bytes, _) = render_studio_scene(&spec, StudioImageFormat::Svg).expect("vector svg");
+        let svg = String::from_utf8(svg_bytes).expect("utf8 svg");
+        assert!(svg.contains("<pattern "), "SVG must emit <pattern> defs");
+        assert!(svg.contains("mix-blend-mode:multiply"), "SVG must emit blend modes");
+        assert!(svg.contains("<feDropShadow"), "SVG must emit filter primitives");
+
+        let (pdf, _) = render_studio_scene(&spec, StudioImageFormat::Pdf).expect("vector pdf");
+        assert!(pdf.starts_with(b"%PDF-"));
+    }
+
+    #[test]
+    fn vector_phase2_svg_dom_importer_and_svgo_optimizer() {
+        let rich_svg = r##"<!-- Inkscape export comment -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" viewBox="0 0 200 120">
+  <metadata><rdf>editor bloat</rdf></metadata>
+  <style>.badge { fill: crimson; stroke: #ffffff; stroke-width: 2.00; }</style>
+  <defs>
+    <linearGradient id="g1" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#ea5829"/>
+      <stop offset="100%" stop-color="rgb(245, 245, 246)"/>
+    </linearGradient>
+    <clipPath id="cp1"><rect x="5" y="5" width="190" height="110" rx="8"/></clipPath>
+    <mask id="m1"><circle cx="100" cy="60" r="55" fill="#ffffff"/></mask>
+    <filter id="f1"><feGaussianBlur stdDeviation="2.0"/></filter>
+    <symbol id="sym"><path d="M 10.00 60.00 C 40.00 10.00 90.00 10.00 120.00 60.00 Z" fill="url(#g1)"/></symbol>
+  </defs>
+  <g clip-path="url(#cp1)" transform="translate(10, 5)">
+    <use href="#sym" x="12" y="8"/>
+    <g mask="url(#m1)" style="mix-blend-mode:screen" filter="url(#f1)">
+      <circle cx="140.00" cy="55.00" r="26.00" class="badge" opacity="1.00"/>
+    </g>
+    <text x="16" y="105" font-size="14" fill="hsl(15, 82%, 54%)">Zenko Vector</text>
+  </g>
+  <g></g>
+</svg>"##;
+
+        // 1. Verify full-spec SVG DOM importer preserves true CurveTo Béziers + defs + masks + filters
+        let theme = zenko_zcraft::constants::resolve_theme(None);
+        let mut cmds = Vec::new();
+        let meta = compile_svg_dom_to_commands(rich_svg, 0.0, 0.0, 400.0, 240.0, 1.0, theme, &mut cmds);
+        assert_eq!(meta.gradient_count, 1);
+        assert_eq!(meta.clip_count, 1);
+        assert_eq!(meta.mask_count, 1);
+        assert_eq!(meta.filter_count, 1);
+        let has_cubic = cmds.iter().any(|c| match c {
+            DrawCmd::StyledPath { path, .. } | DrawCmd::Path { path, .. } => path
+                .elements()
+                .iter()
+                .any(|el| matches!(el, vello_cpu::kurbo::PathEl::CurveTo(..))),
+            _ => false,
+        });
+        assert!(has_cubic, "SVG DOM importer must preserve true cubic Bezier CurveTo elements");
+
+        // Render via SceneNode::SvgEmbed to verify full raster + SVG round-trip
+        let embed_scene = StudioCanvasSpec {
+            width: Some(320),
+            height: Some(200),
+            layers: vec![SceneNode::SvgEmbed {
+                svg: rich_svg.to_string(),
+                style: BoxStyle {
+                    x: Some(10.0),
+                    y: Some(10.0),
+                    width: Some(300.0),
+                    height: Some(180.0),
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        };
+        let (png, _) = render_studio_scene(&embed_scene, StudioImageFormat::Png).expect("embed png");
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        // 2. Verify SVGO-class optimizer shrinks markup, strips metadata/comments & minifies hex
+        let report = optimize_svg(rich_svg, &SvgOptimizeOptions::default());
+        assert!(report.optimized_bytes < report.original_bytes);
+        assert_eq!(report.comments_stripped, 1);
+        assert!(report.paths_compacted >= 1);
+        assert!(!report.svg.contains("<metadata>"));
+        assert!(!report.svg.contains("xmlns:inkscape"));
+        assert!(!report.svg.contains("<g></g>"));
+        assert!(report.svg.contains("fill=\"#fff\""), "expected #ffffff -> #fff minification");
+    }
+
+    #[test]
+    fn vector_phase2_bitmap_image_trace_and_text_to_outlines() {
+        // 1. Synthesize clean 64x64 3-color logo bitmap + 1px noise speckle
+        let mut logo = RgbaImage::new_solid(64, 64, Rgba8::new(10, 10, 11, 255)).expect("logo");
+        for y in 0..64usize {
+            for x in 0..64usize {
+                let dx = x as f32 - 32.0;
+                let dy = y as f32 - 32.0;
+                let o = (y * 64 + x) * 4;
+                if dx.abs() + dy.abs() <= 11.0 {
+                    logo.pixels[o..o + 4].copy_from_slice(&[245, 245, 246, 255]);
+                } else if dx * dx + dy * dy <= 23.0 * 23.0 {
+                    logo.pixels[o..o + 4].copy_from_slice(&[234, 88, 41, 255]);
+                }
+            }
+        }
+        // Inject 1px noise speckle that speckle suppression should absorb
+        let sp = (4 * 64 + 4) * 4;
+        logo.pixels[sp..sp + 4].copy_from_slice(&[234, 88, 41, 255]);
+
+        let traced = trace_image_to_svg(
+            &logo,
+            &ImageTraceOptions {
+                colors: 3,
+                speckle_area: 6,
+                ..Default::default()
+            },
+        )
+        .expect("color trace");
+        assert!(traced.svg.starts_with("<svg "));
+        assert!(traced.layers.len() >= 2 && traced.layers.len() <= 3);
+        assert!(traced.cubic_segments >= 4, "traced circle must produce smooth cubic curves");
+
+        // Verify monochrome Otsu trace too
+        let mono = trace_image_to_svg(
+            &logo,
+            &ImageTraceOptions {
+                monochrome: true,
+                speckle_area: 6,
+                ..Default::default()
+            },
+        )
+        .expect("mono trace");
+        assert_eq!(mono.layers.len(), 1);
+        assert!(mono.total_paths >= 1);
+
+        // 2. Verify OpenType Text-to-Outlines (`text_to_bez_path` + `SceneNode::TextOutline` + Warp)
+        let (outline_bp, adv) = text_to_bez_path(
+            "ZENKO",
+            &TextOutlineOptions {
+                size_px: 56.0,
+                style: text_shape::StudioFontStyle::Bold,
+                origin_x: 20.0,
+                baseline_y: 80.0,
+                letter_spacing_px: 2.0,
+                custom_font_bytes: None,
+            },
+        )
+        .expect("text outline");
+        assert!(adv > 80.0);
+        assert!(
+            outline_bp.elements().len() > 20,
+            "outlined glyphs must emit real vector path commands"
+        );
+
+        let outline_scene = StudioCanvasSpec {
+            width: Some(420),
+            height: Some(140),
+            layers: vec![SceneNode::TextOutline {
+                text: "ZENKO".into(),
+                size: Some(54.0),
+                bold: true,
+                italic: false,
+                mono: false,
+                letter_spacing: Some(2.0),
+                font_base64: None,
+                expand_stroke_px: None,
+                warp: Some(EnvelopeWarpSpec::Wave {
+                    amplitude: 0.25,
+                    cycles: 1.0,
+                }),
+                style: BoxStyle {
+                    x: Some(36.0),
+                    y: Some(28.0),
+                    fill: Some(PaintSpec::Color("#ea5829".into())),
+                    stroke: Some("#f5f5f6".into()),
+                    stroke_width: Some(1.5),
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        };
+        let (svg_bytes, _) =
+            render_studio_scene(&outline_scene, StudioImageFormat::Svg).expect("outline svg");
+        let svg_str = String::from_utf8(svg_bytes).expect("utf8 outline svg");
+        assert!(svg_str.contains("<path d="), "TextOutline SVG must emit pure <path> outlines");
+        assert!(!svg_str.contains("<text "), "TextOutline SVG must have zero <text> font dependency");
+        let (png_bytes, _) =
+            render_studio_scene(&outline_scene, StudioImageFormat::Png).expect("outline png");
+        assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 }
