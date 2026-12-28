@@ -3411,9 +3411,13 @@ impl AgentRuntime {
             // Phase 6 Lazy Pre-Mutation Workspace Checkpoint:
             // Captures at most once per turn right before the first workspace-mutating tool call
             // (file edits, non-read-only shell, worktree merge, or inherited mutating subagent).
+            // Never snapshot bare `$HOME` (non-git home directory) so ad-hoc probes stay instant.
+            let is_bare_home_non_git = zenko_core::is_user_home_dir(&tool_ctx.workspace_dir)
+                && !tool_ctx.workspace_dir.join(".git").exists();
             if cfg.checkpoints.enabled
                 && turn_checkpoint_id.is_none()
                 && effective_permission != PermissionMode::Plan
+                && !is_bare_home_non_git
             {
                 let mutating_trigger = allowed_indexed
                     .iter()
@@ -4177,7 +4181,10 @@ impl AgentRuntime {
                         .output
                         .metadata
                         .as_ref()
-                        .and_then(|m| m.get("path"))
+                        .and_then(|m| {
+                            m.get("preview_image_path")
+                                .or_else(|| m.get("path"))
+                        })
                         .and_then(Value::as_str)
                     && let Some(obj) = tool_payload.as_object_mut()
                 {

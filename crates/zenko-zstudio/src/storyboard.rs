@@ -414,3 +414,66 @@ fn is_pixmap_uniform_blank(pm: &Pixmap) -> bool {
     }
     true
 }
+
+/// Composes up to 4 evenly-spaced rendered `Pixmap` frames into a fast, lightweight 2x2 RGBA8
+/// visual QA contact-sheet PNG (zero re-rendering; ideal for automatic multimodal inspection of
+/// rendered 3D animations and videos).
+pub fn compose_pixmaps_contact_sheet_png(frames: &[Pixmap]) -> ZStudioResult<Vec<u8>> {
+    if frames.is_empty() {
+        return Err(ZStudioError::render("cannot compose contact sheet from 0 frames"));
+    }
+    let last = frames.len().saturating_sub(1);
+    let picks: [usize; 4] = [
+        0,
+        (last / 3).min(last),
+        ((last * 2) / 3).min(last),
+        last,
+    ];
+    let src_w = usize::from(frames[0].width()).max(1);
+    let src_h = usize::from(frames[0].height()).max(1);
+    let tile_w = src_w.min(480).max(64);
+    let tile_h = ((src_h * tile_w) / src_w).clamp(48, 360);
+    let gap = 4usize;
+    let out_w = tile_w * 2 + gap;
+    let out_h = tile_h * 2 + gap;
+    let mut canvas = vec![0u8; out_w * out_h * 4];
+    for px in canvas.chunks_exact_mut(4) {
+        px.copy_from_slice(&[24, 24, 28, 255]);
+    }
+
+    for (slot, &fi) in picks.iter().enumerate() {
+        let pm = &frames[fi];
+        let fw = usize::from(pm.width()).max(1);
+        let fh = usize::from(pm.height()).max(1);
+        let rgba = pm.clone().take_rgba8(ImageAlphaType::Alpha);
+        let ox = (slot % 2) * (tile_w + gap);
+        let oy = (slot / 2) * (tile_h + gap);
+        for ty in 0..tile_h {
+            let sy = ((ty * fh) / tile_h).min(fh - 1);
+            let dst_row = (oy + ty) * out_w + ox;
+            let src_row = sy * fw;
+            for tx in 0..tile_w {
+                let sx = ((tx * fw) / tile_w).min(fw - 1);
+                let s = (src_row + sx) * 4;
+                let d = (dst_row + tx) * 4;
+                if s + 3 < rgba.len() && d + 3 < canvas.len() {
+                    canvas[d..d + 4].copy_from_slice(&rgba[s..s + 4]);
+                }
+            }
+        }
+    }
+
+    let mut png_out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png_out, out_w as u32, out_h as u32);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc
+            .write_header()
+            .map_err(|e| ZStudioError::encode(format!("contact sheet PNG header failed: {e}")))?;
+        writer
+            .write_image_data(&canvas)
+            .map_err(|e| ZStudioError::encode(format!("contact sheet PNG encode failed: {e}")))?;
+    }
+    Ok(png_out)
+}

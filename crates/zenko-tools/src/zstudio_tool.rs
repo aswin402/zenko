@@ -47,11 +47,12 @@ use zenko_zstudio::{
     apply_brand_kit_to_motion, apply_photo_pipeline, apply_project_patches, compare_png_renders,
     compile_html_to_canvas, compile_html_to_motion, compile_markdown_to_motion_spec,
     compile_pdf_to_motion_spec, compile_pptx_to_motion_spec, compile_studio_recipe,
-    compile_studio_template, compile_website_to_motion_spec, concat_scene_wav_tracks,
-    decode_image_rgba, decode_png_to_rgba8, decode_wav_mono_f32, detect_browser_required_features,
-    encode_pixmaps_to_animated_webp, encode_pixmaps_to_apng, encode_pixmaps_to_gif,
-    encode_pixmaps_to_video, encode_rgba8_to_webp, export_motion_to_otio_json,
-    export_nle_to_otio_json, export_scene3d_to_glb, export_scene3d_to_obj, export_scene3d_to_stl,
+    compile_studio_template, compile_website_to_motion_spec, compose_pixmaps_contact_sheet_png,
+    concat_scene_wav_tracks, decode_image_rgba, decode_png_to_rgba8, decode_wav_mono_f32,
+    detect_browser_required_features, encode_pixmaps_to_animated_webp, encode_pixmaps_to_apng,
+    encode_pixmaps_to_gif, encode_pixmaps_to_video, encode_rgba8_to_webp,
+    export_animated_scene3d_to_glb, export_motion_to_otio_json, export_nle_to_otio_json,
+    export_scene3d_to_glb, export_scene3d_to_obj, export_scene3d_to_stl,
     extract_brand_from_html_or_css, ffmpeg_is_available, html_has_scene_blocks, inspect_project,
     list_studio_recipes, list_studio_templates, mix_voice_bgm_and_sfx, parse_srt, parse_vtt,
     reflow_motion_spec_for_preset, render_motion_storyboard_with_safe_zone, render_nle_edit,
@@ -107,7 +108,8 @@ impl Tool for ZStudioTool {
         let props: serde_json::Map<String, Value> = [
             ("action", json!({ "type": "string", "enum": ZSTUDIO_ACTIONS, "description": "Studio action: `list_templates`, `list_presets`, `list_recipes`, `render_template`, `render_recipe`, `render_html`, `create_diagram`, `create_svg`, `create_image`, `create_3d`, `edit_image`, `patch_project`, `render_storyboard`, `snapshot_frames`, `compare_renders`, `create_animation`, `create_video`, `edit_video`, `deck_to_video`, `website_to_video`, `brand_kit`, `synthesize_voice`, `analyze_audio`, or `analyze_reference`." })),
             ("scene_3d", json!({ "type": "object", "description": "Pure-Rust multi-core tiled 3D PBR + SAH-BVH hybrid raytracing engine spec for `create_3d` (`objects`, `camera` [incl. `spline` Catmull-Rom flythrough], `view`: `iso|front|back|left|right|top|quad|custom`, `shading`: `pbr|path_trace|cel_toon|clay|normal|wireframe`, `environment`: `{preset: studio|daylight|sunset|overcast|night_neon|clean_white|void, intensity, rotation_deg, sun_elevation_deg, visible_background}`, `fog`: `{density, start, height_falloff, color}`, `lights`, `ground_grid`, `transparent_bg`, `post`: `{ssaa, shadows, raytraced_shadows, shadow_samples, raytraced_reflections, raytraced_ao, rtao_samples, path_trace_spp, denoise, ssao, bloom_strength, outline_width, tone_mapping: aces_filmic|agx|reinhard|linear, dof: {focus_distance, aperture, max_blur_px}}`). Primitives: `box`, `sphere`, `icosphere`, `cylinder`, `cone`, `capsule`, `torus`, `plane`, `extrude2d`, `lathe`, `tube`, `gear`, `text3d` (beveled OpenType 3D text), `sdf_tree` (organic IQ smooth-union/subtract/twist/bend/shell/mirror sculpted via Surface Nets), `boolean_csg` (exact hard-surface union/subtract/intersect), `import_mesh` (.glb/.obj/.stl). Physical materials support `metallic`, `roughness`, `clearcoat`, `transmission`, `ior`, `thickness`, `attenuation_color`, `sheen`, `iridescence`, `subsurface`, `bump_strength`, `triplanar`." })),
-            ("objects", json!({ "type": "array", "items": { "type": "object" }, "description": "Top-level 3D `Object3D` array shorthand for `create_3d` (`geometry`, `material`, `position`, `rotation_deg`, `scale`, `spin_deg_per_sec`, `bob_amp`, `sway_deg`, `pattern_linear`, `pattern_radial`, `children`)." })),
+            ("objects", json!({ "type": "array", "items": { "type": "object" }, "description": "Top-level 3D `Object3D` array shorthand for `create_3d` (`geometry`, `material`, `position`, `pivot`, `rotation_deg`, `scale`, `spin_deg_per_sec`, `bob_amp`, `sway_deg`, `keyframes`, `loop_mode`, `pattern_linear`, `pattern_radial`, `children`)." })),
+            ("part_animations", json!({ "type": "array", "items": { "type": "object" }, "description": "Named 3D part/node animation tracks for `create_3d` (animates imported `.glb` sub-meshes or named parts hierarchically with `target`, `match_mode`: `contains|exact|prefix|suffix`, `pivot`, `position`, `rotation_deg`, `sway_deg`, `sway_freq`, `bob_amp`, `spin_deg_per_sec`, `keyframes`, `loop_mode`; auto-exported to glTF `animations[]` and MP4/WebM/GIF)." })),
             ("environment", json!({ "type": "object", "description": "Procedural HDRI / PMREM sky & studio lighting for `create_3d` (`preset`: `studio|daylight|sunset|overcast|night_neon|clean_white|void`, `intensity`, `rotation_deg`, `sun_elevation_deg`, `sun_azimuth_deg`, `turbidity`, `visible_background`)." })),
             ("fog", json!({ "type": "object", "description": "Atmospheric distance/height fog for `create_3d` (`density`, `start`, `height_falloff`, `base_height`, `color`)." })),
             ("import_mesh_path", json!({ "type": "string", "description": "Optional local workspace or `hub:` `.glb`, `.obj`, or `.stl` file path imported directly as an `Object3D` in `create_3d`." })),
@@ -1421,6 +1423,143 @@ async fn handle_snapshot_frames(
     ctx: &ToolContext,
     args: &Value,
 ) -> std::result::Result<ToolOutput, ZStudioError> {
+    // Support inspecting an existing rendered video/GIF file (`path` or `video_path`) as a
+    // visual QA 2x2 contact sheet PNG auto-attached to multimodal vision.
+    if let Some(raw_media) = args
+        .get("video_path")
+        .or_else(|| args.get("path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let resolved = resolve_readable_path_for_session(
+            &ctx.workspace_dir,
+            &ctx.hub_dir,
+            &ctx.data_dir,
+            &ctx.session_id,
+            raw_media,
+            true,
+        )
+        .map_err(|e| {
+            ZStudioError::invalid_arg(
+                format!("`path` rejected: {e}"),
+                "Provide a valid relative workspace or `hub:` path to an `.mp4`, `.webm`, `.gif`, or `.png` file.",
+            )
+        })?;
+        let ext = resolved
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
+            let meta = tokio::fs::metadata(&resolved).await?;
+            let bytes = meta.len() as usize;
+            let attach_preview = args
+                .get("attach_preview")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let vision_attached =
+                attach_preview && bytes > 0 && bytes <= ZCRAFT_VISION_MAX_IMAGE_BYTES;
+            let display = format_display_rel_path(&resolved, &ctx.workspace_dir, &ctx.hub_dir, raw_media);
+            let mut out = ToolOutput::ok(
+                json!({
+                    "success": true,
+                    "action": "snapshot_frames",
+                    "source": display,
+                    "output": display,
+                    "count": 1,
+                    "bytes": bytes,
+                })
+                .to_string(),
+            );
+            out.metadata = Some(json!({
+                "path": resolved.display().to_string(),
+                "bytes": bytes,
+                "vision_attached": vision_attached,
+            }));
+            return Ok(out);
+        }
+        if matches!(ext.as_str(), "mp4" | "webm" | "gif" | "mov" | "mkv" | "apng") {
+            let cols = args.get("cols").and_then(Value::as_u64).unwrap_or(2).clamp(1, 4) as usize;
+            let rows = args.get("rows").and_then(Value::as_u64).unwrap_or(2).clamp(1, 4) as usize;
+            let stem = resolved
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("video");
+            let raw_out = args
+                .get("output")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| default_vault_output(&format!("{stem}-frames"), "png"));
+            let out_path = resolve_output_path(ctx, &raw_out)?;
+            if let Some(parent) = out_path.parent() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+            let total_tiles = (cols * rows).max(1);
+            let vf = format!(
+                "thumbnail=n=12,scale=480:-2:force_original_aspect_ratio=decrease,tile={cols}x{rows}:padding=4:margin=4:color=0x18181c"
+            );
+            let status = tokio::process::Command::new("ffmpeg")
+                .args(["-y", "-v", "error", "-i"])
+                .arg(&resolved)
+                .args(["-vf", &vf, "-frames:v", "1"])
+                .arg(&out_path)
+                .status()
+                .await
+                .map_err(|e| ZStudioError::render(format!("ffmpeg video frame extraction failed: {e}")))?;
+            if !status.success() || !out_path.exists() {
+                // Fallback for very short clips where `thumbnail=n=12` yields 0 frames
+                let vf_fb = format!(
+                    "scale=480:-2:force_original_aspect_ratio=decrease,tile={cols}x{rows}:padding=4:margin=4:color=0x18181c"
+                );
+                let fb = tokio::process::Command::new("ffmpeg")
+                    .args(["-y", "-v", "error", "-i"])
+                    .arg(&resolved)
+                    .args(["-vf", &vf_fb, "-frames:v", "1"])
+                    .arg(&out_path)
+                    .status()
+                    .await
+                    .map_err(|e| ZStudioError::render(format!("ffmpeg fallback frame extraction failed: {e}")))?;
+                if !fb.success() || !out_path.exists() {
+                    return Err(ZStudioError::render(format!(
+                        "could not extract visual contact sheet from `{raw_media}` ({total_tiles} tiles)"
+                    )));
+                }
+            }
+            let png_bytes = tokio::fs::read(&out_path).await?;
+            let vault_ref = write_output_with_vault(ctx, args, &out_path, &png_bytes).await?;
+            let display = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+            let attach_preview = args
+                .get("attach_preview")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let vision_attached =
+                attach_preview && !png_bytes.is_empty() && png_bytes.len() <= ZCRAFT_VISION_MAX_IMAGE_BYTES;
+            let mut out = ToolOutput::ok(
+                json!({
+                    "success": true,
+                    "action": "snapshot_frames",
+                    "source": raw_media,
+                    "output": display,
+                    "vault_path": vault_ref,
+                    "cols": cols,
+                    "rows": rows,
+                    "bytes": png_bytes.len(),
+                })
+                .to_string(),
+            );
+            out.metadata = Some(json!({
+                "path": out_path.display().to_string(),
+                "hub_path": vault_ref,
+                "bytes": png_bytes.len(),
+                "vision_attached": vision_attached,
+            }));
+            return Ok(out);
+        }
+    }
+
     let mut spec = parse_motion_spec(args)?;
     if let Some(brand) = load_optional_brand_kit(ctx, args).await? {
         apply_brand_kit_to_motion(&mut spec, &brand);
@@ -4634,6 +4773,7 @@ async fn handle_create_3d(
         let mut flat = serde_json::Map::new();
         for key in [
             "objects",
+            "part_animations",
             "camera",
             "view",
             "shading",
@@ -4767,9 +4907,22 @@ async fn handle_create_3d(
         _ => None,
     } {
         let spec_c = spec.clone();
+        let anim_dur = args
+            .get("duration_sec")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| f64::from(spec_c.inferred_animation_duration_sec()));
+        let anim_fps = args
+            .get("fps")
+            .and_then(Value::as_u64)
+            .map(|v| (v as u16).clamp(12, 30))
+            .unwrap_or(24);
         let (bytes, stats, ext, mime) = tokio::task::spawn_blocking(move || match mesh_fmt {
             Export3DFormat::Glb => {
-                let (b, st) = export_scene3d_to_glb(&spec_c, time_sec, theme)?;
+                let (b, st) = if spec_c.has_animations() {
+                    export_animated_scene3d_to_glb(&spec_c, anim_dur, anim_fps, theme)?
+                } else {
+                    export_scene3d_to_glb(&spec_c, time_sec, theme)?
+                };
                 Ok::<_, ZStudioError>((b, st, "glb", "model/gltf-binary"))
             }
             Export3DFormat::Obj => {
@@ -4837,10 +4990,25 @@ async fn handle_create_3d(
             .unwrap_or("glb")
             .to_ascii_lowercase();
         let spec_m = spec.clone();
+        let m_dur = args
+            .get("duration_sec")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| f64::from(spec_m.inferred_animation_duration_sec()));
+        let m_fps = args
+            .get("fps")
+            .and_then(Value::as_u64)
+            .map(|v| (v as u16).clamp(12, 30))
+            .unwrap_or(24);
         let m_bytes = tokio::task::spawn_blocking(move || match m_ext.as_str() {
             "obj" => export_scene3d_to_obj(&spec_m, time_sec, theme).map(|(s, _)| s.into_bytes()),
             "stl" => export_scene3d_to_stl(&spec_m, time_sec, theme).map(|(b, _)| b),
-            _ => export_scene3d_to_glb(&spec_m, time_sec, theme).map(|(b, _)| b),
+            _ => {
+                if spec_m.has_animations() {
+                    export_animated_scene3d_to_glb(&spec_m, m_dur, m_fps, theme).map(|(b, _)| b)
+                } else {
+                    export_scene3d_to_glb(&spec_m, time_sec, theme).map(|(b, _)| b)
+                }
+            }
         })
         .await
         .map_err(|e| ZStudioError::render(format!("sibling 3D mesh export failed: {e}")))??;
@@ -4890,7 +5058,7 @@ async fn handle_create_3d(
         let spec_anim = spec.clone();
         let enc_mode = resolve_video_encoder_mode(args);
         let ext_clone = inferred_ext.clone();
-        let (bytes, stats, encoder_used, mime) = tokio::task::spawn_blocking(move || {
+        let (bytes, preview_sheet_png, stats, encoder_used, mime) = tokio::task::spawn_blocking(move || {
             let workers = std::thread::available_parallelism()
                 .map(|n| n.get())
                 .unwrap_or(2)
@@ -4950,15 +5118,18 @@ async fn handle_create_3d(
             }
 
             let stats = last_stats.ok_or_else(|| ZStudioError::render("no 3D frames rendered"))?;
+            let preview_sheet = compose_pixmaps_contact_sheet_png(&frames).ok();
             match ext_clone.as_str() {
                 "gif" => Ok::<_, ZStudioError>((
                     encode_pixmaps_to_gif(&frames, width, height, fps)?,
+                    preview_sheet,
                     stats,
                     "pure_rust_gif".to_string(),
                     "image/gif",
                 )),
                 "apng" => Ok((
                     encode_pixmaps_to_apng(&frames, width, height, fps)?,
+                    preview_sheet,
                     stats,
                     "pure_rust_apng".to_string(),
                     "image/apng",
@@ -4973,7 +5144,7 @@ async fn handle_create_3d(
                         enc_mode,
                         audio_wav.as_deref(),
                     )?;
-                    Ok((b, stats, enc.to_string(), "video/webm"))
+                    Ok((b, preview_sheet, stats, enc.to_string(), "video/webm"))
                 }
                 _ => {
                     let (b, enc, _has_audio) = encode_pixmaps_to_video(
@@ -4985,7 +5156,7 @@ async fn handle_create_3d(
                         enc_mode,
                         audio_wav.as_deref(),
                     )?;
-                    Ok((b, stats, enc.to_string(), "video/mp4"))
+                    Ok((b, preview_sheet, stats, enc.to_string(), "video/mp4"))
                 }
             }
         })
@@ -5003,12 +5174,48 @@ async fn handle_create_3d(
         let vault_ref = write_output_with_vault(ctx, args, &out_path, &bytes).await?;
         let display_out =
             format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+
+        // Save lightweight 2x2 visual QA contact-sheet PNG and auto-attach to multimodal vision!
+        let attach_preview = args
+            .get("attach_preview")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let mut preview_img_path: Option<PathBuf> = None;
+        let mut preview_display: Option<String> = None;
+        if attach_preview
+            && let Some(ref sheet_bytes) = preview_sheet_png
+            && !sheet_bytes.is_empty()
+            && sheet_bytes.len() <= ZCRAFT_VISION_MAX_IMAGE_BYTES
+        {
+            let sheet_name = format!(
+                "{}-preview.png",
+                sanitize_slug(
+                    out_path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(&stem)
+                )
+            );
+            let sheet_rel = format!("hub:{HUB_SUBDIR_ZSTUDIO}/previews/{sheet_name}");
+            if let Ok(sheet_path) = resolve_output_path(ctx, &sheet_rel) {
+                if let Some(parent) = sheet_path.parent() {
+                    let _ = tokio::fs::create_dir_all(parent).await;
+                }
+                if tokio::fs::write(&sheet_path, sheet_bytes).await.is_ok() {
+                    preview_display = Some(sheet_rel);
+                    preview_img_path = Some(sheet_path);
+                }
+            }
+        }
+        let vision_attached = preview_img_path.is_some();
+
         let payload = json!({
             "success": true,
             "action": "create_3d",
             "output": display_out,
             "vault_path": vault_ref,
             "mesh_output": mesh_export_display,
+            "preview_sheet": preview_display,
             "format": inferred_ext,
             "mime_type": mime,
             "encoder_used": encoder_used,
@@ -5025,8 +5232,9 @@ async fn handle_create_3d(
         out.metadata = Some(json!({
             "path": out_path.display().to_string(),
             "hub_path": vault_ref,
+            "preview_image_path": preview_img_path.map(|p| p.display().to_string()),
             "bytes": bytes.len(),
-            "vision_attached": false,
+            "vision_attached": vision_attached,
         }));
         return Ok(out);
     }
@@ -5116,7 +5324,20 @@ fn normalize_op_tag(raw: &Value) -> Value {
 }
 
 fn resolve_output_path(ctx: &ToolContext, raw: &str) -> std::result::Result<PathBuf, ZStudioError> {
-    resolve_workspace_or_hub_path(&ctx.workspace_dir, &ctx.hub_dir, raw, false).map_err(|e: ZenkoError| {
+    let trimmed = raw.trim();
+    // Prevent bare filenames (e.g. `monarch-butterfly.glb`) from polluting `$HOME` when Zenko is
+    // opened with bare `$HOME` as its default workspace: route cleanly into `hub:zstudio/`.
+    let effective = if !trimmed.starts_with(zenko_core::HUB_PATH_PREFIX)
+        && !trimmed.contains('/')
+        && !trimmed.contains('\\')
+        && !trimmed.is_empty()
+        && zenko_core::is_user_home_dir(&ctx.workspace_dir)
+    {
+        format!("hub:{HUB_SUBDIR_ZSTUDIO}/{trimmed}")
+    } else {
+        trimmed.to_string()
+    };
+    resolve_workspace_or_hub_path(&ctx.workspace_dir, &ctx.hub_dir, &effective, false).map_err(|e: ZenkoError| {
         ZStudioError::invalid_arg(
             format!("output path `{raw}` rejected: {e}"),
             "Use a relative workspace path or `hub:zstudio/<filename>`.",

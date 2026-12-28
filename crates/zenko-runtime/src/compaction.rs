@@ -1013,8 +1013,11 @@ pub fn microcompact_messages_ski_rental_with_media(
         false => raw_protected_start,
     };
 
-    let protected_start = match (enforce_cache_roi, held_cut > 0, candidate_cut > held_cut) {
-        (true, true, true) => {
+    // Enforce Ski-Rental KV-cache ROI protection on BOTH the very first cut (`held_cut == 0`)
+    // and subsequent cut advances so Stage-A never busts a large warm KV prefix to reclaim tiny
+    // savings while safely below Stage-B pressure.
+    let protected_start = match (enforce_cache_roi, candidate_cut > held_cut) {
+        (true, true) => {
             let saved_at_held: usize = units
                 .iter()
                 .take(held_cut)
@@ -1047,9 +1050,16 @@ pub fn microcompact_messages_ski_rental_with_media(
                 false => held_cut,
             }
         }
-        (_, true, false) => held_cut,
-        _ => candidate_cut,
+        (_, false) => held_cut,
+        (false, true) => candidate_cut,
     };
+
+    if protected_start == 0 {
+        return (
+            units.into_iter().flat_map(|u| u.messages).collect(),
+            MicrocompactStats::default(),
+        );
+    }
 
     apply_microcompact_to_units_with_media(
         units,
@@ -3769,7 +3779,6 @@ mod tests {
     #[test]
     fn stage_a_masks_heavy_metadata_and_subagent_outputs_while_protecting_tasks_and_plans() {
         for tool in [
-            zenko_core::TOOL_TOOL_SEARCH,
             zenko_core::TOOL_ARCH_MAP,
             zenko_core::TOOL_KNOWLEDGE_GRAPH,
             zenko_core::TOOL_SESSION_SEARCH,
@@ -3783,6 +3792,7 @@ mod tests {
             );
         }
         for protected in [
+            zenko_core::TOOL_TOOL_SEARCH,
             zenko_core::TOOL_SESSION_TASK,
             zenko_core::TOOL_PLAN_UPDATE,
             zenko_core::TOOL_MEMORY,
@@ -3947,5 +3957,67 @@ mod tests {
         assert!(reset.summary.contains("[MARKOV_STATE_CAPSULE"));
         assert!(reset.summary.contains("Cargo.toml"));
         assert!(reset.summary.contains("src/lib.rs"));
+    }
+
+    #[test]
+    fn first_microcompact_enforces_ski_rental_roi_and_protects_tool_search() {
+        // 1. `tool_search` must NEVER be microcompacted (preserves discovered schemas & policies).
+        assert!(
+            classify_microcompact_target(zenko_core::TOOL_TOOL_SEARCH, None).is_none(),
+            "tool_search must remain protected from Stage-A microcompaction"
+        );
+
+        // 2. Reproduce session 01MAXHMJ2HZ1D350Y6JR83KYRB: small savings (~1.8k tok) in early units
+        // followed by a massive warm tail (~16k tok) safely below Stage-B on a 64k window.
+        // With `held_cut == 0` and `enforce_cache_roi = true`, Stage-A MUST refuse to bust cache!
+        let mut msgs = Vec::new();
+        for i in 0..4 {
+            let cid = format!("r{i}");
+            msgs.push(ChatMessage {
+                role: EventRole::Assistant,
+                content: String::new(),
+                reasoning_content: None,
+                reasoning_items: Vec::new(),
+                tool_calls: vec![zenko_core::ToolCall::new(
+                    cid.clone(),
+                    TOOL_READ_FILE,
+                    serde_json::json!({"path": format!("a{i}.txt")}),
+                )],
+                tool_call_id: None,
+                name: None,
+                images: Vec::new(),
+            });
+            msgs.push(ChatMessage {
+                role: EventRole::Tool,
+                content: format!("line {i} payload data\n").repeat(65),
+                reasoning_content: None,
+                reasoning_items: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: Some(cid),
+                name: Some(TOOL_READ_FILE.into()),
+                images: Vec::new(),
+            });
+        }
+        // Append 8 bulky non-compactable assistant/user turns (~18k tok warm tail!)
+        for i in 0..8 {
+            msgs.push(user_msg(&format!("turn {i}: {}", "context_token ".repeat(380))));
+        }
+
+        let (_out, stats) = microcompact_messages_guarded(
+            msgs,
+            64_000,
+            2_000,
+            4_000,
+            0.30,
+            0.85,
+            3.5,
+            0,
+            true,
+        );
+        assert_eq!(
+            stats.cut_units, 0,
+            "first microcompact must NOT bust 18k warm KV tail for small early savings"
+        );
+        assert_eq!(stats.compacted_tools, 0);
     }
 }

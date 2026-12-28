@@ -2236,6 +2236,17 @@ pub fn expand_tilde(input: &str) -> PathBuf {
     PathBuf::from(input)
 }
 
+/// Returns `true` when `path` resolves to the user's bare `$HOME` directory (shared across
+/// workspace isolation, checkpoint skipping, and `zstudio` default output routing).
+pub fn is_user_home_dir(path: &std::path::Path) -> bool {
+    let Some(home) = dirs::home_dir() else {
+        return false;
+    };
+    let canon_p = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let canon_h = std::fs::canonicalize(&home).unwrap_or(home);
+    canon_p == canon_h
+}
+
 #[cfg(test)]
 mod tests {
     use super::ProviderConfig;

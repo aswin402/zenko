@@ -243,6 +243,97 @@ impl Mat4 {
         t.mul(rz).mul(ry).mul(rx).mul(s)
     }
 
+    /// Builds a TRS transform rotating & scaling around a local hinge `pivot`:
+    /// `T(pos + pivot) * Rz * Ry * Rx * S(scale) * T(-pivot)`.
+    pub fn from_trs_pivot(pos: Vec3, rot_deg: Vec3, scale: Vec3, pivot: Vec3) -> Self {
+        if pivot.len_sq() <= 1e-10 {
+            return Self::from_trs(pos, rot_deg, scale);
+        }
+        Self::from_trs(pos.add(pivot), rot_deg, scale)
+            .mul(Self::from_translation(pivot.scale(-1.0)))
+    }
+
+    /// Converts intrinsic XYZ (`Rz * Ry * Rx`, matching `Mat4::from_trs`) Euler angles in degrees
+    /// into a normalized glTF 2.0 `[x, y, z, w]` quaternion.
+    pub fn euler_deg_to_quat(rot_deg: Vec3) -> [f32; 4] {
+        let (sx, cx) = (rot_deg.x.to_radians() * 0.5).sin_cos();
+        let (sy, cy) = (rot_deg.y.to_radians() * 0.5).sin_cos();
+        let (sz, cz) = (rot_deg.z.to_radians() * 0.5).sin_cos();
+        // q = qz * qy * qx
+        let x = cz * cy * sx - sz * sy * cx;
+        let y = cz * sy * cx + sz * cy * sx;
+        let z = sz * cy * cx - cz * sy * sx;
+        let w = cz * cy * cx + sz * sy * sx;
+        let len = (x * x + y * y + z * z + w * w).sqrt();
+        if len > 1e-7 {
+            [x / len, y / len, z / len, w / len]
+        } else {
+            [0.0, 0.0, 0.0, 1.0]
+        }
+    }
+
+    /// Decomposes an affine TRS matrix into `(translation, unit_quat_xyzw, scale)` using
+    /// Shepperd's branch-stable rotation-matrix-to-quaternion conversion (glTF 2.0 compatible).
+    pub fn decompose_trs(self) -> (Vec3, [f32; 4], Vec3) {
+        let t = Vec3::new(self.m[3][0], self.m[3][1], self.m[3][2]);
+        let c0 = Vec3::new(self.m[0][0], self.m[0][1], self.m[0][2]);
+        let c1 = Vec3::new(self.m[1][0], self.m[1][1], self.m[1][2]);
+        let c2 = Vec3::new(self.m[2][0], self.m[2][1], self.m[2][2]);
+
+        let mut sx = c0.length();
+        let sy = c1.length();
+        let sz = c2.length();
+        if c0.cross(c1).dot(c2) < 0.0 {
+            sx = -sx;
+        }
+        let r0 = if sx.abs() > 1e-7 { c0.scale(1.0 / sx) } else { Vec3::new(1.0, 0.0, 0.0) };
+        let r1 = if sy.abs() > 1e-7 { c1.scale(1.0 / sy) } else { Vec3::new(0.0, 1.0, 0.0) };
+        let r2 = if sz.abs() > 1e-7 { c2.scale(1.0 / sz) } else { Vec3::new(0.0, 0.0, 1.0) };
+
+        // Column-major entries: m00=r0.x, m01=r0.y, m02=r0.z, m10=r1.x, ...
+        let trace = r0.x + r1.y + r2.z;
+        let (x, y, z, w) = if trace > 0.0 {
+            let s = (trace + 1.0).sqrt() * 2.0;
+            (
+                (r1.z - r2.y) / s,
+                (r2.x - r0.z) / s,
+                (r0.y - r1.x) / s,
+                0.25 * s,
+            )
+        } else if r0.x > r1.y && r0.x > r2.z {
+            let s = (1.0 + r0.x - r1.y - r2.z).max(1e-8).sqrt() * 2.0;
+            (
+                0.25 * s,
+                (r0.y + r1.x) / s,
+                (r2.x + r0.z) / s,
+                (r1.z - r2.y) / s,
+            )
+        } else if r1.y > r2.z {
+            let s = (1.0 + r1.y - r0.x - r2.z).max(1e-8).sqrt() * 2.0;
+            (
+                (r0.y + r1.x) / s,
+                0.25 * s,
+                (r1.z + r2.y) / s,
+                (r2.x - r0.z) / s,
+            )
+        } else {
+            let s = (1.0 + r2.z - r0.x - r1.y).max(1e-8).sqrt() * 2.0;
+            (
+                (r2.x + r0.z) / s,
+                (r1.z + r2.y) / s,
+                0.25 * s,
+                (r0.y - r1.x) / s,
+            )
+        };
+        let qlen = (x * x + y * y + z * z + w * w).sqrt();
+        let quat = if qlen > 1e-7 {
+            [x / qlen, y / qlen, z / qlen, w / qlen]
+        } else {
+            [0.0, 0.0, 0.0, 1.0]
+        };
+        (t, quat, Vec3::new(sx, sy, sz))
+    }
+
     /// Builds a column-major 4x4 matrix from a 16-element glTF column-major array.
     pub fn from_cols_array(c: [f32; 16]) -> Self {
         Self {

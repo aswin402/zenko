@@ -214,6 +214,9 @@ struct ScreenTri {
     db0_dy: f32,
     db1_dx: f32,
     db1_dy: f32,
+    /// Per-edge top-left tie-breaking thresholds (`0.0` on top-left edges, `1e-6` otherwise)
+    /// preventing both hairline cracks and double-shaded shared seams.
+    edge_eps: [f32; 3],
     min_x: usize,
     max_x: usize,
     min_y: usize,
@@ -1265,7 +1268,10 @@ fn render_tiled_raster(
                                 let mut b1 = row_b1;
                                 for gx in bx0..=bx1 {
                                     let b2 = 1.0 - b0 - b1;
-                                    if b0 >= -1e-5 && b1 >= -1e-5 && b2 >= -1e-5 {
+                                    if b0 >= st.edge_eps[0]
+                                        && b1 >= st.edge_eps[1]
+                                        && b2 >= st.edge_eps[2]
+                                    {
                                         let z = b0 * st.sz[0] + b1 * st.sz[1] + b2 * st.sz[2];
                                         let tidx = trow + (gx - x0);
                                         // Early-Z rejection BEFORE perspective attribute interpolation & PBR shading!
@@ -1375,7 +1381,9 @@ fn setup_screen_tri(
     if area.abs() < 1e-4 {
         return None;
     }
-    let front_facing = area < 0.0;
+    // Right-handed CCW triangles project with POSITIVE signed area in Y-down screen space
+    // (`sy` increases downward while `sx` increases rightward).
+    let front_facing = area > 0.0;
     if !front_facing && !double_sided {
         return None;
     }
@@ -1401,6 +1409,21 @@ fn setup_screen_tri(
     let db1_dx = (sy[0] - sy[2]) * inv_area;
     let db1_dy = -(sx[0] - sx[2]) * inv_area;
 
+    // Exact Direct3D/OpenGL top-left fill tie-breaker per edge (eliminates shared-edge seams).
+    let is_top_left = |a: usize, b: usize| -> bool {
+        let (ax, ay, bx, by) = if front_facing {
+            (sx[a], sy[a], sx[b], sy[b])
+        } else {
+            (sx[b], sy[b], sx[a], sy[a])
+        };
+        (by > ay) || ((by - ay).abs() <= 1e-6 && bx < ax)
+    };
+    let edge_eps = [
+        if is_top_left(1, 2) { -1e-6 } else { 1e-7 },
+        if is_top_left(2, 0) { -1e-6 } else { 1e-7 },
+        if is_top_left(0, 1) { -1e-6 } else { 1e-7 },
+    ];
+
     Some(ScreenTri {
         mesh_idx,
         sx,
@@ -1417,6 +1440,7 @@ fn setup_screen_tri(
         db0_dy,
         db1_dx,
         db1_dy,
+        edge_eps,
         min_x,
         max_x,
         min_y,

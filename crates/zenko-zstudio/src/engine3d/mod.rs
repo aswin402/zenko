@@ -40,8 +40,8 @@ use constants::{
 use environment::PmremCubemap;
 use geometry::{Vertex3D, build_plane_mesh, build_primitive_mesh};
 use io::{
-    decode_base64_bytes, import_glb_scene_parts, write_scene_to_glb, write_scene_to_obj,
-    write_scene_to_stl,
+    GlbNodeRestTrs, GlbNodeTrack, decode_base64_bytes, import_glb_scene_parts,
+    write_animated_scene_to_glb, write_scene_to_glb, write_scene_to_obj, write_scene_to_stl,
 };
 use math::{resolve_linear_rgb, rotate_around_axis};
 use raster::{ShadowMap, render_single_view};
@@ -610,14 +610,123 @@ pub struct RadialPattern3D {
     pub axis: Axis3D,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Easing3D {
+    #[default]
+    EaseInOut,
+    Linear,
+    EaseIn,
+    EaseOut,
+    SmoothStep,
+    Step,
+}
+
+impl Easing3D {
+    #[inline]
+    pub fn apply(self, u: f32) -> f32 {
+        let t = u.clamp(0.0, 1.0);
+        match self {
+            Self::Linear => t,
+            Self::EaseIn => t * t,
+            Self::EaseOut => 1.0 - (1.0 - t) * (1.0 - t),
+            Self::EaseInOut => {
+                if t < 0.5 {
+                    2.0 * t * t
+                } else {
+                    1.0 - (-2.0 * t + 2.0).powi(2) * 0.5
+                }
+            }
+            Self::SmoothStep => t * t * (3.0 - 2.0 * t),
+            Self::Step => {
+                if t >= 1.0 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopMode3D {
+    #[default]
+    Loop,
+    Clamp,
+    PingPong,
+}
+
+impl LoopMode3D {
+    #[inline]
+    pub fn wrap(self, t: f32, dur: f32) -> f32 {
+        if dur <= 1e-6 {
+            return 0.0;
+        }
+        match self {
+            Self::Clamp => t.clamp(0.0, dur),
+            Self::Loop => t.rem_euclid(dur),
+            Self::PingPong => {
+                let cycle = dur * 2.0;
+                let m = t.rem_euclid(cycle);
+                if m <= dur { m } else { cycle - m }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartMatchMode3D {
+    #[default]
+    Contains,
+    Exact,
+    Prefix,
+    Suffix,
+}
+
+impl PartMatchMode3D {
+    pub fn matches(self, name: &str, pattern: &str) -> bool {
+        let pat = pattern.trim();
+        if pat.is_empty() {
+            return true;
+        }
+        let n = name.to_ascii_lowercase();
+        let p = pat.to_ascii_lowercase();
+        match self {
+            Self::Contains => n.contains(&p),
+            Self::Exact => n == p,
+            Self::Prefix => n.starts_with(&p),
+            Self::Suffix => n.ends_with(&p),
+        }
+    }
+}
+
+/// Declarative keyframe stop on an `Object3D` or `PartAnimation3D` timeline.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Object3D {
+pub struct Keyframe3D {
+    pub time_sec: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
+    pub position: Option<[f32; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub geometry: Option<Primitive3D>,
+    pub rotation_deg: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<[f32; 3]>,
     #[serde(default)]
-    pub material: Material3D,
+    pub easing: Easing3D,
+}
+
+/// Declarative animation track bound to named parts/nodes (including imported `.glb` sub-meshes!)
+/// with local hinge `pivot`, oscillation (`sway_deg`, `bob_amp`, `spin_deg_per_sec`), and `keyframes`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PartAnimation3D {
+    #[serde(default)]
+    pub target: String,
+    #[serde(default)]
+    pub match_mode: PartMatchMode3D,
+    #[serde(default)]
+    pub pivot: [f32; 3],
     #[serde(default)]
     pub position: [f32; 3],
     #[serde(default)]
@@ -632,11 +741,60 @@ pub struct Object3D {
     pub bob_freq: f32,
     #[serde(default)]
     pub bob_phase: f32,
-    /// Optional spring-bone secondary rotational sway amplitude in degrees (ears, tails, foliage).
     #[serde(default)]
     pub sway_deg: [f32; 3],
     #[serde(default = "default_one")]
     pub sway_freq: f32,
+    #[serde(default)]
+    pub keyframes: Vec<Keyframe3D>,
+    #[serde(default)]
+    pub loop_mode: LoopMode3D,
+}
+
+impl PartAnimation3D {
+    pub fn is_animated(&self) -> bool {
+        !self.keyframes.is_empty()
+            || self.bob_amp.abs() > 1e-5
+            || self.spin_deg_per_sec.iter().any(|v| v.abs() > 1e-5)
+            || self.sway_deg.iter().any(|v| v.abs() > 1e-5)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Object3D {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<Primitive3D>,
+    #[serde(default)]
+    pub material: Material3D,
+    #[serde(default)]
+    pub position: [f32; 3],
+    /// Local hinge/joint pivot point around which rotation & scale are applied.
+    #[serde(default)]
+    pub pivot: [f32; 3],
+    #[serde(default)]
+    pub rotation_deg: [f32; 3],
+    #[serde(default = "default_scale_arr")]
+    pub scale: [f32; 3],
+    #[serde(default)]
+    pub spin_deg_per_sec: [f32; 3],
+    #[serde(default)]
+    pub bob_amp: f32,
+    #[serde(default = "default_one")]
+    pub bob_freq: f32,
+    #[serde(default)]
+    pub bob_phase: f32,
+    /// Optional spring-bone secondary rotational sway amplitude in degrees (wings, ears, tails, foliage).
+    #[serde(default)]
+    pub sway_deg: [f32; 3],
+    #[serde(default = "default_one")]
+    pub sway_freq: f32,
+    /// Optional keyframed TRS animation timeline evaluated at `time_sec` and exported to glTF `animations[]`.
+    #[serde(default)]
+    pub keyframes: Vec<Keyframe3D>,
+    #[serde(default)]
+    pub loop_mode: LoopMode3D,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern_linear: Option<LinearPattern3D>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -647,6 +805,28 @@ pub struct Object3D {
     pub children: Vec<Object3D>,
 }
 
+impl Object3D {
+    pub fn has_animations_recursive(&self) -> bool {
+        !self.keyframes.is_empty()
+            || self.bob_amp.abs() > 1e-5
+            || self.spin_deg_per_sec.iter().any(|v| v.abs() > 1e-5)
+            || self.sway_deg.iter().any(|v| v.abs() > 1e-5)
+            || self.children.iter().any(Self::has_animations_recursive)
+    }
+
+    pub fn max_keyframe_time_recursive(&self) -> f32 {
+        let own = self
+            .keyframes
+            .iter()
+            .map(|k| k.time_sec)
+            .fold(0.0_f32, f32::max);
+        self.children
+            .iter()
+            .map(Self::max_keyframe_time_recursive)
+            .fold(own, f32::max)
+    }
+}
+
 impl Default for Object3D {
     fn default() -> Self {
         Self {
@@ -654,6 +834,7 @@ impl Default for Object3D {
             geometry: None,
             material: Material3D::default(),
             position: [0.0, 0.0, 0.0],
+            pivot: [0.0, 0.0, 0.0],
             rotation_deg: [0.0, 0.0, 0.0],
             scale: default_scale_arr(),
             spin_deg_per_sec: [0.0, 0.0, 0.0],
@@ -662,6 +843,8 @@ impl Default for Object3D {
             bob_phase: 0.0,
             sway_deg: [0.0, 0.0, 0.0],
             sway_freq: 1.0,
+            keyframes: Vec::new(),
+            loop_mode: LoopMode3D::Loop,
             pattern_linear: None,
             pattern_radial: None,
             visible: true,
@@ -674,6 +857,10 @@ impl Default for Object3D {
 pub struct Scene3DSpec {
     #[serde(default)]
     pub objects: Vec<Object3D>,
+    /// Optional animation tracks targeting named meshes/nodes (incl. imported `.glb` sub-parts)
+    /// applied hierarchically in declaration order.
+    #[serde(default)]
+    pub part_animations: Vec<PartAnimation3D>,
     #[serde(default)]
     pub camera: Camera3DSpec,
     #[serde(default)]
@@ -696,6 +883,27 @@ pub struct Scene3DSpec {
     pub ground_grid: bool,
     #[serde(default)]
     pub post: PostFx3D,
+}
+
+impl Scene3DSpec {
+    pub fn has_animations(&self) -> bool {
+        self.part_animations.iter().any(PartAnimation3D::is_animated)
+            || self.objects.iter().any(Object3D::has_animations_recursive)
+    }
+
+    pub fn inferred_animation_duration_sec(&self) -> f32 {
+        let max_obj = self
+            .objects
+            .iter()
+            .map(Object3D::max_keyframe_time_recursive)
+            .fold(0.0_f32, f32::max);
+        let max_part = self
+            .part_animations
+            .iter()
+            .flat_map(|p| p.keyframes.iter().map(|k| k.time_sec))
+            .fold(max_obj, f32::max);
+        if max_part > 0.05 { max_part } else { 4.0 }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -949,6 +1157,7 @@ fn flatten_scene3d(
             obj,
             Mat4::IDENTITY,
             time_sec as f32,
+            &spec.part_animations,
             theme,
             0,
             &format!("obj_{idx}"),
@@ -1010,11 +1219,128 @@ fn flatten_scene3d(
     })
 }
 
+fn eval_keyframe_channel_vec3(
+    sorted: &[&Keyframe3D],
+    t_wrapped: f32,
+    fallback: Vec3,
+    extract: impl Fn(&Keyframe3D) -> Option<[f32; 3]>,
+) -> Vec3 {
+    let mut prev: Option<(f32, Vec3, Easing3D)> = None;
+    for kf in sorted {
+        let Some(val) = extract(kf) else {
+            continue;
+        };
+        let v = Vec3::from_array(val);
+        if kf.time_sec >= t_wrapped {
+            return match prev {
+                None => v,
+                Some((t0, v0, ease)) => {
+                    let span = kf.time_sec - t0;
+                    if span <= 1e-6 {
+                        v
+                    } else {
+                        let u = ease.apply((t_wrapped - t0) / span);
+                        v0.lerp(v, u)
+                    }
+                }
+            };
+        }
+        prev = Some((kf.time_sec, v, kf.easing));
+    }
+    prev.map(|(_, v, _)| v).unwrap_or(fallback)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_trs_matrix_at(
+    base_pos: [f32; 3],
+    base_rot: [f32; 3],
+    base_scale: [f32; 3],
+    pivot: [f32; 3],
+    spin_deg_per_sec: [f32; 3],
+    bob_amp: f32,
+    bob_freq: f32,
+    bob_phase: f32,
+    sway_deg: [f32; 3],
+    sway_freq: f32,
+    keyframes: &[Keyframe3D],
+    loop_mode: LoopMode3D,
+    t: f32,
+) -> Mat4 {
+    let (kf_pos, kf_rot, kf_scale) = if keyframes.is_empty() {
+        (
+            Vec3::from_array(base_pos),
+            Vec3::from_array(base_rot),
+            Vec3::from_array(base_scale),
+        )
+    } else {
+        let mut sorted: Vec<&Keyframe3D> = keyframes.iter().collect();
+        sorted.sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+        let dur = sorted.last().map(|k| k.time_sec).unwrap_or(0.0);
+        let tw = loop_mode.wrap(t, dur);
+        (
+            eval_keyframe_channel_vec3(&sorted, tw, Vec3::from_array(base_pos), |k| k.position),
+            eval_keyframe_channel_vec3(&sorted, tw, Vec3::from_array(base_rot), |k| k.rotation_deg),
+            eval_keyframe_channel_vec3(&sorted, tw, Vec3::from_array(base_scale), |k| k.scale),
+        )
+    };
+
+    let bob_y = if bob_amp.abs() > 1e-5 {
+        bob_amp * (TAU * bob_freq * t + bob_phase).sin()
+    } else {
+        0.0
+    };
+    let sway_phase = (TAU * sway_freq * t + bob_phase).sin();
+    let pos = Vec3::new(kf_pos.x, kf_pos.y + bob_y, kf_pos.z);
+    let rot = Vec3::new(
+        kf_rot.x + spin_deg_per_sec[0] * t + sway_deg[0] * sway_phase,
+        kf_rot.y + spin_deg_per_sec[1] * t + sway_deg[1] * sway_phase,
+        kf_rot.z + spin_deg_per_sec[2] * t + sway_deg[2] * sway_phase,
+    );
+    Mat4::from_trs_pivot(pos, rot, kf_scale, Vec3::from_array(pivot))
+}
+
+fn eval_part_animations_matrix(
+    part_name: &str,
+    part_anims: &[PartAnimation3D],
+    t: f32,
+) -> (Mat4, Vec3) {
+    let mut composed = Mat4::IDENTITY;
+    let mut first_pivot = Vec3::ZERO;
+    let mut saw_pivot = false;
+    for pa in part_anims {
+        if !pa.match_mode.matches(part_name, &pa.target) {
+            continue;
+        }
+        let m = eval_trs_matrix_at(
+            pa.position,
+            pa.rotation_deg,
+            pa.scale,
+            pa.pivot,
+            pa.spin_deg_per_sec,
+            pa.bob_amp,
+            pa.bob_freq,
+            pa.bob_phase,
+            pa.sway_deg,
+            pa.sway_freq,
+            &pa.keyframes,
+            pa.loop_mode,
+            t,
+        );
+        if !saw_pivot && Vec3::from_array(pa.pivot).len_sq() > 1e-10 {
+            first_pivot = Vec3::from_array(pa.pivot);
+            saw_pivot = true;
+        }
+        composed = m.mul(composed);
+    }
+    (composed, first_pivot)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn flatten_object_recursive(
     obj: &Object3D,
     parent_xform: Mat4,
     t: f32,
+    part_anims: &[PartAnimation3D],
     theme: &DocumentTheme,
     depth: usize,
     fallback_name: &str,
@@ -1033,19 +1359,21 @@ fn flatten_object_recursive(
         });
     }
 
-    let bob_y = if obj.bob_amp.abs() > 1e-5 {
-        obj.bob_amp * (TAU * obj.bob_freq * t + obj.bob_phase).sin()
-    } else {
-        0.0
-    };
-    let sway_phase = (TAU * obj.sway_freq * t + obj.bob_phase).sin();
-    let pos = Vec3::new(obj.position[0], obj.position[1] + bob_y, obj.position[2]);
-    let rot = Vec3::new(
-        obj.rotation_deg[0] + obj.spin_deg_per_sec[0] * t + obj.sway_deg[0] * sway_phase,
-        obj.rotation_deg[1] + obj.spin_deg_per_sec[1] * t + obj.sway_deg[1] * sway_phase,
-        obj.rotation_deg[2] + obj.spin_deg_per_sec[2] * t + obj.sway_deg[2] * sway_phase,
+    let base_local = eval_trs_matrix_at(
+        obj.position,
+        obj.rotation_deg,
+        obj.scale,
+        obj.pivot,
+        obj.spin_deg_per_sec,
+        obj.bob_amp,
+        obj.bob_freq,
+        obj.bob_phase,
+        obj.sway_deg,
+        obj.sway_freq,
+        &obj.keyframes,
+        obj.loop_mode,
+        t,
     );
-    let base_local = Mat4::from_trs(pos, rot, Vec3::from_array(obj.scale));
 
     let mut instances = Vec::new();
     if let Some(lp) = &obj.pattern_linear {
@@ -1113,10 +1441,17 @@ fn flatten_object_recursive(
                         message: format!("3D scene triangle count exceeded {MAX_3D_TRIANGLES}"),
                     });
                 }
+                let part_name = if inst_idx == 0 {
+                    part.name.clone()
+                } else {
+                    format!("{}_{}_{}", part.name, inst_idx, p_idx)
+                };
+                let (part_anim_m, _) = eval_part_animations_matrix(&part_name, part_anims, t);
+                let final_m = world_m.mul(part_anim_m);
                 let mut world_verts = Vec::with_capacity(part.mesh.vertices.len());
                 for v in &part.mesh.vertices {
-                    let wp = world_m.transform_point(v.pos);
-                    let wn = world_m.transform_normal(v.normal);
+                    let wp = final_m.transform_point(v.pos);
+                    let wn = final_m.transform_normal(v.normal);
                     *bmin = bmin.min(wp);
                     *bmax = bmax.max(wp);
                     world_verts.push(Vertex3D {
@@ -1127,11 +1462,6 @@ fn flatten_object_recursive(
                 }
                 *total_verts += world_verts.len();
                 *total_tris += part.mesh.indices.len();
-                let part_name = if inst_idx == 0 {
-                    part.name.clone()
-                } else {
-                    format!("{}_{}_{}", part.name, inst_idx, p_idx)
-                };
                 out_meshes.push(WorldMesh {
                     name: part_name,
                     vertices: world_verts,
@@ -1145,10 +1475,17 @@ fn flatten_object_recursive(
                     message: format!("3D scene triangle count exceeded {MAX_3D_TRIANGLES}"),
                 });
             }
+            let mesh_name = if inst_idx == 0 {
+                node_name.to_string()
+            } else {
+                format!("{node_name}_{inst_idx}")
+            };
+            let (part_anim_m, _) = eval_part_animations_matrix(&mesh_name, part_anims, t);
+            let final_m = world_m.mul(part_anim_m);
             let mut world_verts = Vec::with_capacity(raw.vertices.len());
             for v in &raw.vertices {
-                let wp = world_m.transform_point(v.pos);
-                let wn = world_m.transform_normal(v.normal);
+                let wp = final_m.transform_point(v.pos);
+                let wn = final_m.transform_normal(v.normal);
                 *bmin = bmin.min(wp);
                 *bmax = bmax.max(wp);
                 world_verts.push(Vertex3D {
@@ -1159,11 +1496,6 @@ fn flatten_object_recursive(
             }
             *total_verts += world_verts.len();
             *total_tris += raw.indices.len();
-            let mesh_name = if inst_idx == 0 {
-                node_name.to_string()
-            } else {
-                format!("{node_name}_{inst_idx}")
-            };
             out_meshes.push(WorldMesh {
                 name: mesh_name,
                 vertices: world_verts,
@@ -1177,6 +1509,7 @@ fn flatten_object_recursive(
                 child,
                 world_m,
                 t,
+                part_anims,
                 theme,
                 depth + 1,
                 &format!("{node_name}_c{c_idx}"),
@@ -1544,6 +1877,396 @@ pub fn export_scene3d_to_glb(
     write_scene_to_glb(&flattened)
 }
 
+struct RestPartRecord {
+    name: String,
+    raw: geometry::RawMesh,
+    material: ResolvedMaterial3D,
+    anchor_pivot: Vec3,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_rest_parts_recursive(
+    obj: &Object3D,
+    part_anims: &[PartAnimation3D],
+    theme: &DocumentTheme,
+    depth: usize,
+    fallback_name: &str,
+    out_parts: &mut Vec<RestPartRecord>,
+    imported_counts: &mut std::collections::HashMap<usize, usize>,
+    total_tris: &mut usize,
+) -> ZStudioResult<()> {
+    if !obj.visible {
+        return Ok(());
+    }
+    if depth > MAX_3D_DEPTH {
+        return Err(ZStudioError::SceneLimit {
+            message: format!("3D object hierarchy depth exceeded {MAX_3D_DEPTH}"),
+        });
+    }
+    let inst_count = if let Some(lp) = &obj.pattern_linear {
+        usize::from(lp.count.clamp(1, MAX_3D_PATTERN_COPIES))
+    } else if let Some(rp) = &obj.pattern_radial {
+        usize::from(rp.count.clamp(1, MAX_3D_PATTERN_COPIES))
+    } else {
+        1
+    };
+    let mat = resolve_material(&obj.material, theme);
+    let node_name = obj.id.as_deref().unwrap_or(fallback_name);
+
+    let imported_glb_parts = match &obj.geometry {
+        Some(Primitive3D::ImportMesh {
+            format: Export3DFormat::Glb,
+            data_base64: Some(b64),
+            ..
+        }) => {
+            let raw = decode_base64_bytes(b64);
+            let parsed = import_glb_scene_parts(&raw).ok().filter(|p| !p.is_empty());
+            if let Some(ref p) = parsed {
+                imported_counts.insert(std::ptr::from_ref(obj) as usize, p.len());
+            }
+            parsed
+        }
+        _ => None,
+    };
+    let base_mesh = if imported_glb_parts.is_some() {
+        None
+    } else {
+        obj.geometry.as_ref().map(build_primitive_mesh)
+    };
+
+    for inst_idx in 0..inst_count {
+        if let Some(ref parts) = imported_glb_parts {
+            for (p_idx, part) in parts.iter().enumerate() {
+                if *total_tris + part.mesh.indices.len() > MAX_3D_TRIANGLES {
+                    return Err(ZStudioError::SceneLimit {
+                        message: format!("3D scene triangle count exceeded {MAX_3D_TRIANGLES}"),
+                    });
+                }
+                let part_name = if inst_idx == 0 {
+                    part.name.clone()
+                } else {
+                    format!("{}_{}_{}", part.name, inst_idx, p_idx)
+                };
+                let (_, pa_pivot) = eval_part_animations_matrix(&part_name, part_anims, 0.0);
+                let anchor = if pa_pivot.len_sq() > 1e-10 {
+                    pa_pivot
+                } else {
+                    Vec3::from_array(obj.pivot)
+                };
+                *total_tris += part.mesh.indices.len();
+                out_parts.push(RestPartRecord {
+                    name: part_name,
+                    raw: part.mesh.clone(),
+                    material: part.material.clone().unwrap_or_else(|| mat.clone()),
+                    anchor_pivot: anchor,
+                });
+            }
+        } else if let Some(ref raw) = base_mesh {
+            if *total_tris + raw.indices.len() > MAX_3D_TRIANGLES {
+                return Err(ZStudioError::SceneLimit {
+                    message: format!("3D scene triangle count exceeded {MAX_3D_TRIANGLES}"),
+                });
+            }
+            let mesh_name = if inst_idx == 0 {
+                node_name.to_string()
+            } else {
+                format!("{node_name}_{inst_idx}")
+            };
+            let (_, pa_pivot) = eval_part_animations_matrix(&mesh_name, part_anims, 0.0);
+            let anchor = if pa_pivot.len_sq() > 1e-10 {
+                pa_pivot
+            } else {
+                Vec3::from_array(obj.pivot)
+            };
+            *total_tris += raw.indices.len();
+            out_parts.push(RestPartRecord {
+                name: mesh_name,
+                raw: raw.clone(),
+                material: mat.clone(),
+                anchor_pivot: anchor,
+            });
+        }
+        for (c_idx, child) in obj.children.iter().enumerate() {
+            collect_rest_parts_recursive(
+                child,
+                part_anims,
+                theme,
+                depth + 1,
+                &format!("{node_name}_c{c_idx}"),
+                out_parts,
+                imported_counts,
+                total_tris,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sample_part_transforms_recursive(
+    obj: &Object3D,
+    parent_xform: Mat4,
+    t: f32,
+    part_anims: &[PartAnimation3D],
+    imported_counts: &std::collections::HashMap<usize, usize>,
+    depth: usize,
+    fallback_name: &str,
+    part_names: &[String],
+    cursor: &mut usize,
+    out_mats: &mut Vec<Mat4>,
+) {
+    if !obj.visible || depth > MAX_3D_DEPTH {
+        return;
+    }
+    let base_local = eval_trs_matrix_at(
+        obj.position,
+        obj.rotation_deg,
+        obj.scale,
+        obj.pivot,
+        obj.spin_deg_per_sec,
+        obj.bob_amp,
+        obj.bob_freq,
+        obj.bob_phase,
+        obj.sway_deg,
+        obj.sway_freq,
+        &obj.keyframes,
+        obj.loop_mode,
+        t,
+    );
+    let mut instances = Vec::new();
+    if let Some(lp) = &obj.pattern_linear {
+        let count = lp.count.clamp(1, MAX_3D_PATTERN_COPIES);
+        let step = Vec3::from_array(lp.step);
+        for k in 0..count {
+            instances.push(parent_xform.mul(Mat4::from_translation(step.scale(f32::from(k)))).mul(base_local));
+        }
+    } else if let Some(rp) = &obj.pattern_radial {
+        let count = rp.count.clamp(1, MAX_3D_PATTERN_COPIES);
+        for k in 0..count {
+            let angle = (f32::from(k) / f32::from(count)) * TAU;
+            let (rot_m, offset_v) = match rp.axis {
+                Axis3D::X => (Mat4::from_rot_x(angle), Vec3::new(0.0, rp.radius * angle.cos(), rp.radius * angle.sin())),
+                Axis3D::Y => (Mat4::from_rot_y(angle), Vec3::new(rp.radius * angle.cos(), 0.0, rp.radius * angle.sin())),
+                Axis3D::Z => (Mat4::from_rot_z(angle), Vec3::new(rp.radius * angle.cos(), rp.radius * angle.sin(), 0.0)),
+            };
+            instances.push(parent_xform.mul(Mat4::from_translation(offset_v)).mul(rot_m).mul(base_local));
+        }
+    } else {
+        instances.push(parent_xform.mul(base_local));
+    }
+
+    let node_name = obj.id.as_deref().unwrap_or(fallback_name);
+    let imported_count = imported_counts
+        .get(&(std::ptr::from_ref(obj) as usize))
+        .copied();
+
+    for world_m in instances {
+        if let Some(p_count) = imported_count {
+            for _ in 0..p_count {
+                if let Some(pname) = part_names.get(*cursor) {
+                    let (pa_m, _) = eval_part_animations_matrix(pname, part_anims, t);
+                    out_mats.push(world_m.mul(pa_m));
+                    *cursor += 1;
+                }
+            }
+        } else if obj.geometry.is_some()
+            && let Some(pname) = part_names.get(*cursor)
+        {
+            let (pa_m, _) = eval_part_animations_matrix(pname, part_anims, t);
+            out_mats.push(world_m.mul(pa_m));
+            *cursor += 1;
+        }
+        for (c_idx, child) in obj.children.iter().enumerate() {
+            sample_part_transforms_recursive(
+                child,
+                world_m,
+                t,
+                part_anims,
+                imported_counts,
+                depth + 1,
+                &format!("{node_name}_c{c_idx}"),
+                part_names,
+                cursor,
+                out_mats,
+            );
+        }
+    }
+}
+
+/// Exports a 3D scene to glTF 2.0 Binary (`.glb`), automatically embedding standard glTF 2.0
+/// `animations[]` TRS tracks whenever the scene contains keyframes, oscillation, or `part_animations`.
+pub fn export_animated_scene3d_to_glb(
+    spec: &Scene3DSpec,
+    duration_sec: f64,
+    fps: u16,
+    theme: &DocumentTheme,
+) -> ZStudioResult<(Vec<u8>, Scene3DStats)> {
+    if !spec.has_animations() || duration_sec <= 0.05 {
+        return export_scene3d_to_glb(spec, 0.0, theme);
+    }
+
+    let mut rest_parts = Vec::new();
+    let mut imported_counts = std::collections::HashMap::new();
+    let mut total_tris = 0usize;
+    for (idx, obj) in spec.objects.iter().enumerate() {
+        collect_rest_parts_recursive(
+            obj,
+            &spec.part_animations,
+            theme,
+            0,
+            &format!("obj_{idx}"),
+            &mut rest_parts,
+            &mut imported_counts,
+            &mut total_tris,
+        )?;
+    }
+    if rest_parts.is_empty() {
+        return export_scene3d_to_glb(spec, 0.0, theme);
+    }
+
+    let eff_fps = fps.clamp(12, 30);
+    let dur = (duration_sec as f32).clamp(0.25, 30.0);
+    let n_steps = ((dur * f32::from(eff_fps)).round() as usize).clamp(4, 240);
+    let sample_times: Vec<f32> = (0..=n_steps)
+        .map(|k| dur * (k as f32) / (n_steps as f32))
+        .collect();
+    let part_names: Vec<String> = rest_parts.iter().map(|p| p.name.clone()).collect();
+
+    // Sample world transform matrices per part across timeline without re-building any meshes.
+    let mut per_time_mats: Vec<Vec<Mat4>> = Vec::with_capacity(sample_times.len());
+    for &t in &sample_times {
+        let mut cursor = 0usize;
+        let mut mats = Vec::with_capacity(rest_parts.len());
+        for (idx, obj) in spec.objects.iter().enumerate() {
+            sample_part_transforms_recursive(
+                obj,
+                Mat4::IDENTITY,
+                t,
+                &spec.part_animations,
+                &imported_counts,
+                0,
+                &format!("obj_{idx}"),
+                &part_names,
+                &mut cursor,
+                &mut mats,
+            );
+        }
+        per_time_mats.push(mats);
+    }
+
+    let mut meshes = Vec::with_capacity(rest_parts.len());
+    let mut rest_trs: Vec<Option<GlbNodeRestTrs>> = Vec::with_capacity(rest_parts.len());
+    let mut tracks: Vec<GlbNodeTrack> = Vec::new();
+    let mut total_verts = 0usize;
+    let mut total_mesh_tris = 0usize;
+    let mut bmin = Vec3::splat(f32::INFINITY);
+    let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+
+    for (pi, part) in rest_parts.into_iter().enumerate() {
+        let m0 = per_time_mats
+            .first()
+            .and_then(|row| row.get(pi))
+            .copied()
+            .unwrap_or(Mat4::IDENTITY);
+        let is_moving = per_time_mats.iter().skip(1).any(|row| {
+            row.get(pi).is_some_and(|mk| {
+                (0..4).any(|c| (0..4).any(|r| (mk.m[c][r] - m0.m[c][r]).abs() > 1e-4))
+            })
+        });
+
+        let mut out_verts = Vec::with_capacity(part.raw.vertices.len());
+        if is_moving {
+            let pivot = part.anchor_pivot;
+            let pivot_t = Mat4::from_translation(pivot);
+            for v in &part.raw.vertices {
+                let wp0 = m0.transform_point(v.pos);
+                bmin = bmin.min(wp0);
+                bmax = bmax.max(wp0);
+                out_verts.push(Vertex3D {
+                    pos: v.pos.sub(pivot),
+                    normal: v.normal,
+                    uv: v.uv,
+                });
+            }
+            let (t0, q0, s0) = m0.mul(pivot_t).decompose_trs();
+            let node_idx = meshes.len();
+            rest_trs.push(Some(GlbNodeRestTrs {
+                translation: t0.to_array(),
+                rotation: q0,
+                scale: s0.to_array(),
+            }));
+
+            let mut translations = Vec::with_capacity(sample_times.len());
+            let mut rotations = Vec::with_capacity(sample_times.len());
+            let mut scales = Vec::with_capacity(sample_times.len());
+            let mut emit_scale = false;
+            let mut prev_q = q0;
+            for row in &per_time_mats {
+                let mk = row.get(pi).copied().unwrap_or(m0);
+                let (tk, mut qk, sk) = mk.mul(pivot_t).decompose_trs();
+                // Hemisphere continuity keeps quaternion SLERP on the shortest arc.
+                let dot =
+                    qk[0] * prev_q[0] + qk[1] * prev_q[1] + qk[2] * prev_q[2] + qk[3] * prev_q[3];
+                if dot < 0.0 {
+                    qk = [-qk[0], -qk[1], -qk[2], -qk[3]];
+                }
+                prev_q = qk;
+                if (sk.x - 1.0).abs() > 1e-4
+                    || (sk.y - 1.0).abs() > 1e-4
+                    || (sk.z - 1.0).abs() > 1e-4
+                {
+                    emit_scale = true;
+                }
+                translations.push(tk.to_array());
+                rotations.push(qk);
+                scales.push(sk.to_array());
+            }
+            tracks.push(GlbNodeTrack {
+                node_index: node_idx,
+                translations,
+                rotations,
+                scales,
+                emit_scale,
+            });
+        } else {
+            for v in &part.raw.vertices {
+                let wp = m0.transform_point(v.pos);
+                let wn = m0.transform_normal(v.normal);
+                bmin = bmin.min(wp);
+                bmax = bmax.max(wp);
+                out_verts.push(Vertex3D {
+                    pos: wp,
+                    normal: wn,
+                    uv: v.uv,
+                });
+            }
+            rest_trs.push(None);
+        }
+
+        total_verts += out_verts.len();
+        total_mesh_tris += part.raw.indices.len();
+        meshes.push(WorldMesh {
+            name: part.name,
+            vertices: out_verts,
+            indices: part.raw.indices,
+            material: part.material,
+        });
+    }
+
+    if !bmin.x.is_finite() {
+        bmin = Vec3::splat(-1.0);
+        bmax = Vec3::splat(1.0);
+    }
+    let flattened = FlattenedScene3D {
+        meshes,
+        bounds_min: bmin,
+        bounds_max: bmax,
+        total_vertices: total_verts,
+        total_triangles: total_mesh_tris,
+    };
+    write_animated_scene_to_glb(&flattened, &rest_trs, &sample_times, &tracks)
+}
+
 pub fn export_scene3d_to_obj(
     spec: &Scene3DSpec,
     time_sec: f64,
@@ -1733,4 +2456,287 @@ fn default_text3d_bevel() -> f32 {
 }
 fn default_scale_arr() -> [f32; 3] {
     [1.0, 1.0, 1.0]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zenko_zcraft::constants::resolve_theme;
+
+    fn mesh_signed_volume(mesh: &geometry::RawMesh) -> f32 {
+        let mut vol6 = 0.0_f32;
+        for &[i0, i1, i2] in &mesh.indices {
+            let a = mesh.vertices[i0 as usize].pos;
+            let b = mesh.vertices[i1 as usize].pos;
+            let c = mesh.vertices[i2 as usize].pos;
+            vol6 += a.dot(b.cross(c));
+        }
+        vol6 / 6.0
+    }
+
+    fn mesh_normal_agreement(mesh: &geometry::RawMesh) -> f32 {
+        let mut agree = 0usize;
+        let mut total = 0usize;
+        for &[i0, i1, i2] in &mesh.indices {
+            let v0 = mesh.vertices[i0 as usize];
+            let v1 = mesh.vertices[i1 as usize];
+            let v2 = mesh.vertices[i2 as usize];
+            let gn = v1.pos.sub(v0.pos).cross(v2.pos.sub(v0.pos));
+            if gn.len_sq() < 1e-10 {
+                continue;
+            }
+            let avg_vn = v0.normal.add(v1.normal).add(v2.normal);
+            if gn.dot(avg_vn) > 0.0 {
+                agree += 1;
+            }
+            total += 1;
+        }
+        if total == 0 {
+            1.0
+        } else {
+            (agree as f32) / (total as f32)
+        }
+    }
+
+    #[test]
+    fn all_closed_primitives_have_positive_outward_winding() {
+        let prims: Vec<(&str, Primitive3D)> = vec![
+            ("box", Primitive3D::Box { size: [1.2, 0.8, 0.6], bevel: 0.0 }),
+            ("rounded_box", Primitive3D::Box { size: [1.2, 0.8, 0.6], bevel: 0.12 }),
+            ("sphere", Primitive3D::Sphere { radius: 0.8, segments: 24, rings: 16 }),
+            ("icosphere", Primitive3D::Icosphere { radius: 0.8, subdivisions: 2 }),
+            ("cylinder", Primitive3D::Cylinder { radius_top: 0.5, radius_bottom: 0.5, height: 1.2, segments: 24, open_ended: false }),
+            ("cone", Primitive3D::Cone { radius: 0.6, height: 1.2, segments: 24 }),
+            ("capsule", Primitive3D::Capsule { radius: 0.35, length: 0.8, segments: 20, rings: 8 }),
+            ("torus", Primitive3D::Torus { major_radius: 1.0, minor_radius: 0.3, radial_segments: 16, tubular_segments: 24 }),
+            (
+                "extrude2d",
+                Primitive3D::Extrude2d {
+                    points: vec![[-1.0, -0.5], [1.0, -0.5], [1.0, 0.5], [-1.0, 0.5]],
+                    svg_path: None,
+                    depth: 0.2,
+                    bevel: 0.02,
+                },
+            ),
+            ("gear_solid", Primitive3D::Gear { teeth: 10, module: 0.14, thickness: 0.25, bore_radius: 0.0 }),
+            ("gear_bored", Primitive3D::Gear { teeth: 10, module: 0.14, thickness: 0.25, bore_radius: 0.25 }),
+            (
+                "tube_closed",
+                Primitive3D::Tube {
+                    path: vec![[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
+                    radius: 0.18,
+                    tubular_segments: 24,
+                    radial_segments: 12,
+                    closed: true,
+                },
+            ),
+        ];
+
+        for (label, prim) in prims {
+            let mesh = build_primitive_mesh(&prim);
+            let vol = mesh_signed_volume(&mesh);
+            let agreement = mesh_normal_agreement(&mesh);
+            assert!(
+                vol > 0.0,
+                "primitive `{label}` has inverted inward winding (signed volume = {vol})"
+            );
+            assert!(
+                agreement > 0.95,
+                "primitive `{label}` face winding disagrees with vertex normals ({agreement:.2})"
+            );
+        }
+    }
+
+    #[test]
+    fn closed_orange_extrude2d_glb_renders_vivid_orange_not_white_blowout() {
+        let theme = resolve_theme(None);
+        let wing_spec = Scene3DSpec {
+            objects: vec![Object3D {
+                id: Some("monarch-wing".into()),
+                geometry: Some(Primitive3D::Extrude2d {
+                    points: vec![[-2.0, -1.2], [2.0, -1.2], [2.0, 1.2], [-2.0, 1.2]],
+                    svg_path: None,
+                    depth: 0.12,
+                    bevel: 0.0,
+                }),
+                material: Material3D {
+                    color: "#f2550a".into(),
+                    metallic: 0.0,
+                    roughness: 0.52,
+                    double_sided: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let (glb_bytes, stats) = export_scene3d_to_glb(&wing_spec, 0.0, theme).unwrap();
+        assert_eq!(stats.mesh_count, 1);
+
+        // Encode GLB as base64 and re-import via `ImportMesh` with exact session camera `[0, -3, 8]`
+        const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut b64 = String::with_capacity(glb_bytes.len().div_ceil(3) * 4);
+        for chunk in glb_bytes.chunks(3) {
+            let b0 = u32::from(chunk[0]);
+            let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+            let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            b64.push(B64[((n >> 18) & 63) as usize] as char);
+            b64.push(B64[((n >> 12) & 63) as usize] as char);
+            b64.push(if chunk.len() > 1 { B64[((n >> 6) & 63) as usize] as char } else { '=' });
+            b64.push(if chunk.len() > 2 { B64[(n & 63) as usize] as char } else { '=' });
+        }
+
+        let render_spec = Scene3DSpec {
+            objects: vec![Object3D {
+                id: Some("imported".into()),
+                geometry: Some(Primitive3D::ImportMesh {
+                    format: Export3DFormat::Glb,
+                    data_base64: Some(b64),
+                    text_data: None,
+                }),
+                ..Default::default()
+            }],
+            camera: Camera3DSpec {
+                position: Some([0.0, -3.0, 8.0]),
+                target: Some([0.0, 0.0, 0.0]),
+                fov_deg: 43.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (rgba, _) = render_scene3d_to_rgba8(&render_spec, 160, 120, 0.0, theme).unwrap();
+        let center_idx = (60 * 160 + 80) * 4;
+        let (r, g, b) = (rgba[center_idx], rgba[center_idx + 1], rgba[center_idx + 2]);
+        assert!(
+            r > 150 && r.saturating_sub(b) > 75 && r > g,
+            "expected vivid orange front-face render, got RGB=({r}, {g}, {b}) (inverted backface white blowout!)"
+        );
+    }
+
+    #[test]
+    fn decompose_trs_round_trips_quaternions_across_angles() {
+        let cases = [
+            ([1.2, -0.5, 3.0], [25.0, -40.0, 15.0], [1.0, 1.0, 1.0]),
+            ([0.0, 0.0, 0.0], [180.0, 0.0, 0.0], [1.0, 1.0, 1.0]),
+            ([-2.0, 1.0, 0.5], [0.0, 180.0, 0.0], [1.5, 1.5, 1.5]),
+            ([0.3, 0.7, -1.1], [90.0, 45.0, 135.0], [0.8, 1.2, 1.0]),
+        ];
+        for (pos, rot, scl) in cases {
+            let m = Mat4::from_trs(
+                Vec3::from_array(pos),
+                Vec3::from_array(rot),
+                Vec3::from_array(scl),
+            );
+            let (t, q, s) = m.decompose_trs();
+            let recon = Mat4::from_translation(t)
+                .mul(Mat4::from_quat(q))
+                .mul(Mat4::from_scale(s));
+            for col in 0..4 {
+                for row in 0..4 {
+                    assert!(
+                        (m.m[col][row] - recon.m[col][row]).abs() < 1e-4,
+                        "TRS round-trip mismatch at [{col}][{row}]: {} vs {}",
+                        m.m[col][row],
+                        recon.m[col][row]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn part_animations_and_keyframes_export_valid_gltf_animations() {
+        let theme = resolve_theme(None);
+        let spec = Scene3DSpec {
+            objects: vec![
+                Object3D {
+                    id: Some("right-forewing".into()),
+                    geometry: Some(Primitive3D::Box { size: [1.6, 0.8, 0.06], bevel: 0.0 }),
+                    position: [0.9, 0.0, 0.0],
+                    ..Default::default()
+                },
+                Object3D {
+                    id: Some("left-forewing".into()),
+                    geometry: Some(Primitive3D::Box { size: [1.6, 0.8, 0.06], bevel: 0.0 }),
+                    position: [-0.9, 0.0, 0.0],
+                    ..Default::default()
+                },
+                Object3D {
+                    id: Some("thorax".into()),
+                    geometry: Some(Primitive3D::Sphere { radius: 0.25, segments: 12, rings: 8 }),
+                    ..Default::default()
+                },
+            ],
+            part_animations: vec![
+                PartAnimation3D {
+                    target: "right-".into(),
+                    match_mode: PartMatchMode3D::Prefix,
+                    pivot: [0.1, 0.0, 0.0],
+                    position: [0.0, 0.0, 0.0],
+                    rotation_deg: [0.0, 0.0, 0.0],
+                    scale: [1.0, 1.0, 1.0],
+                    spin_deg_per_sec: [0.0, 0.0, 0.0],
+                    bob_amp: 0.0,
+                    bob_freq: 1.0,
+                    bob_phase: 0.0,
+                    sway_deg: [0.0, 45.0, 0.0],
+                    sway_freq: 2.0,
+                    keyframes: Vec::new(),
+                    loop_mode: LoopMode3D::Loop,
+                },
+                PartAnimation3D {
+                    target: "".into(),
+                    match_mode: PartMatchMode3D::Contains,
+                    pivot: [0.0, 0.0, 0.0],
+                    position: [0.0, 0.0, 0.0],
+                    rotation_deg: [0.0, 0.0, 0.0],
+                    scale: [1.0, 1.0, 1.0],
+                    spin_deg_per_sec: [0.0, 0.0, 0.0],
+                    bob_amp: 0.0,
+                    bob_freq: 1.0,
+                    bob_phase: 0.0,
+                    sway_deg: [0.0, 0.0, 0.0],
+                    sway_freq: 1.0,
+                    keyframes: vec![
+                        Keyframe3D {
+                            time_sec: 0.0,
+                            position: Some([0.0, 0.0, 0.0]),
+                            rotation_deg: None,
+                            scale: None,
+                            easing: Easing3D::EaseInOut,
+                        },
+                        Keyframe3D {
+                            time_sec: 1.0,
+                            position: Some([0.0, 1.0, 0.0]),
+                            rotation_deg: None,
+                            scale: None,
+                            easing: Easing3D::EaseInOut,
+                        },
+                    ],
+                    loop_mode: LoopMode3D::PingPong,
+                },
+            ],
+            ..Default::default()
+        };
+
+        assert!(spec.has_animations());
+        // Verify flattened wing vertices actually moved at t=0.125s (peak of 2Hz sine wave)
+        let f0 = flatten_scene3d(&spec, 0.0, theme).unwrap();
+        let f1 = flatten_scene3d(&spec, 0.125, theme).unwrap();
+        let z0 = f0.meshes[0].vertices.iter().map(|v| v.pos.z.abs()).fold(0.0_f32, f32::max);
+        let z1 = f1.meshes[0].vertices.iter().map(|v| v.pos.z.abs()).fold(0.0_f32, f32::max);
+        assert!(z1 > z0 + 0.5, "expected wing tip to flap in Z around pivot: z0={z0}, z1={z1}");
+
+        // Verify glTF 2.0 `animations[]` embedded cleanly in exported `.glb`
+        let (glb, stats) = export_animated_scene3d_to_glb(&spec, 1.0, 12, theme).unwrap();
+        assert_eq!(stats.mesh_count, 3);
+        let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+        let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
+        let anims = doc["animations"].as_array().expect("glTF animations[] missing");
+        assert_eq!(anims.len(), 1);
+        let channels = anims[0]["channels"].as_array().expect("channels missing");
+        assert!(channels.len() >= 6, "expected translation+rotation channels for all 3 animated nodes");
+    }
 }

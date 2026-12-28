@@ -19,8 +19,37 @@ use std::fmt::Write as _;
 // Exporters (.glb, .obj, .stl)
 // ============================================================================
 
+/// Per-node TRS animation track exported into glTF 2.0 `animations[]`.
+#[derive(Debug, Clone)]
+pub(crate) struct GlbNodeTrack {
+    pub node_index: usize,
+    pub translations: Vec<[f32; 3]>,
+    pub rotations: Vec<[f32; 4]>,
+    pub scales: Vec<[f32; 3]>,
+    pub emit_scale: bool,
+}
+
+/// Optional initial node TRS override for animated glTF nodes whose mesh vertices are stored in
+/// pivot-local space.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GlbNodeRestTrs {
+    pub translation: [f32; 3],
+    pub rotation: [f32; 4],
+    pub scale: [f32; 3],
+}
+
 /// Exports a flattened 3D scene to valid glTF 2.0 Binary (`.glb`) with PBR physical extensions.
 pub fn write_scene_to_glb(flattened: &FlattenedScene3D) -> ZStudioResult<(Vec<u8>, Scene3DStats)> {
+    write_animated_scene_to_glb(flattened, &[], &[], &[])
+}
+
+/// Exports a 3D scene with optional per-node rest TRS and glTF 2.0 `animations[]` tracks.
+pub(crate) fn write_animated_scene_to_glb(
+    flattened: &FlattenedScene3D,
+    rest_trs: &[Option<GlbNodeRestTrs>],
+    sample_times: &[f32],
+    tracks: &[GlbNodeTrack],
+) -> ZStudioResult<(Vec<u8>, Scene3DStats)> {
     let mut bin = Vec::<u8>::new();
     let mut buffer_views = Vec::<Value>::new();
     let mut accessors = Vec::<Value>::new();
@@ -211,8 +240,162 @@ pub fn write_scene_to_glb(flattened: &FlattenedScene3D) -> ZStudioResult<(Vec<u8
             }]
         }));
         let node_idx = nodes.len();
-        nodes.push(json!({ "name": mesh.name, "mesh": mesh_idx }));
+        let mut node_obj = json!({ "name": mesh.name, "mesh": mesh_idx });
+        if let Some(Some(trs)) = rest_trs.get(mi) {
+            node_obj["translation"] = json!(trs.translation);
+            node_obj["rotation"] = json!(trs.rotation);
+            if (trs.scale[0] - 1.0).abs() > 1e-4
+                || (trs.scale[1] - 1.0).abs() > 1e-4
+                || (trs.scale[2] - 1.0).abs() > 1e-4
+            {
+                node_obj["scale"] = json!(trs.scale);
+            }
+        }
+        nodes.push(node_obj);
         scene_nodes.push(node_idx);
+    }
+
+    // Optional glTF 2.0 `animations[]` channels + samplers sharing one `SCALAR` timeline accessor.
+    let mut animations = Vec::<Value>::new();
+    if sample_times.len() >= 2 && !tracks.is_empty() {
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+        let time_off = bin.len();
+        let t_min = sample_times.first().copied().unwrap_or(0.0);
+        let t_max = sample_times.last().copied().unwrap_or(t_min);
+        for &t in sample_times {
+            bin.extend_from_slice(&t.to_le_bytes());
+        }
+        let time_bv = buffer_views.len();
+        buffer_views.push(json!({
+            "buffer": 0,
+            "byteOffset": time_off,
+            "byteLength": bin.len() - time_off
+        }));
+        let time_acc = accessors.len();
+        accessors.push(json!({
+            "bufferView": time_bv,
+            "componentType": 5126,
+            "count": sample_times.len(),
+            "type": "SCALAR",
+            "min": [t_min],
+            "max": [t_max]
+        }));
+
+        let mut channels = Vec::<Value>::new();
+        let mut samplers = Vec::<Value>::new();
+
+        for tr in tracks {
+            if tr.node_index >= nodes.len()
+                || tr.translations.len() != sample_times.len()
+                || tr.rotations.len() != sample_times.len()
+            {
+                continue;
+            }
+            // Translation channel (`VEC3`)
+            let trans_off = bin.len();
+            for p in &tr.translations {
+                for c in p {
+                    bin.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+            let trans_bv = buffer_views.len();
+            buffer_views.push(json!({
+                "buffer": 0,
+                "byteOffset": trans_off,
+                "byteLength": bin.len() - trans_off
+            }));
+            let trans_acc = accessors.len();
+            accessors.push(json!({
+                "bufferView": trans_bv,
+                "componentType": 5126,
+                "count": tr.translations.len(),
+                "type": "VEC3"
+            }));
+            let trans_sampler = samplers.len();
+            samplers.push(json!({
+                "input": time_acc,
+                "interpolation": "LINEAR",
+                "output": trans_acc
+            }));
+            channels.push(json!({
+                "sampler": trans_sampler,
+                "target": { "node": tr.node_index, "path": "translation" }
+            }));
+
+            // Rotation channel (`VEC4` unit quaternion)
+            let rot_off = bin.len();
+            for q in &tr.rotations {
+                for c in q {
+                    bin.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+            let rot_bv = buffer_views.len();
+            buffer_views.push(json!({
+                "buffer": 0,
+                "byteOffset": rot_off,
+                "byteLength": bin.len() - rot_off
+            }));
+            let rot_acc = accessors.len();
+            accessors.push(json!({
+                "bufferView": rot_bv,
+                "componentType": 5126,
+                "count": tr.rotations.len(),
+                "type": "VEC4"
+            }));
+            let rot_sampler = samplers.len();
+            samplers.push(json!({
+                "input": time_acc,
+                "interpolation": "LINEAR",
+                "output": rot_acc
+            }));
+            channels.push(json!({
+                "sampler": rot_sampler,
+                "target": { "node": tr.node_index, "path": "rotation" }
+            }));
+
+            // Optional Scale channel (`VEC3`)
+            if tr.emit_scale && tr.scales.len() == sample_times.len() {
+                let sc_off = bin.len();
+                for s in &tr.scales {
+                    for c in s {
+                        bin.extend_from_slice(&c.to_le_bytes());
+                    }
+                }
+                let sc_bv = buffer_views.len();
+                buffer_views.push(json!({
+                    "buffer": 0,
+                    "byteOffset": sc_off,
+                    "byteLength": bin.len() - sc_off
+                }));
+                let sc_acc = accessors.len();
+                accessors.push(json!({
+                    "bufferView": sc_bv,
+                    "componentType": 5126,
+                    "count": tr.scales.len(),
+                    "type": "VEC3"
+                }));
+                let sc_sampler = samplers.len();
+                samplers.push(json!({
+                    "input": time_acc,
+                    "interpolation": "LINEAR",
+                    "output": sc_acc
+                }));
+                channels.push(json!({
+                    "sampler": sc_sampler,
+                    "target": { "node": tr.node_index, "path": "scale" }
+                }));
+            }
+        }
+
+        if !channels.is_empty() {
+            animations.push(json!({
+                "name": "StudioAnimation",
+                "channels": channels,
+                "samplers": samplers
+            }));
+        }
     }
 
     while !bin.len().is_multiple_of(4) {
@@ -233,6 +416,9 @@ pub fn write_scene_to_glb(flattened: &FlattenedScene3D) -> ZStudioResult<(Vec<u8
         "bufferViews": buffer_views,
         "buffers": [{ "byteLength": bin.len() }]
     });
+    if !animations.is_empty() {
+        gltf_json["animations"] = json!(animations);
+    }
     if !used_extensions.is_empty() {
         gltf_json["extensionsUsed"] = json!(used_extensions);
     }

@@ -4,6 +4,23 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.337] - 2026-12-28
+
+Resolved all systemic 3D rendering, rigging/animation, visual QA, KV-cache compaction, `$HOME` output routing, and bare-`$HOME` checkpoint bugs surfaced in **session `01MAXHMJ2HZ1D350Y6JR83KYRB`** (Phase 1 of the Sculta-inspired ZStudio 3D upgrade).
+
+### 3D Rasterizer Backface-Culling Fix & Outward Primitive Winding (`crates/zenko-zstudio/src/engine3d/{raster,geometry}.rs`)
+- **Fixed Inverted Front-Face Sign (`raster.rs`):** Corrected `setup_screen_tri` (`front_facing = area > 0.0` for Y-down screen projection of right-handed CCW triangles) and added Direct3D/OpenGL top-left edge tie-breaking (`edge_eps`), eliminating the white Fresnel/bloom blowout caused by culling front faces and shading inverted inner back walls.
+- **Standardized Outward Winding Across All Primitives (`geometry.rs`):** Fixed CW inward winding on `cylinder` side walls, `torus`, `lathe`/`capsule`, and `tube` so all closed primitives have strictly positive signed volume and match `bvh.rs` raytracing + WebGL2 glTF conventions, backed by automated winding and orange-GLB render regression tests.
+
+### Native 3D Rigging, Keyframes, Imported-GLB `part_animations` & Animated glTF 2.0 `.glb` Export (`crates/zenko-zstudio/src/engine3d/{mod,io,math}.rs`, `crates/zenko-tools/src/zstudio_tool.rs`)
+- **Hierarchical Pivots & Keyframe Timelines (`engine3d/mod.rs`, `math.rs`):** Added `pivot`, `keyframes` (`Easing3D`: `linear`/`ease_in`/`ease_out`/`ease_in_out`/`smooth_step`/`step`), and `loop_mode` (`loop`/`clamp`/`ping_pong`) to `Object3D` plus declarative `part_animations` (`PartMatchMode3D`: `contains`/`exact`/`prefix`/`suffix`) on `Scene3DSpec` to animate named sub-parts (e.g. flapping wings + swooping flight paths) directly on imported `.glb` models without rebuilding meshes or writing external Python/C rasterizers.
+- **glTF 2.0 `animations[]` Export (`engine3d/io.rs`, `math.rs`):** Added Shepperd `Mat4::decompose_trs()` with quaternion hemisphere continuity and `export_animated_scene3d_to_glb` so animated `create_3d` scenes automatically emit standard glTF 2.0 `animations[]` TRS tracks playable natively in Zenko's WebGL2 3D Preview Sidebar, ZBrowser, Three.js, and Blender.
+
+### Automatic Visual Video QA, KV-Cache ROI Fix & Bare-`$HOME` Hygiene (`crates/zenko-zstudio/src/storyboard.rs`, `crates/zenko-tools/src/zstudio_tool.rs`, `crates/zenko-runtime/src/{compaction.rs,runtime/turn.rs}`, `crates/zenko-core/src/{config,constants}.rs`)
+- **Auto-Attached 2×2 Video Contact Sheets (`storyboard.rs`, `zstudio_tool.rs`, `turn.rs`):** Added `compose_pixmaps_contact_sheet_png` to auto-attach a lightweight 2×2 visual QA preview (`preview_image_path` + `vision_attached: true`) to every rendered `create_3d` MP4/WebM/GIF/APNG video, and extended `snapshot_frames` to inspect existing video/GIF/image files directly with `ffmpeg` contact sheets.
+- **KV-Cache Ski-Rental ROI on Initial Cut & `tool_search` Protection (`compaction.rs`, `constants.rs`):** Enforced Ski-Rental KV-cache ROI protection on `held_cut == 0` (preventing 5:1 loss 18k-token cache busts on early microcompaction) and moved `TOOL_TOOL_SEARCH` into `COMPACTION_PROTECTED_TOOLS` so discovered tool schemas & `<domain_guidance>` persist across the session without redundant re-searches.
+- **Bare-`$HOME` Output & Checkpoint Hygiene (`config.rs`, `zstudio_tool.rs`, `turn.rs`):** Centralized `is_user_home_dir` in `zenko-core`, routed bare relative `zstudio` filenames cleanly into `hub:zstudio/` when `workspace_dir == $HOME`, and skipped slow `shadow_git` snapshots on non-git bare `$HOME` workspaces.
+
 ## [0.1.336] - 2026-12-28
 
 Resolved all systemic bugs exposed by **session `01MAWDGWV2GWSPJD4PNXHZ4MCQ`** (native 3D tool discovery, bare `$HOME` foreign rule isolation, heredoc verification gate false rejections, circuit-breaker/P90 false escalations, `plan_update` schema hints & aliases, Read-Less Python traceback protection, non-git `code_minimalism` clarity, and full glTF 2.0 texture/hierarchy/animation rendering in `ZenkoModel3DViewer`).

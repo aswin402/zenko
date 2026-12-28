@@ -86,11 +86,12 @@ pub use encode_video::{
     encode_pixmaps_to_video, ffmpeg_is_available, render_studio_video, wav_duration_sec,
 };
 pub use engine3d::{
-    Axis3D, BooleanOp3D, Camera3DSpec, CameraSpline3D, Dof3DSpec, Environment3DSpec,
-    EnvironmentPreset3D, Export3DFormat, Fog3DSpec, Light3D, LinearPattern3D, Material3D,
-    Object3D, PostFx3D, Primitive3D, ProceduralTexture3D, Projection3D, RadialPattern3D,
-    Scene3DSpec, Scene3DStats, SdfNode3D, ShadingMode3D, ToneMapping3D, Vec3 as Vec3D,
-    ViewPreset3D, eval_catmull_rom_3d, export_scene3d_to_glb, export_scene3d_to_obj,
+    Axis3D, BooleanOp3D, Camera3DSpec, CameraSpline3D, Dof3DSpec, Easing3D, Environment3DSpec,
+    EnvironmentPreset3D, Export3DFormat, Fog3DSpec, Keyframe3D, Light3D, LinearPattern3D,
+    LoopMode3D, Material3D, Object3D, PartAnimation3D, PartMatchMode3D, PostFx3D, Primitive3D,
+    ProceduralTexture3D, Projection3D, RadialPattern3D, Scene3DSpec, Scene3DStats, SdfNode3D,
+    ShadingMode3D, ToneMapping3D, Vec3 as Vec3D, ViewPreset3D, eval_catmull_rom_3d,
+    export_animated_scene3d_to_glb, export_scene3d_to_glb, export_scene3d_to_obj,
     export_scene3d_to_stl, import_glb_bytes, import_obj_str, import_stl_bytes,
     render_scene3d_to_pixmap, render_scene3d_to_png, render_scene3d_to_rgba8,
     solve_fabrik_chain_3d,
@@ -138,8 +139,8 @@ pub use scene::{
     SceneNode, ShadowSpec, StudioCanvasSpec, StudioRenderReceipt, TerminalEntry, TextAlign,
 };
 pub use storyboard::{
-    MotionQaReport, StoryboardReceipt, render_motion_storyboard,
-    render_motion_storyboard_with_safe_zone,
+    MotionQaReport, StoryboardReceipt, compose_pixmaps_contact_sheet_png,
+    render_motion_storyboard, render_motion_storyboard_with_safe_zone,
 };
 pub use svg_path::{
     bez_path_to_svg_d, interpolate_bez_path, interpolate_svg_path_d, parse_svg_path_d,

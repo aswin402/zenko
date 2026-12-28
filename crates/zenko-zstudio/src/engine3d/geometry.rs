@@ -934,8 +934,8 @@ fn build_cylinder_mesh(
     }
     for i in 0..seg as u32 {
         let b0 = base + i * 2;
-        mesh.push_tri(b0, b0 + 2, b0 + 3);
-        mesh.push_tri(b0, b0 + 3, b0 + 1);
+        mesh.push_tri(b0, b0 + 3, b0 + 2);
+        mesh.push_tri(b0, b0 + 1, b0 + 3);
     }
 
     if !open_ended {
@@ -1012,7 +1012,7 @@ fn build_torus_mesh(major: f32, minor: f32, rad_seg: u16, tub_seg: u16) -> RawMe
     for j in 0..rs as u32 {
         for i in 0..ts as u32 {
             let a = j * stride + i;
-            mesh.push_quad(a, a + 1, a + stride + 1, a + stride);
+            mesh.push_quad(a, a + stride, a + stride + 1, a + 1);
         }
     }
     mesh
@@ -1077,7 +1077,7 @@ fn build_lathe_mesh(profile: &[[f32; 2]], segments: u16) -> RawMesh {
     for pi in 0..(p_len - 1) as u32 {
         for si in 0..seg as u32 {
             let a = pi * stride + si;
-            mesh.push_quad(a, a + 1, a + stride + 1, a + stride);
+            mesh.push_quad(a, a + stride, a + stride + 1, a + 1);
         }
     }
     mesh
@@ -1156,7 +1156,7 @@ fn build_tube_mesh(
         let r0 = (i as u32) * stride;
         let r1 = (next_i as u32) * stride;
         for j in 0..rseg as u32 {
-            mesh.push_quad(r0 + j, r1 + j, r1 + j + 1, r0 + j + 1);
+            mesh.push_quad(r0 + j, r0 + j + 1, r1 + j + 1, r1 + j);
         }
     }
     mesh
