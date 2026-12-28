@@ -477,29 +477,42 @@ fn is_safe_inline_media_mime(mime: &str) -> bool {
         )
 }
 
+/// Builds a fused async byte-range stream (`64 KiB` chunks, zero full-file RAM buffering) so
+/// middleware wrappers such as `tower_http::compression::CompressionBody` can safely poll past
+/// EOF without triggering `futures_util::stream::Unfold`'s post-termination panic.
+fn build_fused_file_byte_range_stream(
+    file: tokio::fs::File,
+    remaining: u64,
+) -> impl futures_util::Stream<Item = std::result::Result<Bytes, std::io::Error>> + Send + 'static
+{
+    use futures_util::StreamExt as _;
+
+    futures_util::stream::unfold((file, remaining), |(mut file, rem)| async move {
+        if rem == 0 {
+            return None;
+        }
+        let to_read = (rem as usize).min(STREAM_CHUNK_BYTES);
+        let mut chunk = vec![0u8; to_read];
+        match file.read(&mut chunk).await {
+            Ok(0) => None,
+            Ok(n) => {
+                chunk.truncate(n);
+                let next_rem = rem.saturating_sub(n as u64);
+                Some((
+                    Ok::<Bytes, std::io::Error>(Bytes::from(chunk)),
+                    (file, next_rem),
+                ))
+            }
+            Err(err) => Some((Err(err), (file, 0))),
+        }
+    })
+    .fuse()
+}
+
 /// Streams exactly `remaining` bytes from an already-seeked `tokio::fs::File` in `64 KiB` chunks
 /// with zero full-file RAM buffering.
 fn stream_file_byte_range(file: tokio::fs::File, remaining: u64) -> axum::body::Body {
-    let stream = futures_util::stream::unfold(
-        (file, remaining),
-        |(mut file, rem)| async move {
-            if rem == 0 {
-                return None;
-            }
-            let to_read = (rem as usize).min(STREAM_CHUNK_BYTES);
-            let mut chunk = vec![0u8; to_read];
-            match file.read(&mut chunk).await {
-                Ok(0) => None,
-                Ok(n) => {
-                    chunk.truncate(n);
-                    let next_rem = rem.saturating_sub(n as u64);
-                    Some((Ok::<Bytes, std::io::Error>(Bytes::from(chunk)), (file, next_rem)))
-                }
-                Err(err) => Some((Err(err), (file, 0))),
-            }
-        },
-    );
-    axum::body::Body::from_stream(stream)
+    axum::body::Body::from_stream(build_fused_file_byte_range_stream(file, remaining))
 }
 
 /// `GET /api/zcraft/file?path=<workspace-or-hub-path>[&inline=true]`
@@ -2776,22 +2789,38 @@ mod range_tests {
     }
 
     #[tokio::test]
-    async fn streamed_file_byte_range_returns_exact_slice_across_multiple_chunks() {
+    async fn streamed_file_byte_range_returns_exact_slice_and_is_fused_after_eof() {
         use axum::body::to_bytes;
+        use futures_util::StreamExt as _;
         use tokio::io::AsyncSeekExt;
         let tmp = std::env::temp_dir().join(format!("zenko_stream_range_{}.bin", std::process::id()));
         let payload: Vec<u8> = (0..(180 * 1024)).map(|i| (i % 251) as u8).collect();
         tokio::fs::write(&tmp, &payload).await.expect("write test media");
 
-        let mut f = tokio::fs::File::open(&tmp).await.expect("open test media");
         let start = 70_000u64;
         let end = 160_000u64;
         let len = end - start + 1;
+
+        // 1. Exact byte-range slicing through axum::body::Body
+        let mut f = tokio::fs::File::open(&tmp).await.expect("open test media");
         f.seek(std::io::SeekFrom::Start(start)).await.expect("seek");
         let body = super::stream_file_byte_range(f, len);
         let collected = to_bytes(body, 256 * 1024).await.expect("collect streamed range");
         assert_eq!(collected.len(), len as usize);
         assert_eq!(&collected[..], &payload[start as usize..=end as usize]);
+
+        // 2. Regression check: polling the fused stream past EOF must return None, never panic
+        let mut f2 = tokio::fs::File::open(&tmp).await.expect("open test media 2");
+        f2.seek(std::io::SeekFrom::Start(start)).await.expect("seek 2");
+        let mut stream = std::pin::pin!(super::build_fused_file_byte_range_stream(f2, len));
+        let mut drained = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            drained.extend_from_slice(&chunk.expect("chunk ok"));
+        }
+        assert_eq!(drained.len(), len as usize);
+        assert!(stream.next().await.is_none(), "1st poll past EOF must be None");
+        assert!(stream.next().await.is_none(), "2nd poll past EOF must be None");
+
         let _ = tokio::fs::remove_file(&tmp).await;
     }
 }

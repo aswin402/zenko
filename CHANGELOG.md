@@ -4,6 +4,11 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.350] - 2026-12-29
+
+### Bug Fixes
+- **Fixed `zenko-desktop` Crash When Serving `/api/zcraft/file` Media & Documents (`crates/zenko-webui/src/api/zcraft.rs`):** Wrapped the `64 KiB` zero-copy byte-range `futures_util::stream::unfold` body stream in `.fuse()` (`build_fused_file_byte_range_stream`) so middleware layers such as `tower_http::compression::CompressionBody` can safely poll the response body after EOF without triggering `Unfold must not be polled after it returned Poll::Ready(None)` (which aborted the release desktop process under `panic = "abort"`). Added a post-EOF multi-poll regression unit test (`streamed_file_byte_range_returns_exact_slice_and_is_fused_after_eof`).
+
 ## [0.1.349] - 2026-12-28
 
 Shipped **Phase 4 (final phase) of the FilmCraft/EffectCraft Video, Audio & Preview upgrade**: replaced the 32 MiB full-file RAM buffer in Zenko's media file API with zero-copy `64 KiB` chunked HTTP `206 Range` streaming (up to 2 GiB), registered full broadcast audio MIMEs, and shipped zero-dependency 60/30/10 **Video & Audio Studio Inspectors** across the Right Preview Sidebar and ZBrowser Fullscreen Stage.
