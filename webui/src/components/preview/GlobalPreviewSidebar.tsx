@@ -52,6 +52,7 @@ import { resolveComponentChrome } from '@/lib/chrome'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import { ZenkoVideoPlayer } from '@/components/ui/ZenkoVideoPlayer'
 import { ZenkoModel3DViewer } from '@/components/preview/ZenkoModel3DViewer'
+import { ZenkoImageSvgInspector } from '@/components/preview/ZenkoImageSvgInspector'
 import type { VideoPlayerStyle } from '@/lib/media-generation'
 import { Markdown } from '@/components/ui/chatcn/markdown'
 import {
@@ -1435,15 +1436,30 @@ export function GlobalPreviewSidebar({
 
     if (target.kind === 'image') {
       const mediaUrl = filePath ? buildZCraftInlineMediaUrl(filePath) : downloadUrl
-      return (
-        <div className="flex h-full items-center justify-center overflow-auto p-5">
-          {mediaUrl ? (
-            <img
-              src={mediaUrl}
-              alt={target.title}
-              className="max-h-full max-w-full rounded-xl border border-[var(--border)] object-contain shadow-sm"
-            />
-          ) : null}
+      const compareCandidates = tabs
+        .filter((t) => t.kind === 'image' && t.id !== target.id && Boolean(t.path || t.url))
+        .map((t) => ({
+          id: t.id,
+          title: t.title,
+          src: t.path ? buildZCraftInlineMediaUrl(t.path) : (t.url || ''),
+          ext: t.ext,
+        }))
+        .filter((c) => c.src.length > 0)
+      return mediaUrl ? (
+        <ZenkoImageSvgInspector
+          key={mediaUrl}
+          src={mediaUrl}
+          ext={target.ext}
+          title={target.title}
+          fileBytes={fileMeta?.bytes ?? target.bytes}
+          compareCandidates={compareCandidates}
+          onOpenFullscreenBrowser={
+            !inlinePreview ? () => void handleOpenFullscreenInZenkoBrowser() : undefined
+          }
+        />
+      ) : (
+        <div className="flex h-full items-center justify-center text-xs text-[var(--muted)]">
+          Image source unavailable.
         </div>
       )
     }

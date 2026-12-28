@@ -4,6 +4,17 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.345] - 2026-12-28
+
+Shipped **Phase 3 (final phase) of the LightCraft/VectorCraft 2D Photo & SVG upgrade**: built Zenko's zero-dependency WebUI Preview Sidebar Image & SVG Studio Inspector (`~10.25 kB` gzipped, zero extra npm packages, strict 60/30/10 theme token adherence).
+
+### Modular Image & SVG Studio Inspector (`webui/src/components/preview/image/{types,analysis}.ts`, `ZenkoImageSvgInspector.tsx`, `GlobalPreviewSidebar.tsx`)
+- **Smooth Pan/Zoom Viewport, Pixel Grid & Channel/Backdrop Controls:** Replaced the static `<img>` preview in `GlobalPreviewSidebar` with a GPU-accelerated wheel zoom-to-cursor (`10%..1600%`), drag-pan, double-click Fit/250%, and automatic pixel-grid (`>= 300%`) viewport with 4 canvas backdrops (`Theme Surface`, `Transparency Grid`, `Matte Black`, `Paper Light`), 5 channel filters (`RGB`, `R`, `G`, `B`, `Y`), and keyboard shortcuts (`+`/`-`/`0`/`1`/`I`/`H`/`C`/`W`/`L`).
+- **Before / After Split-Wipe Comparison:** Added a draggable full-height split-wipe divider synced cleanly with zoom & pan, automatically listing other open image preview tabs as Before candidates (or falling back to Wireframe / Luma comparison for single images).
+- **9×9 Magnifier Loupe & Hex/RGB/OkLCh Eyedropper:** Added exact IEC sRGB→Linear→Oklab→OkLCh pixel readback with a floating `9×9` pixel-grid magnifier loupe, 1-click `#hex` copy (`Shift+Click` copies `oklch(...)`), and a persistent sampled swatch tray.
+- **Live Canvas2D Scopes HUD:** Added a floating HiDPI **RGB Histogram | RGB Parade | Rec.709 CbCr Vectorscope** (with Zenko accent skin-tone I-line) and real-time clipping (`Blk %`, `Wht %`), dynamic range (`EV`), and chroma telemetry.
+- **Zero-Regex DOM SVG Wireframe, Live Bounds, Source & Layer Tree Inspector:** Parses `.svg` files via native `DOMParser` (defensively stripping `<script>`), providing segmented **Render | Wire | Bounds | Source** modes (live `getBBox()` bounding boxes, `non-scaling-stroke` wireframe, 1-click Copy SVG Source), extracted color palette swatches, and an interactive **SVG Layers Drawer** with hover highlighting and per-layer `Eye`/`EyeOff` visibility toggles.
+
 ## [0.1.344] - 2026-12-28
 
 Shipped **Phase 2 of the LightCraft/VectorCraft 2D Photo & SVG upgrade** for Zenko's native Rust `zenko-zstudio`, adding a VectorCraft-class pure-Rust SVG & Vector Illustration Engine with zero new external crate dependencies.
