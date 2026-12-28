@@ -782,6 +782,7 @@ pub struct CompiledDsl3D {
     pub background_top: Option<String>,
     pub background_bottom: Option<String>,
     pub ground_grid: Option<bool>,
+    pub shadow_catcher_ground: Option<bool>,
     pub post: Option<PostFx3D>,
 }
 
@@ -822,6 +823,9 @@ impl CompiledDsl3D {
         if let Some(g) = self.ground_grid {
             base.ground_grid = g;
         }
+        if let Some(sc) = self.shadow_catcher_ground {
+            base.shadow_catcher_ground = sc;
+        }
         if let Some(p) = self.post {
             base.post = p;
         }
@@ -844,6 +848,7 @@ struct EvalCtx {
     background_top: Option<String>,
     background_bottom: Option<String>,
     ground_grid: Option<bool>,
+    shadow_catcher_ground: Option<bool>,
     post: Option<PostFx3D>,
     steps: usize,
     macro_depth: usize,
@@ -872,6 +877,7 @@ impl EvalCtx {
             background_top: None,
             background_bottom: None,
             ground_grid: None,
+            shadow_catcher_ground: None,
             post: None,
             steps: 0,
             macro_depth: 0,
@@ -1160,7 +1166,8 @@ impl EvalCtx {
                 self.environment = Some(Environment3DSpec {
                     preset,
                     intensity: arg_f32(pos, kw, 1, "intensity", 1.0),
-                    rotation_deg: kw.get("rotation_deg").and_then(DslVal::as_f32).unwrap_or(0.0),
+                    rotation_deg: kw.get("rotation_deg").or_else(|| kw.get("rot")).and_then(DslVal::as_f32).unwrap_or(0.0),
+                    rotation_xyz_deg: kw.get("rot_xyz").or_else(|| kw.get("rotation_xyz_deg")).and_then(DslVal::as_vec3),
                     sun_elevation_deg: kw.get("sun_elevation").and_then(DslVal::as_f32),
                     sun_azimuth_deg: kw.get("sun_azimuth").and_then(DslVal::as_f32),
                     turbidity: kw.get("turbidity").and_then(DslVal::as_f32),
@@ -1169,7 +1176,82 @@ impl EvalCtx {
                         .or_else(|| kw.get("visible_background"))
                         .and_then(DslVal::as_bool)
                         .unwrap_or(false),
+                    background_blurriness: kw
+                        .get("blur")
+                        .or_else(|| kw.get("background_blurriness"))
+                        .and_then(DslVal::as_f32)
+                        .unwrap_or(0.0),
+                    background_intensity: kw
+                        .get("bg_intensity")
+                        .or_else(|| kw.get("background_intensity"))
+                        .and_then(DslVal::as_f32),
+                    hdr_base64: kw.get("hdr_base64").and_then(DslVal::as_str).map(ToOwned::to_owned),
                 });
+                return Ok(DslVal::Unit);
+            }
+            "light" => {
+                let kind = arg_str(pos, kw, 0, "kind")
+                    .unwrap_or("dir")
+                    .to_ascii_lowercase();
+                let color = kw
+                    .get("color")
+                    .and_then(DslVal::as_str)
+                    .unwrap_or("#ffffff")
+                    .to_string();
+                let intensity = kw.get("intensity").or_else(|| kw.get("i")).and_then(DslVal::as_f32);
+                let shadow_radius = kw.get("shadow_radius").or_else(|| kw.get("radius")).and_then(DslVal::as_f32);
+                let l = match kind.as_str() {
+                    "point" => Light3D::Point {
+                        position: kw.get("pos").or_else(|| kw.get("position")).or_else(|| pos.get(1)).and_then(DslVal::as_vec3).unwrap_or([3.0, 4.0, 3.0]),
+                        color,
+                        intensity: intensity.unwrap_or(3.5),
+                        distance: kw.get("distance").or_else(|| kw.get("dist")).and_then(DslVal::as_f32).unwrap_or(14.0),
+                        shadow_radius,
+                    },
+                    "spot" => Light3D::Spot {
+                        position: kw.get("pos").or_else(|| kw.get("position")).or_else(|| pos.get(1)).and_then(DslVal::as_vec3).unwrap_or([3.0, 5.0, 3.0]),
+                        target: kw.get("target").or_else(|| pos.get(2)).and_then(DslVal::as_vec3).unwrap_or([0.0, 0.0, 0.0]),
+                        color,
+                        intensity: intensity.unwrap_or(4.0),
+                        angle_deg: kw.get("angle").or_else(|| kw.get("angle_deg")).and_then(DslVal::as_f32).unwrap_or(35.0),
+                        penumbra: kw.get("penumbra").and_then(DslVal::as_f32).unwrap_or(0.35),
+                        shadow_radius,
+                    },
+                    "rect" | "rect_area" | "area" => Light3D::RectArea {
+                        position: kw.get("pos").or_else(|| kw.get("position")).or_else(|| pos.get(1)).and_then(DslVal::as_vec3).unwrap_or([3.0, 4.0, 3.0]),
+                        target: kw.get("target").or_else(|| pos.get(2)).and_then(DslVal::as_vec3).unwrap_or([0.0, 0.0, 0.0]),
+                        width: kw.get("w").or_else(|| kw.get("width")).and_then(DslVal::as_f32).unwrap_or(3.0),
+                        height: kw.get("h").or_else(|| kw.get("height")).and_then(DslVal::as_f32).unwrap_or(2.0),
+                        color,
+                        intensity: intensity.unwrap_or(3.0),
+                    },
+                    "hemi" | "hemisphere" => Light3D::Hemisphere {
+                        sky_color: kw.get("sky").or_else(|| kw.get("sky_color")).and_then(DslVal::as_str).unwrap_or("#9db4d8").to_string(),
+                        ground_color: kw.get("ground").or_else(|| kw.get("ground_color")).and_then(DslVal::as_str).unwrap_or("#282224").to_string(),
+                        intensity: intensity.unwrap_or(0.55),
+                    },
+                    "ambient" => Light3D::Ambient {
+                        color,
+                        intensity: intensity.unwrap_or(0.4),
+                    },
+                    _ => Light3D::Directional {
+                        direction: kw.get("dir").or_else(|| kw.get("direction")).or_else(|| pos.get(1)).and_then(DslVal::as_vec3).unwrap_or([-0.6, -1.0, -0.5]),
+                        color,
+                        intensity: intensity.unwrap_or(2.5),
+                        cast_shadow: kw.get("shadow").or_else(|| kw.get("cast_shadow")).and_then(DslVal::as_bool).unwrap_or(true),
+                        shadow_radius,
+                    },
+                };
+                self.lights.push(l);
+                return Ok(DslVal::Unit);
+            }
+            "shadow_catcher" | "shadow_catcher_ground" => {
+                self.shadow_catcher_ground = Some(
+                    pos.first()
+                        .and_then(DslVal::as_bool)
+                        .or_else(|| kw.get("enabled").and_then(DslVal::as_bool))
+                        .unwrap_or(true),
+                );
                 return Ok(DslVal::Unit);
             }
             "camera" => {
@@ -1252,9 +1334,25 @@ impl EvalCtx {
                 if let Some(v) = kw.get("rt_ao").or_else(|| kw.get("raytraced_ao")).and_then(DslVal::as_bool) {
                     post.raytraced_ao = v;
                 }
+                if let Some(v) = kw.get("pcss").or_else(|| kw.get("pcss_shadows")).and_then(DslVal::as_bool) {
+                    post.pcss_shadows = v;
+                }
+                if let Some(v) = kw.get("ca").or_else(|| kw.get("chromatic_aberration")).and_then(DslVal::as_f32) {
+                    post.chromatic_aberration = v;
+                }
+                if let Some(v) = kw.get("grain").or_else(|| kw.get("film_grain")).and_then(DslVal::as_f32) {
+                    post.film_grain = v;
+                }
+                if let Some(v) = kw.get("fxaa").and_then(DslVal::as_bool) {
+                    post.fxaa = v;
+                }
+                if let Some(g) = kw.get("grade").or_else(|| kw.get("color_grade")).and_then(DslVal::as_str) {
+                    post.color_grade = Some(g.to_string());
+                }
                 if let Some(tm) = kw.get("tone_mapping").and_then(DslVal::as_str) {
                     post.tone_mapping = match tm.to_ascii_lowercase().as_str() {
                         "agx" => ToneMapping3D::Agx,
+                        "pbr_neutral" | "neutral" => ToneMapping3D::PbrNeutral,
                         "reinhard" => ToneMapping3D::Reinhard,
                         "linear" => ToneMapping3D::Linear,
                         _ => ToneMapping3D::AcesFilmic,
@@ -1996,6 +2094,33 @@ fn apply_material_args(
     if let Some(v) = kw.get("clearcoat").and_then(DslVal::as_f32) {
         mat.clearcoat = v;
     }
+    if let Some(v) = kw.get("cc_rough").or_else(|| kw.get("clearcoat_roughness")).and_then(DslVal::as_f32) {
+        mat.clearcoat_roughness = v;
+    }
+    if let Some(v) = kw.get("aniso").or_else(|| kw.get("anisotropy")).and_then(DslVal::as_f32) {
+        mat.anisotropy = v;
+    }
+    if let Some(v) = kw.get("aniso_rot").or_else(|| kw.get("anisotropy_rotation_deg")).and_then(DslVal::as_f32) {
+        mat.anisotropy_rotation_deg = v;
+    }
+    if let Some(v) = kw.get("dispersion").or_else(|| kw.get("disp")).and_then(DslVal::as_f32) {
+        mat.dispersion = v;
+    }
+    if let Some(v) = kw.get("spec").or_else(|| kw.get("specular_intensity")).and_then(DslVal::as_f32) {
+        mat.specular_intensity = v;
+    }
+    if let Some(c) = kw.get("spec_color").or_else(|| kw.get("specular_color")).and_then(DslVal::as_str) {
+        mat.specular_color = Some(c.to_string());
+    }
+    if let Some(v) = kw.get("alpha_cutoff").and_then(DslVal::as_f32) {
+        mat.alpha_cutoff = Some(v);
+    }
+    if let Some(v) = kw.get("shadow_catcher").and_then(DslVal::as_bool) {
+        mat.shadow_catcher = v;
+    }
+    if let Some(v) = kw.get("unlit").and_then(DslVal::as_bool) {
+        mat.unlit = v;
+    }
     if let Some(v) = kw.get("trans").or_else(|| kw.get("transmission")).and_then(DslVal::as_f32) {
         mat.transmission = v;
     }
@@ -2050,6 +2175,10 @@ fn apply_material_args(
             "wood" => ProceduralTexture3D::Wood,
             "carbon" => ProceduralTexture3D::Carbon,
             "dots" => ProceduralTexture3D::Dots,
+            "fbm" | "fbm_noise" | "noise" => ProceduralTexture3D::FbmNoise,
+            "voronoi" | "cellular" | "stone" => ProceduralTexture3D::Voronoi,
+            "brick" => ProceduralTexture3D::Brick,
+            "fabric" | "cloth" | "weave" => ProceduralTexture3D::Fabric,
             _ => ProceduralTexture3D::None,
         };
     }
@@ -2223,6 +2352,7 @@ pub fn compile_zstudio_dsl(
         background_top: ctx.background_top,
         background_bottom: ctx.background_bottom,
         ground_grid: ctx.ground_grid,
+        shadow_catcher_ground: ctx.shadow_catcher_ground,
         post: ctx.post,
     })
 }

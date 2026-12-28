@@ -21,9 +21,18 @@ pub const BVH_SAH_BINS: usize = 8;
 pub const RAY_EPSILON: f32 = 1e-4;
 pub const SHADOW_BIAS_BASE: f32 = 0.0025;
 
-/// PMREM procedural HDRI cubemap geometry (32x32 base -> 5 mip levels: 32, 16, 8, 4, 2).
-pub const PMREM_BASE_SIZE: usize = 32;
-pub const PMREM_MIP_LEVELS: usize = 5;
+/// PMREM procedural HDRI cubemap geometry (64x64 base -> 6 mip levels: 64, 32, 16, 8, 4, 2).
+pub const PMREM_BASE_SIZE: usize = 64;
+pub const PMREM_MIP_LEVELS: usize = 6;
+/// GGX importance samples per texel when prefiltering PMREM specular mips.
+pub const PMREM_GGX_SAMPLES: u32 = 24;
+/// Split-Sum DFG BRDF Integration LUT dimension (32x32, computed once via `OnceLock`).
+pub const DFG_LUT_SIZE: usize = 32;
+pub const DFG_LUT_SAMPLES: u32 = 64;
+/// Maximum decoded external `.hdr` (Radiance RGBE) dimensions to keep memory strictly bounded.
+pub const MAX_HDR_DIM: usize = 4096;
+/// Maximum decoded embedded glTF 2D texture dimension.
+pub const MAX_TEXTURE2D_DIM: usize = 2048;
 
 /// Declarative studio softbox descriptor for Three.js / Google Filament `RoomEnvironment` IBL.
 #[derive(Debug, Clone, Copy)]
@@ -212,19 +221,19 @@ pub const ENV_DESC_VOID: EnvironmentDescriptor = EnvironmentDescriptor {
 pub const ATROUS_KERNEL_3X3: [f32; 3] = [0.25, 0.5, 0.25];
 pub const ATROUS_STEP_SIZES: [i32; 3] = [1, 2, 4];
 
-/// Stratified Poisson/spiral tap offsets for fast screen-space SSAO-lite & DoF bokeh.
-pub const SSAO_SPIRAL_TAPS: [(i32, i32); 8] = [
-    (-2, -1),
-    (2, 1),
-    (-1, 2),
-    (1, -2),
-    (-4, 2),
-    (4, -2),
-    (-2, -4),
-    (2, 4),
+/// Stratified 8-direction unit screen offsets for Horizon-Based GTAO.
+pub const GTAO_DIRECTIONS: [(f32, f32); 8] = [
+    (1.0, 0.0),
+    (0.707_107, 0.707_107),
+    (0.0, 1.0),
+    (-0.707_107, 0.707_107),
+    (-1.0, 0.0),
+    (-0.707_107, -0.707_107),
+    (0.0, -1.0),
+    (0.707_107, -0.707_107),
 ];
 
-/// Golden-angle 12-tap Vogel disk offsets (unit radius) for smooth circular bokeh Depth-of-Field.
+/// Golden-angle 12-tap Vogel disk offsets (unit radius) for smooth circular bokeh DoF & PCSS shadows.
 pub const DOF_DISK_TAPS: [(f32, f32); 12] = [
     (0.289, 0.000),
     (-0.369, 0.337),
@@ -239,6 +248,24 @@ pub const DOF_DISK_TAPS: [(f32, f32); 12] = [
     (0.327, -0.944),
     (0.425, 0.905),
 ];
+
+/// Exact Troy Sobotka AgX inset & outset 3x3 Rec.709 color matrices (row-major).
+pub const AGX_INSET_MATRIX: [[f32; 3]; 3] = [
+    [0.842_479_06, 0.078_433_6, 0.079_223_75],
+    [0.042_328_24, 0.878_468_64, 0.079_166_13],
+    [0.042_375_65, 0.078_433_6, 0.879_142_97],
+];
+pub const AGX_OUTSET_MATRIX: [[f32; 3]; 3] = [
+    [1.196_879, -0.098_020_88, -0.099_029_74],
+    [-0.052_896_85, 1.151_903_1, -0.098_961_18],
+    [-0.052_971_63, -0.098_043_45, 1.151_073_7],
+];
+pub const AGX_MIN_EV: f32 = -12.473_93;
+pub const AGX_MAX_EV: f32 = 4.026_069;
+
+/// Default clearcoat roughness & specular intensity for `Material3D`.
+pub const DEFAULT_CLEARCOAT_ROUGHNESS: f32 = 0.08;
+pub const DEFAULT_SPECULAR_INTENSITY: f32 = 1.0;
 
 /// Serde default constants (single source of truth).
 pub const DEFAULT_FOV_DEG: f32 = 40.0;

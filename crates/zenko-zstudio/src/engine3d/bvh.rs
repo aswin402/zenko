@@ -37,6 +37,8 @@ pub struct BvhTri {
     pub mesh_idx: u32,
     pub double_sided: bool,
     pub opaque_shadow: bool,
+    /// Per-channel shadow transmittance (`ZERO` = fully opaque shadow, tinted RGB = glass caustic shadow).
+    pub shadow_tint: Vec3,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -295,7 +297,22 @@ impl SceneBvh {
         let total: usize = meshes.iter().map(|m| m.indices.len()).sum();
         let mut tris = Vec::with_capacity(total);
         for (mi, mesh) in meshes.iter().enumerate() {
-            let opaque_shadow = mesh.material.opacity > 0.25 && mesh.material.transmission < 0.75;
+            // Shadow catchers never cast shadows or participate in reflection bounce rays
+            if mesh.material.shadow_catcher {
+                continue;
+            }
+            let casts_shadow = mesh.material.opacity > 0.08;
+            let shadow_tint = if mesh.material.transmission > 0.05 {
+                let tint = mesh
+                    .material
+                    .attenuation_color
+                    .lerp(mesh.material.base_color, 0.35);
+                tint.scale((mesh.material.transmission * 0.85).clamp(0.0, 0.92))
+            } else if mesh.material.opacity < 0.95 {
+                Vec3::splat((1.0 - mesh.material.opacity).clamp(0.0, 0.95))
+            } else {
+                Vec3::ZERO
+            };
             for &[i0, i1, i2] in &mesh.indices {
                 let v0 = mesh.vertices[i0 as usize];
                 let v1 = mesh.vertices[i1 as usize];
@@ -315,7 +332,8 @@ impl SceneBvh {
                     uv2: v2.uv,
                     mesh_idx: mi as u32,
                     double_sided: mesh.material.double_sided,
-                    opaque_shadow,
+                    opaque_shadow: casts_shadow,
+                    shadow_tint,
                 });
             }
         }
@@ -463,8 +481,66 @@ impl SceneBvh {
         })
     }
 
-    /// Evaluates raytraced soft area shadow visibility (`0.0..=1.0`) for directional, point, or spot lights.
-    pub fn trace_soft_shadow(
+    /// Evaluates RGB shadow transmittance (`Vec3::ONE` = unoccluded, `Vec3::ZERO` = opaque shadow,
+    /// tinted RGB = light filtered through transmissive glass/crystal!).
+    pub fn trace_shadow_transmittance(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        t_min: f32,
+        t_max: f32,
+    ) -> Vec3 {
+        if self.nodes.is_empty() {
+            return Vec3::ONE;
+        }
+        let inv_dir = safe_inv_dir(dir);
+        let mut stack = [0u32; 64];
+        let mut sp = 0usize;
+        stack[sp] = 0;
+        sp += 1;
+        let mut trans = Vec3::ONE;
+
+        while sp > 0 {
+            sp -= 1;
+            let node = &self.nodes[stack[sp] as usize];
+            if ray_aabb_hit(origin, inv_dir, node.aabb_min, node.aabb_max, t_min, t_max).is_infinite()
+            {
+                continue;
+            }
+            if node.tri_count > 0 {
+                let first = node.left_or_first as usize;
+                let end = first + node.tri_count as usize;
+                for tri in &self.tris[first..end] {
+                    if !tri.opaque_shadow {
+                        continue;
+                    }
+                    let mut st = *tri;
+                    st.double_sided = true;
+                    if ray_tri_hit(&st, origin, dir, t_min, t_max).is_some() {
+                        if tri.shadow_tint.len_sq() < 1e-6 {
+                            return Vec3::ZERO;
+                        }
+                        trans = trans.mul(tri.shadow_tint);
+                        if trans.len_sq() < 1e-4 {
+                            return Vec3::ZERO;
+                        }
+                    }
+                }
+            } else {
+                let left = node.left_or_first;
+                if sp + 2 <= stack.len() {
+                    stack[sp] = left;
+                    stack[sp + 1] = left + 1;
+                    sp += 2;
+                }
+            }
+        }
+        trans
+    }
+
+    /// Evaluates colored soft area shadow transmittance (`Vec3` in `[0, 1]^3`) for Directional, Point, or Spot lights.
+    #[allow(clippy::too_many_arguments)]
+    pub fn trace_soft_shadow_rgb(
         &self,
         origin: Vec3,
         normal: Vec3,
@@ -474,21 +550,17 @@ impl SceneBvh {
         samples: u8,
         px: u32,
         py: u32,
-    ) -> f32 {
+    ) -> Vec3 {
         let count = samples.clamp(1, 8);
         let bias_origin = origin.add(normal.scale(RAY_EPSILON * 8.0));
         if count == 1 || light_angular_radius <= 1e-4 {
-            return if self.intersect_any_shadow(bias_origin, dir_to_light, RAY_EPSILON, max_dist) {
-                0.0
-            } else {
-                1.0
-            };
+            return self.trace_shadow_transmittance(bias_origin, dir_to_light, RAY_EPSILON, max_dist);
         }
 
         let (t_ax, b_ax) = build_onb(dir_to_light);
         let seed = hash_pixel_seed(px, py, 0x5A17);
         let rot = ((seed & 0xFFFF) as f32 / 65536.0) * TAU;
-        let mut lit = 0.0_f32;
+        let mut lit = Vec3::ZERO;
         for s in 0..count {
             let r = halton(u32::from(s) + 1, 2).sqrt() * light_angular_radius;
             let theta = halton(u32::from(s) + 1, 3) * TAU + rot;
@@ -497,11 +569,14 @@ impl SceneBvh {
                 .add(t_ax.scale(r * ct))
                 .add(b_ax.scale(r * st))
                 .normalize();
-            if !self.intersect_any_shadow(bias_origin, jittered, RAY_EPSILON, max_dist) {
-                lit += 1.0;
-            }
+            lit = lit.add(self.trace_shadow_transmittance(
+                bias_origin,
+                jittered,
+                RAY_EPSILON,
+                max_dist,
+            ));
         }
-        lit / f32::from(count)
+        lit.scale(1.0 / f32::from(count))
     }
 
     /// Evaluates cosine-weighted Raytraced Ambient Occlusion (`1.0` = open, `0.0` = occluded).
@@ -572,6 +647,7 @@ impl MeshBvh {
                 mesh_idx: 0,
                 double_sided: true,
                 opaque_shadow: true,
+                shadow_tint: Vec3::ZERO,
             });
         }
         let (nodes, tris) = build_flat_sah_bvh(tris);

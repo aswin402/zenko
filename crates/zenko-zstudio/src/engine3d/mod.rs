@@ -23,6 +23,7 @@ pub mod geometry;
 pub mod invariants;
 pub(crate) mod io;
 pub mod math;
+pub mod pbr_extra;
 pub(crate) mod postfx;
 pub(crate) mod raster;
 pub mod sdf;
@@ -40,7 +41,7 @@ pub use cad_ops::{
 };
 pub use csg_exact::{boolean_batch_subtract_exact, boolean_csg_exact, simplify_coplanar_poly};
 pub use dsl::{CompiledDsl3D, compile_zstudio_dsl};
-pub use environment::{Environment3DSpec, EnvironmentPreset3D};
+pub use environment::{DfgLut, Environment3DSpec, EnvironmentPreset3D, EquirectHdr};
 pub use invariants::{
     AssemblyContactKind, AssemblyLintReport, MeshInvariants, PairClearanceReport,
     PartFeatureReport, SectionSliceReport, SymmetryReport, WallThicknessStats,
@@ -48,6 +49,7 @@ pub use invariants::{
 };
 pub use io::{import_glb_bytes, import_obj_str, import_stl_bytes};
 pub use math::{Mat4, Vec2, Vec3, eval_catmull_rom_3d};
+pub use pbr_extra::Texture2D;
 pub use sdf::{BooleanOp3D, SdfNode3D};
 pub use session::{Scene3DObserveDelta, Scene3DSessionStore, Scene3DTxOp, TransactionalScene3D};
 pub use uv_unwrap::{compute_mikktspace_tangents, unwrap_lscm_in_place};
@@ -56,10 +58,11 @@ use crate::constants::{MAX_CANVAS_DIM, MAX_CANVAS_PIXELS, MIN_CANVAS_DIM, Rgba8}
 use crate::error::{ZStudioError, ZStudioResult};
 use bvh::SceneBvh;
 use constants::{
-    DEFAULT_BLOOM_STRENGTH, DEFAULT_BLOOM_THRESHOLD, DEFAULT_EXPOSURE, DEFAULT_FOV_DEG,
-    DEFAULT_IOR, DEFAULT_IRIDESCENCE_IOR, DEFAULT_IRIDESCENCE_THICKNESS_NM,
-    DEFAULT_PATH_TRACE_SPP, DEFAULT_RIM_STRENGTH, DEFAULT_ROUGHNESS, DEFAULT_SHADOW_MAP_SIZE,
-    DEFAULT_SSAA, DEFAULT_SSAO_STRENGTH, DEFAULT_TEX_SCALE, DEFAULT_VIGNETTE, MAX_3D_DEPTH,
+    DEFAULT_BLOOM_STRENGTH, DEFAULT_BLOOM_THRESHOLD, DEFAULT_CLEARCOAT_ROUGHNESS,
+    DEFAULT_EXPOSURE, DEFAULT_FOV_DEG, DEFAULT_IOR, DEFAULT_IRIDESCENCE_IOR,
+    DEFAULT_IRIDESCENCE_THICKNESS_NM, DEFAULT_PATH_TRACE_SPP, DEFAULT_RIM_STRENGTH,
+    DEFAULT_ROUGHNESS, DEFAULT_SHADOW_MAP_SIZE, DEFAULT_SPECULAR_INTENSITY, DEFAULT_SSAA,
+    DEFAULT_SSAO_STRENGTH, DEFAULT_TEX_SCALE, DEFAULT_VIGNETTE, MAX_3D_DEPTH,
     MAX_3D_PATTERN_COPIES, MAX_3D_TRIANGLES,
 };
 use environment::PmremCubemap;
@@ -119,6 +122,8 @@ pub enum ToneMapping3D {
     #[default]
     AcesFilmic,
     Agx,
+    #[serde(alias = "neutral")]
+    PbrNeutral,
     Reinhard,
     Linear,
 }
@@ -135,6 +140,11 @@ pub enum ProceduralTexture3D {
     Wood,
     Carbon,
     Dots,
+    #[serde(alias = "fbm")]
+    FbmNoise,
+    Voronoi,
+    Brick,
+    Fabric,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -224,6 +234,8 @@ pub struct Material3D {
     pub opacity: f32,
     #[serde(default)]
     pub clearcoat: f32,
+    #[serde(default = "default_clearcoat_rough")]
+    pub clearcoat_roughness: f32,
     #[serde(default = "default_rim")]
     pub rim_strength: f32,
     #[serde(default)]
@@ -234,7 +246,7 @@ pub struct Material3D {
     pub texture: ProceduralTexture3D,
     #[serde(default = "default_tex_scale")]
     pub texture_scale: f32,
-    // ── Physical Material Extensions (Transmission, Sheen, Iridescence, Subsurface, Bump, Triplanar) ──
+    // ── Physical Material Extensions (Transmission, Volume, Dispersion, Anisotropy, Specular, Sheen, Iridescence, Subsurface, Bump, Triplanar, ShadowCatcher) ──
     #[serde(default = "default_ior")]
     pub ior: f32,
     #[serde(default)]
@@ -245,6 +257,19 @@ pub struct Material3D {
     pub attenuation_color: Option<String>,
     #[serde(default = "default_one")]
     pub attenuation_distance: f32,
+    /// Chromatic spectral glass/crystal dispersion (`KHR_materials_dispersion`, `0..=5`).
+    #[serde(default)]
+    pub dispersion: f32,
+    /// Directional brushed-metal/hair anisotropy (`KHR_materials_anisotropy`, `-1..=1`).
+    #[serde(default)]
+    pub anisotropy: f32,
+    #[serde(default)]
+    pub anisotropy_rotation_deg: f32,
+    /// Dielectric specular reflectance intensity & tint (`KHR_materials_specular`).
+    #[serde(default = "default_spec_intensity")]
+    pub specular_intensity: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub specular_color: Option<String>,
     #[serde(default)]
     pub sheen: f32,
     #[serde(default = "default_sheen_rough")]
@@ -265,6 +290,15 @@ pub struct Material3D {
     pub bump_strength: f32,
     #[serde(default)]
     pub triplanar: bool,
+    /// Optional alpha cutout threshold (`glTF alphaMode: MASK`, `0.0..=1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha_cutoff: Option<f32>,
+    /// Three.js `ShadowMaterial`: invisible floor that renders only soft received shadows!
+    #[serde(default)]
+    pub shadow_catcher: bool,
+    /// Three.js `MeshBasicMaterial` / `KHR_materials_unlit`: bypasses lighting.
+    #[serde(default)]
+    pub unlit: bool,
 }
 
 impl Default for Material3D {
@@ -278,6 +312,7 @@ impl Default for Material3D {
             emissive_strength: 0.0,
             opacity: 1.0,
             clearcoat: 0.0,
+            clearcoat_roughness: DEFAULT_CLEARCOAT_ROUGHNESS,
             rim_strength: DEFAULT_RIM_STRENGTH,
             flat_shading: false,
             double_sided: false,
@@ -288,6 +323,11 @@ impl Default for Material3D {
             thickness: 0.5,
             attenuation_color: None,
             attenuation_distance: 1.0,
+            dispersion: 0.0,
+            anisotropy: 0.0,
+            anisotropy_rotation_deg: 0.0,
+            specular_intensity: DEFAULT_SPECULAR_INTENSITY,
+            specular_color: None,
             sheen: 0.0,
             sheen_roughness: default_sheen_rough(),
             sheen_color: None,
@@ -298,6 +338,9 @@ impl Default for Material3D {
             subsurface_color: None,
             bump_strength: 0.0,
             triplanar: false,
+            alpha_cutoff: None,
+            shadow_catcher: false,
+            unlit: false,
         }
     }
 }
@@ -313,6 +356,8 @@ pub enum Light3D {
         intensity: f32,
         #[serde(default = "default_true")]
         cast_shadow: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shadow_radius: Option<f32>,
     },
     Point {
         position: [f32; 3],
@@ -322,6 +367,8 @@ pub enum Light3D {
         intensity: f32,
         #[serde(default = "default_point_distance")]
         distance: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shadow_radius: Option<f32>,
     },
     Spot {
         position: [f32; 3],
@@ -334,12 +381,36 @@ pub enum Light3D {
         angle_deg: f32,
         #[serde(default = "default_spot_penumbra")]
         penumbra: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shadow_radius: Option<f32>,
     },
     Hemisphere {
         #[serde(default = "default_sky_color")]
         sky_color: String,
         #[serde(default = "default_ground_color")]
         ground_color: String,
+        #[serde(default = "default_hemi_intensity")]
+        intensity: f32,
+    },
+    /// Three.js `RectAreaLight`: analytical LTC rectangular studio softbox strip!
+    #[serde(alias = "rect", alias = "area")]
+    RectArea {
+        position: [f32; 3],
+        #[serde(default)]
+        target: [f32; 3],
+        #[serde(default = "default_rect_light_size")]
+        width: f32,
+        #[serde(default = "default_rect_light_size")]
+        height: f32,
+        #[serde(default = "default_white")]
+        color: String,
+        #[serde(default = "default_dir_intensity")]
+        intensity: f32,
+    },
+    /// Three.js `AmbientLight`: uniform omnidirectional fill.
+    Ambient {
+        #[serde(default = "default_white")]
+        color: String,
         #[serde(default = "default_hemi_intensity")]
         intensity: f32,
     },
@@ -380,6 +451,9 @@ pub struct PostFx3D {
     pub shadows: bool,
     #[serde(default = "default_shadow_map_size")]
     pub shadow_map_size: u16,
+    /// Contact-hardening PCSS (Percentage-Closer Soft Shadows) on directional shadow map.
+    #[serde(default)]
+    pub pcss_shadows: bool,
     /// Enable BVH raytraced soft area shadows across Directional, Point, and Spot lights!
     #[serde(default)]
     pub raytraced_shadows: bool,
@@ -419,6 +493,19 @@ pub struct PostFx3D {
     pub vignette: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dof: Option<Dof3DSpec>,
+    /// Radial RGB lens chromatic aberration (`0.0..=4.0` px edge shift).
+    #[serde(default)]
+    pub chromatic_aberration: f32,
+    /// Subtle luminance-weighted organic film grain (`0.0..=0.25`).
+    #[serde(default)]
+    pub film_grain: f32,
+    /// Fast post-process FXAA anti-aliasing when `ssaa == 1`.
+    #[serde(default)]
+    pub fxaa: bool,
+    /// Optional 3D film color-grade LUT preset from `photo_ops` (`obsidian_cinema`, `vermilion_warm`,
+    /// `arctic_cool`, `matte_film`, `high_contrast_bw`, `golden_hour`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_grade: Option<String>,
 }
 
 impl Default for PostFx3D {
@@ -427,6 +514,7 @@ impl Default for PostFx3D {
             ssaa: DEFAULT_SSAA,
             shadows: true,
             shadow_map_size: DEFAULT_SHADOW_MAP_SIZE,
+            pcss_shadows: false,
             raytraced_shadows: false,
             shadow_samples: default_shadow_samples(),
             raytraced_reflections: false,
@@ -444,6 +532,10 @@ impl Default for PostFx3D {
             exposure: DEFAULT_EXPOSURE,
             vignette: DEFAULT_VIGNETTE,
             dof: None,
+            chromatic_aberration: 0.0,
+            film_grain: 0.0,
+            fxaa: false,
+            color_grade: None,
         }
     }
 }
@@ -963,6 +1055,9 @@ pub struct Scene3DSpec {
     pub transparent_bg: bool,
     #[serde(default)]
     pub ground_grid: bool,
+    /// Auto-places an invisible Three.js `ShadowMaterial` shadow-catcher ground plane at `bounds_min.y`.
+    #[serde(default)]
+    pub shadow_catcher_ground: bool,
     #[serde(default)]
     pub post: PostFx3D,
 }
@@ -1064,6 +1159,7 @@ pub struct ResolvedMaterial3D {
     pub emissive: Vec3,
     pub opacity: f32,
     pub clearcoat: f32,
+    pub clearcoat_roughness: f32,
     pub rim_strength: f32,
     pub flat_shading: bool,
     pub double_sided: bool,
@@ -1074,6 +1170,11 @@ pub struct ResolvedMaterial3D {
     pub thickness: f32,
     pub attenuation_color: Vec3,
     pub attenuation_distance: f32,
+    pub dispersion: f32,
+    pub anisotropy: f32,
+    pub anisotropy_rotation_rad: f32,
+    pub specular_intensity: f32,
+    pub specular_color: Vec3,
     pub sheen: f32,
     pub sheen_roughness: f32,
     pub sheen_color: Vec3,
@@ -1084,6 +1185,15 @@ pub struct ResolvedMaterial3D {
     pub subsurface_color: Vec3,
     pub bump_strength: f32,
     pub triplanar: bool,
+    pub alpha_cutoff: Option<f32>,
+    pub shadow_catcher: bool,
+    pub unlit: bool,
+    pub base_color_map: Option<std::sync::Arc<Texture2D>>,
+    pub normal_map: Option<std::sync::Arc<Texture2D>>,
+    pub normal_scale: f32,
+    pub metallic_roughness_map: Option<std::sync::Arc<Texture2D>>,
+    pub emissive_map: Option<std::sync::Arc<Texture2D>>,
+    pub ao_map: Option<std::sync::Arc<Texture2D>>,
 }
 
 #[derive(Debug, Clone)]
@@ -1145,11 +1255,13 @@ pub(crate) enum ResolvedLight {
         dir_to_light: Vec3,
         color: Vec3,
         cast_shadow: bool,
+        shadow_radius: f32,
     },
     Point {
         pos: Vec3,
         color: Vec3,
         distance: f32,
+        shadow_radius: f32,
     },
     Spot {
         pos: Vec3,
@@ -1157,10 +1269,18 @@ pub(crate) enum ResolvedLight {
         color: Vec3,
         cos_outer: f32,
         cos_inner: f32,
+        shadow_radius: f32,
     },
     Hemisphere {
         sky: Vec3,
         ground: Vec3,
+    },
+    RectArea {
+        corners: [Vec3; 4],
+        color: Vec3,
+    },
+    Ambient {
+        color: Vec3,
     },
 }
 
@@ -1178,6 +1298,11 @@ fn resolve_material(mat: &Material3D, theme: &DocumentTheme) -> ResolvedMaterial
         .unwrap_or(Vec3::ZERO);
     let atten_c = mat
         .attenuation_color
+        .as_deref()
+        .map(|s| resolve_linear_rgb(s, theme, Vec3::ONE))
+        .unwrap_or(Vec3::ONE);
+    let spec_c = mat
+        .specular_color
         .as_deref()
         .map(|s| resolve_linear_rgb(s, theme, Vec3::ONE))
         .unwrap_or(Vec3::ONE);
@@ -1200,9 +1325,10 @@ fn resolve_material(mat: &Material3D, theme: &DocumentTheme) -> ResolvedMaterial
         emissive,
         opacity: mat.opacity.clamp(0.0, 1.0),
         clearcoat: mat.clearcoat.clamp(0.0, 1.0),
+        clearcoat_roughness: mat.clearcoat_roughness.clamp(0.02, 1.0),
         rim_strength: mat.rim_strength.clamp(0.0, 2.0),
         flat_shading: mat.flat_shading,
-        double_sided: mat.double_sided || mat.transmission > 0.01,
+        double_sided: mat.double_sided || mat.transmission > 0.01 || mat.shadow_catcher,
         texture: mat.texture,
         texture_scale: mat.texture_scale.clamp(0.1, 64.0),
         ior: mat.ior.clamp(1.0, 2.6),
@@ -1210,6 +1336,11 @@ fn resolve_material(mat: &Material3D, theme: &DocumentTheme) -> ResolvedMaterial
         thickness: mat.thickness.clamp(0.02, 20.0),
         attenuation_color: atten_c,
         attenuation_distance: mat.attenuation_distance.max(0.05),
+        dispersion: mat.dispersion.clamp(0.0, 5.0),
+        anisotropy: mat.anisotropy.clamp(-1.0, 1.0),
+        anisotropy_rotation_rad: mat.anisotropy_rotation_deg.to_radians(),
+        specular_intensity: mat.specular_intensity.clamp(0.0, 2.0),
+        specular_color: spec_c,
         sheen: mat.sheen.clamp(0.0, 1.0),
         sheen_roughness: mat.sheen_roughness.clamp(0.08, 1.0),
         sheen_color: sheen_c,
@@ -1220,6 +1351,15 @@ fn resolve_material(mat: &Material3D, theme: &DocumentTheme) -> ResolvedMaterial
         subsurface_color: sss_c,
         bump_strength: mat.bump_strength.clamp(0.0, 2.0),
         triplanar: mat.triplanar,
+        alpha_cutoff: mat.alpha_cutoff.map(|c| c.clamp(0.01, 0.99)),
+        shadow_catcher: mat.shadow_catcher,
+        unlit: mat.unlit,
+        base_color_map: None,
+        normal_map: None,
+        normal_scale: 1.0,
+        metallic_roughness_map: None,
+        emissive_map: None,
+        ao_map: None,
     }
 }
 
@@ -1324,6 +1464,40 @@ fn flatten_scene3d(
             vertices: floor_raw.vertices,
             indices: floor_raw.indices,
             material: floor_mat,
+        });
+    } else if spec.shadow_catcher_ground {
+        let floor_y = if bmin.y.is_finite() { bmin.y - 0.002 } else { 0.0 };
+        let extent = if bmin.x.is_finite() {
+            let span = bmax.sub(bmin);
+            span.x.max(span.z).max(2.0) * 4.0
+        } else {
+            10.0
+        };
+        let cx = if bmin.x.is_finite() { 0.5 * (bmin.x + bmax.x) } else { 0.0 };
+        let cz = if bmin.z.is_finite() { 0.5 * (bmin.z + bmax.z) } else { 0.0 };
+        let mut floor_raw = build_plane_mesh(extent, extent, 1);
+        for v in &mut floor_raw.vertices {
+            v.pos = v.pos.add(Vec3::new(cx, floor_y, cz));
+        }
+        total_verts += floor_raw.vertices.len();
+        total_tris += floor_raw.indices.len();
+        let mut catcher_mat = resolve_material(
+            &Material3D {
+                color: "#000000".into(),
+                opacity: 0.48,
+                shadow_catcher: true,
+                double_sided: true,
+                flat_shading: true,
+                ..Default::default()
+            },
+            theme,
+        );
+        catcher_mat.rim_strength = 0.0;
+        meshes.push(WorldMesh {
+            name: "studio_ground".into(),
+            vertices: floor_raw.vertices,
+            indices: floor_raw.indices,
+            material: catcher_mat,
         });
     }
 
@@ -1768,16 +1942,19 @@ fn resolve_lights(lights: &[Light3D], env: &PmremCubemap, theme: &DocumentTheme)
                 dir_to_light: env.sun_dir,
                 color: Vec3::new(2.6, 2.5, 2.35),
                 cast_shadow: true,
+                shadow_radius: 0.04,
             },
             ResolvedLight::Directional {
                 dir_to_light: Vec3::new(-0.75, 0.35, 0.45).normalize(),
                 color: Vec3::new(0.62, 0.76, 1.05),
                 cast_shadow: false,
+                shadow_radius: 0.04,
             },
             ResolvedLight::Directional {
                 dir_to_light: Vec3::new(-0.15, 0.48, -0.88).normalize(),
                 color: Vec3::new(1.05, 0.78, 0.66),
                 cast_shadow: false,
+                shadow_radius: 0.04,
             },
         ];
     }
@@ -1790,20 +1967,24 @@ fn resolve_lights(lights: &[Light3D], env: &PmremCubemap, theme: &DocumentTheme)
                 color,
                 intensity,
                 cast_shadow,
+                shadow_radius,
             } => ResolvedLight::Directional {
                 dir_to_light: Vec3::from_array(*direction).scale(-1.0).normalize(),
                 color: resolve_linear_rgb(color, theme, Vec3::ONE).scale(intensity.max(0.0)),
                 cast_shadow: *cast_shadow,
+                shadow_radius: shadow_radius.unwrap_or(0.04).clamp(0.0, 0.35),
             },
             Light3D::Point {
                 position,
                 color,
                 intensity,
                 distance,
+                shadow_radius,
             } => ResolvedLight::Point {
                 pos: Vec3::from_array(*position),
                 color: resolve_linear_rgb(color, theme, Vec3::ONE).scale(intensity.max(0.0)),
                 distance: distance.max(0.5),
+                shadow_radius: shadow_radius.unwrap_or(0.05).clamp(0.0, 0.35),
             },
             Light3D::Spot {
                 position,
@@ -1812,6 +1993,7 @@ fn resolve_lights(lights: &[Light3D], env: &PmremCubemap, theme: &DocumentTheme)
                 intensity,
                 angle_deg,
                 penumbra,
+                shadow_radius,
             } => {
                 let p = Vec3::from_array(*position);
                 let t = Vec3::from_array(*target);
@@ -1823,6 +2005,7 @@ fn resolve_lights(lights: &[Light3D], env: &PmremCubemap, theme: &DocumentTheme)
                     color: resolve_linear_rgb(color, theme, Vec3::ONE).scale(intensity.max(0.0)),
                     cos_outer: outer.cos(),
                     cos_inner: inner.cos(),
+                    shadow_radius: shadow_radius.unwrap_or(0.04).clamp(0.0, 0.35),
                 }
             }
             Light3D::Hemisphere {
@@ -1834,6 +2017,38 @@ fn resolve_lights(lights: &[Light3D], env: &PmremCubemap, theme: &DocumentTheme)
                     .scale(intensity.max(0.0)),
                 ground: resolve_linear_rgb(ground_color, theme, Vec3::new(0.1, 0.09, 0.09))
                     .scale(intensity.max(0.0)),
+            },
+            Light3D::RectArea {
+                position,
+                target,
+                width,
+                height,
+                color,
+                intensity,
+            } => {
+                let pos = Vec3::from_array(*position);
+                let tgt = Vec3::from_array(*target);
+                let fwd = tgt.sub(pos).normalize();
+                let ref_up = if fwd.y.abs() < 0.95 {
+                    Vec3::UP
+                } else {
+                    Vec3::new(1.0, 0.0, 0.0)
+                };
+                let right = fwd.cross(ref_up).normalize().scale(width.abs().max(0.05) * 0.5);
+                let up = right.normalize().cross(fwd).normalize().scale(height.abs().max(0.05) * 0.5);
+                let corners = [
+                    pos.sub(right).sub(up),
+                    pos.add(right).sub(up),
+                    pos.add(right).add(up),
+                    pos.sub(right).add(up),
+                ];
+                ResolvedLight::RectArea {
+                    corners,
+                    color: resolve_linear_rgb(color, theme, Vec3::ONE).scale(intensity.max(0.0)),
+                }
+            }
+            Light3D::Ambient { color, intensity } => ResolvedLight::Ambient {
+                color: resolve_linear_rgb(color, theme, Vec3::ONE).scale(intensity.max(0.0)),
             },
         })
         .collect()
@@ -2505,6 +2720,15 @@ fn default_roughness() -> f32 {
 }
 fn default_rim() -> f32 {
     DEFAULT_RIM_STRENGTH
+}
+fn default_clearcoat_rough() -> f32 {
+    DEFAULT_CLEARCOAT_ROUGHNESS
+}
+fn default_spec_intensity() -> f32 {
+    DEFAULT_SPECULAR_INTENSITY
+}
+fn default_rect_light_size() -> f32 {
+    2.5
 }
 fn default_tex_scale() -> f32 {
     DEFAULT_TEX_SCALE
@@ -3320,5 +3544,171 @@ boss = cyl(0.8, 1.5, seg=24) | on(base) | mat(color="#ea5829")
         for marker in ["FRONT (+Z)", "RIGHT (+X)", "TOP (+Y)", "ISOMETRIC", "W = 4.000", "Bracket Assembly"] {
             assert!(svg.contains(marker), "blueprint SVG missing `{marker}`");
         }
+    }
+
+    #[test]
+    fn threejs_p1_dfg_multiscatter_white_furnace_and_rgbe_hdr() {
+        // 1. White Furnace Test: Fdez-Agüera multi-scattering GGX preserves ~100% energy on rough metals!
+        let lut = DfgLut::global();
+        for &rough in &[0.1_f32, 0.4, 0.7, 0.95] {
+            let (spec_w, kd_w) = lut.eval_multiscatter_ibl(0.65, rough, Vec3::ONE);
+            assert!(
+                spec_w.x > 0.90 && spec_w.x <= 1.05,
+                "rough metal (r={rough}) failed multi-scatter White Furnace Test: spec={}",
+                spec_w.x
+            );
+            assert!(kd_w.x < 0.12);
+        }
+
+        // 2. Pure-Rust Radiance `.hdr` (RGBE) raw + RLE decode & 64x64 GGX PMREM bake
+        let mut hdr_bytes = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 8\n".to_vec();
+        // Write 4 RLE scanlines with bright warm sun radiance (e=132 => scale=2^-4, r=200 => ~12.5)
+        for _y in 0..4 {
+            hdr_bytes.extend_from_slice(&[2, 2, 0, 8]); // RLE marker + width=8
+            for ch_val in [200u8, 160u8, 120u8, 132u8] {
+                hdr_bytes.push(128 + 8); // run of 8 identical bytes
+                hdr_bytes.push(ch_val);
+            }
+        }
+        let decoded = EquirectHdr::decode_rgbe(&hdr_bytes).expect("RLE RGBE decode failed");
+        assert_eq!(decoded.width, 8);
+        assert_eq!(decoded.height, 4);
+        let sample = decoded.sample_dir(Vec3::UP);
+        assert!(sample.x > 10.0 && sample.x > sample.y && sample.y > sample.z);
+
+        // Encode base64 & bake into 64x64 PmremCubemap
+        const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut b64 = String::new();
+        for chunk in hdr_bytes.chunks(3) {
+            let b0 = u32::from(chunk[0]);
+            let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+            let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            b64.push(B64[((n >> 18) & 63) as usize] as char);
+            b64.push(B64[((n >> 12) & 63) as usize] as char);
+            b64.push(if chunk.len() > 1 { B64[((n >> 6) & 63) as usize] as char } else { '=' });
+            b64.push(if chunk.len() > 2 { B64[(n & 63) as usize] as char } else { '=' });
+        }
+        let pmrem = PmremCubemap::build(&Environment3DSpec {
+            hdr_base64: Some(b64),
+            background_blurriness: 0.4,
+            rotation_xyz_deg: Some([10.0, 30.0, 0.0]),
+            ..Default::default()
+        });
+        let spec = pmrem.sample_specular(Vec3::UP, 0.3);
+        let bg = pmrem.sample_background(Vec3::UP);
+        assert!(spec.x > 8.0 && bg.x > 8.0);
+    }
+
+    #[test]
+    fn threejs_p1_physical_brdf_ltc_rect_light_dispersion_and_shadow_catcher() {
+        let theme = resolve_theme(None);
+        let script = r##"
+hero = sphere(0.75, 20, 14) | at(-1.0, 1.0, 0) | mat(color="#e8c26b", metal=0.95, rough=0.35, aniso=0.85, aniso_rot=30, clearcoat=0.6, cc_rough=0.05)
+gem = icosphere(0.65, 2) | at(1.0, 1.0, 0) | mat(color="#ffffff", rough=0.06, trans=0.95, ior=2.2, dispersion=2.5, attenuation="#44aaff")
+wall = box(2.4, 1.2, 0.25) | at(0, 0.8, -1.5) | mat(color="#b8563c", secondary="#403a38", tex="brick", triplanar=true, rough=0.7)
+light("rect", pos=[0, 3.2, 2.4], target=[0, 0.8, 0], w=3.2, h=1.4, color="#fff4e6", intensity=4.5)
+light("dir", dir=[-0.3, -1.0, -0.4], color="#ffffff", intensity=2.2, shadow=true)
+shadow_catcher(true)
+env("studio", blur=0.25)
+post(tone_mapping="pbr_neutral", pcss=true, ca=1.0, grain=0.04, fxaa=true, grade="obsidian_cinema")
+"##;
+        let compiled = compile_zstudio_dsl(script, &std::collections::BTreeMap::new()).unwrap();
+        let mut spec = compiled.into_scene_spec(Scene3DSpec::default());
+        spec.transparent_bg = true;
+        spec.post.ssaa = 1;
+        assert!(spec.shadow_catcher_ground);
+        assert_eq!(spec.lights.len(), 2);
+
+        let (rgba, stats) = render_scene3d_to_rgba8(&spec, 160, 120, 0.0, theme).unwrap();
+        assert_eq!(stats.mesh_count, 4); // 3 shapes + auto shadow_catcher ground
+        // Verify both opaque shaded hero pixels AND transparent background pixels exist
+        let opaque_pixels = rgba.chunks_exact(4).filter(|p| p[3] > 240).count();
+        let transparent_pixels = rgba.chunks_exact(4).filter(|p| p[3] == 0).count();
+        let shadow_catcher_pixels = rgba.chunks_exact(4).filter(|p| p[3] > 5 && p[3] < 200).count();
+        assert!(opaque_pixels > 500, "expected lit scene pixels, got {opaque_pixels}");
+        assert!(transparent_pixels > 500, "expected transparent backdrop pixels");
+        assert!(
+            shadow_catcher_pixels > 10,
+            "expected translucent shadow-catcher floor pixels under hero objects, got {shadow_catcher_pixels}"
+        );
+    }
+
+    #[test]
+    fn threejs_p1_gltf_full_khr_extensions_and_tone_mappers() {
+        let theme = resolve_theme(None);
+        let spec = Scene3DSpec {
+            objects: vec![Object3D {
+                id: Some("diamond_aniso".into()),
+                geometry: Some(Primitive3D::Box {
+                    size: [1.0, 1.0, 1.0],
+                    bevel: 0.0,
+                }),
+                material: Material3D {
+                    color: "#ea5829".into(),
+                    metallic: 0.1,
+                    roughness: 0.18,
+                    clearcoat: 0.8,
+                    clearcoat_roughness: 0.04,
+                    transmission: 0.9,
+                    ior: 2.1,
+                    thickness: 0.8,
+                    attenuation_color: Some("#22aaff".into()),
+                    dispersion: 1.8,
+                    anisotropy: 0.75,
+                    anisotropy_rotation_deg: 45.0,
+                    specular_intensity: 0.85,
+                    specular_color: Some("#ffd0a0".into()),
+                    alpha_cutoff: Some(0.45),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let (glb, _) = export_scene3d_to_glb(&spec, 0.0, theme).unwrap();
+        let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+        let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
+        let exts = doc["extensionsUsed"]
+            .as_array()
+            .expect("extensionsUsed missing");
+        let ext_names: Vec<&str> = exts.iter().filter_map(|v| v.as_str()).collect();
+        for required in [
+            "KHR_materials_clearcoat",
+            "KHR_materials_transmission",
+            "KHR_materials_volume",
+            "KHR_materials_ior",
+            "KHR_materials_dispersion",
+            "KHR_materials_anisotropy",
+            "KHR_materials_specular",
+        ] {
+            assert!(
+                ext_names.contains(&required),
+                "GLB missing `{required}` in extensionsUsed: {ext_names:?}"
+            );
+        }
+
+        // Round-trip through pure-Rust GLB importer and verify every KHR field survived!
+        let parts = import_glb_scene_parts(&glb).unwrap();
+        let mat = parts[0].material.as_ref().expect("imported material missing");
+        assert!((mat.clearcoat_roughness - 0.04).abs() < 1e-3);
+        assert!((mat.dispersion - 1.8).abs() < 1e-3);
+        assert!((mat.anisotropy - 0.75).abs() < 1e-3);
+        assert!((mat.thickness - 0.8).abs() < 1e-3);
+        assert_eq!(mat.alpha_cutoff, Some(0.45));
+
+        // Verify Khronos PBR Neutral preserves vivid vermilion hue & AgX compresses bright HDR cleanly
+        let vermilion = Vec3::new(1.8, 0.25, 0.05);
+        let neutral = postfx::apply_tone_mapping(vermilion, ToneMapping3D::PbrNeutral);
+        assert!(
+            neutral.x > neutral.y && neutral.y > neutral.z && neutral.x <= 1.0,
+            "PBR Neutral should preserve R > G > B hue: {neutral:?}"
+        );
+        let agx_bright = postfx::apply_tone_mapping(Vec3::splat(10.0), ToneMapping3D::Agx);
+        assert!(
+            agx_bright.x > 0.75 && agx_bright.x <= 1.0,
+            "exact AgX should compress HDR 10.0 smoothly: {agx_bright:?}"
+        );
     }
 }

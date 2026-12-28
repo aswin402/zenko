@@ -62,6 +62,7 @@ struct Scene3DSnapshot {
     background_bottom: Option<String>,
     transparent_bg: bool,
     ground_grid: bool,
+    shadow_catcher_ground: bool,
     post: PostFx3D,
 }
 
@@ -80,6 +81,7 @@ impl Default for Scene3DSnapshot {
             background_bottom: None,
             transparent_bg: false,
             ground_grid: false,
+            shadow_catcher_ground: false,
             post: PostFx3D::default(),
         }
     }
@@ -157,6 +159,7 @@ impl TransactionalScene3D {
             background_bottom: self.state.background_bottom.clone(),
             transparent_bg: self.state.transparent_bg,
             ground_grid: self.state.ground_grid,
+            shadow_catcher_ground: self.state.shadow_catcher_ground,
             post: self.state.post.clone(),
         }
     }
@@ -274,6 +277,9 @@ impl TransactionalScene3D {
             }
             if let Some(g) = compiled.ground_grid {
                 self.state.ground_grid = g;
+            }
+            if let Some(sc) = compiled.shadow_catcher_ground {
+                self.state.shadow_catcher_ground = sc;
             }
             if let Some(p) = compiled.post {
                 self.state.post = p;

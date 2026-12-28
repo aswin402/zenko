@@ -115,7 +115,7 @@ impl Tool for ZStudioTool {
         let themes: Vec<&str> = DOCUMENT_THEMES.iter().map(|t| t.id).collect();
         let props: serde_json::Map<String, Value> = [
             ("action", json!({ "type": "string", "enum": ZSTUDIO_ACTIONS, "description": "Studio action: `list_templates`, `list_presets`, `list_recipes`, `render_template`, `render_recipe`, `render_html`, `create_diagram`, `create_svg`, `create_image`, `create_3d`, `edit_image`, `patch_project`, `render_storyboard`, `snapshot_frames`, `compare_renders`, `create_animation`, `create_video`, `edit_video`, `deck_to_video`, `website_to_video`, `brand_kit`, `synthesize_voice`, `analyze_audio`, or `analyze_reference`." })),
-            ("scene_3d", json!({ "type": "object", "description": "Pure-Rust multi-core tiled 3D PBR + SAH-BVH hybrid raytracing engine spec for `create_3d` (`objects`, `camera` [incl. `spline` Catmull-Rom flythrough], `view`: `iso|front|back|left|right|top|quad|custom`, `shading`: `pbr|path_trace|cel_toon|clay|normal|wireframe`, `environment`: `{preset: studio|daylight|sunset|overcast|night_neon|clean_white|void, intensity, rotation_deg, sun_elevation_deg, visible_background}`, `fog`: `{density, start, height_falloff, color}`, `lights`, `ground_grid`, `transparent_bg`, `post`: `{ssaa, shadows, raytraced_shadows, shadow_samples, raytraced_reflections, raytraced_ao, rtao_samples, path_trace_spp, denoise, ssao, bloom_strength, outline_width, tone_mapping: aces_filmic|agx|reinhard|linear, dof: {focus_distance, aperture, max_blur_px}}`). Primitives: `box`, `sphere`, `icosphere`, `cylinder`, `cone`, `capsule`, `torus`, `plane`, `extrude2d`, `lathe`, `tube`, `gear`, `text3d` (beveled OpenType 3D text), `sdf_tree` (organic IQ smooth-union/subtract/twist/bend/shell/mirror sculpted via Surface Nets), `boolean_csg` (exact hard-surface union/subtract/intersect), `import_mesh` (.glb/.obj/.stl). Physical materials support `metallic`, `roughness`, `clearcoat`, `transmission`, `ior`, `thickness`, `attenuation_color`, `sheen`, `iridescence`, `subsurface`, `bump_strength`, `triplanar`." })),
+            ("scene_3d", json!({ "type": "object", "description": "Pure-Rust multi-core tiled 3D PBR + SAH-BVH hybrid raytracing engine spec for `create_3d` (`objects`, `camera` [incl. `spline` Catmull-Rom flythrough], `view`: `iso|front|back|left|right|top|quad|custom`, `shading`: `pbr|path_trace|cel_toon|clay|normal|wireframe`, `environment`: `{preset: studio|daylight|sunset|overcast|night_neon|clean_white|void, intensity, rotation_deg, rotation_xyz_deg, sun_elevation_deg, visible_background, background_blurriness, background_intensity}`, `fog`, `lights` [incl. analytical LTC `rect_area`, `directional`, `point`, `spot`, `hemisphere`, `ambient`], `ground_grid`, `shadow_catcher_ground`, `transparent_bg`, `post`: `{ssaa, shadows, pcss_shadows, raytraced_shadows, raytraced_reflections, raytraced_ao, path_trace_spp, denoise, ssao, bloom_strength, outline_width, tone_mapping: aces_filmic|agx|pbr_neutral|reinhard|linear, chromatic_aberration, film_grain, fxaa, color_grade, dof}`). Physical materials support Fdez-Agüera multi-scattering GGX, `metallic`, `roughness`, `clearcoat`+`clearcoat_roughness`, `anisotropy`, `dispersion`, `specular_intensity`/`specular_color`, `transmission`/`ior`/`thickness`/`attenuation_color`, `sheen`, `iridescence`, `subsurface`, `alpha_cutoff`, `shadow_catcher`, `unlit`, `bump_strength`, `triplanar`, and procedural `fbm_noise`/`voronoi`/`brick`/`fabric`." })),
             ("objects", json!({ "type": "array", "items": { "type": "object" }, "description": "Top-level 3D `Object3D` array shorthand for `create_3d` (`geometry`, `material`, `position`, `pivot`, `rotation_deg`, `scale`, `spin_deg_per_sec`, `bob_amp`, `sway_deg`, `keyframes`, `loop_mode`, `pattern_linear`, `pattern_radial`, `children`)." })),
             ("script", json!({ "type": "string", "description": "Compact `ZStudio-Pipe` parametric 3D DSL for `create_3d` (5x-15x fewer tokens than JSON! Supports `def` macros, `[expr for i in range(n)]`, `loft`/`sweep`/`nurbs`/`thread`, `mirror(\"x\")`, relational `on(base)`/`align(axis,min|center|max,val)`, BVH4 exact CSG `union`/`cut`/`intersect`, CAD ops `bevel`/`shell`/`solidify`/`subsurf`/`extrude_faces`/`inset`/`deform`/`decimate`/`simplify`/`unwrap_uv`, `mat(...)`, `pivot`/`sway`/`kf`/`anim_part`, `env(...)`, `camera(...)`)." })),
             ("scene_id", json!({ "type": "string", "description": "Optional persistent CoW transactional 3D scene ID for stateful incremental `create_3d` editing (`tx: eval|observe|checkpoint|rollback|undo|reset|inspect`)." })),
@@ -133,7 +133,8 @@ impl Tool for ZStudioTool {
             ("part_animations", json!({ "type": "array", "items": { "type": "object" }, "description": "Named 3D part/node animation tracks for `create_3d` (animates imported `.glb` sub-meshes or named parts hierarchically with `target`, `match_mode`: `contains|exact|prefix|suffix`, `pivot`, `position`, `rotation_deg`, `sway_deg`, `sway_freq`, `bob_amp`, `spin_deg_per_sec`, `keyframes`, `loop_mode`; auto-exported to glTF `animations[]` and MP4/WebM/GIF)." })),
             ("environment", json!({ "type": "object", "description": "Procedural HDRI / PMREM sky & studio lighting for `create_3d` (`preset`: `studio|daylight|sunset|overcast|night_neon|clean_white|void`, `intensity`, `rotation_deg`, `sun_elevation_deg`, `sun_azimuth_deg`, `turbidity`, `visible_background`)." })),
             ("fog", json!({ "type": "object", "description": "Atmospheric distance/height fog for `create_3d` (`density`, `start`, `height_falloff`, `base_height`, `color`)." })),
-            ("import_mesh_path", json!({ "type": "string", "description": "Optional local workspace or `hub:` `.glb`, `.obj`, or `.stl` file path imported directly as an `Object3D` in `create_3d`." })),
+            ("import_mesh_path", json!({ "type": "string", "description": "Optional local workspace or `hub:` `.glb`, `.obj`, or `.stl` file path imported directly as an `Object3D` in `create_3d` (including embedded `.glb` PBR image textures & normal maps)." })),
+            ("hdr_path", json!({ "type": "string", "description": "Optional local workspace or `hub:` Radiance `.hdr` (RGBE) equirectangular HDRI file baked into Zenko's 64x64 GGX PMREM cubemap for `create_3d`." })),
             ("camera", json!({ "type": "object", "description": "2D virtual camera (`pan_x`, `pan_y`, `zoom`, `rotation_deg`, `shake_amp`, `shake_freq`) for scenes/videos, or 3D camera (`projection`, `fov_deg`, `position`, `target`, `orbit_yaw_deg`, `orbit_pitch_deg`, `dolly`, `turntable_deg_per_sec`, `spline`) for `create_3d`." })),
             ("view", json!({ "type": "string", "enum": ["iso", "front", "back", "left", "right", "top", "quad", "custom"], "description": "Camera view preset for `create_3d` (`quad` renders a Sculta-style 4-view studio contact sheet)." })),
             ("shading", json!({ "type": "string", "enum": ["pbr", "path_trace", "cel_toon", "clay", "normal", "wireframe"], "description": "Shading pipeline for `create_3d` (`pbr` tiled Cook-Torrance GGX + PMREM IBL + optional hybrid BVH rays, `path_trace` 2-bounce Monte Carlo GI + À-trous denoiser, `cel_toon` cartoon+ink outlines, `clay`, `normal`, `wireframe`)." })),
@@ -5038,6 +5039,7 @@ async fn handle_create_3d(
             "background_bottom",
             "transparent_bg",
             "ground_grid",
+            "shadow_catcher_ground",
             "post",
         ] {
             if let Some(v) = args.get(key) {
@@ -5054,6 +5056,31 @@ async fn handle_create_3d(
             "Provide `script` (ZStudio-Pipe DSL), `objects: [...]`, or `import_mesh_path`.",
         )
     })?;
+
+    // Optional local workspace/`hub:` Radiance `.hdr` (RGBE) equirectangular HDRI file!
+    if let Some(raw_hdr) = args
+        .get("hdr_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let resolved_hdr = resolve_readable_path_for_session(
+            &ctx.workspace_dir,
+            &ctx.hub_dir,
+            &ctx.data_dir,
+            &ctx.session_id,
+            raw_hdr,
+            true,
+        )
+        .map_err(|e| {
+            ZStudioError::invalid_arg(
+                format!("`hdr_path` rejected: {e}"),
+                "Use a valid relative workspace or `hub:` path to a `.hdr` (Radiance RGBE) file.",
+            )
+        })?;
+        let hdr_bytes = tokio::fs::read(&resolved_hdr).await?;
+        spec.environment.hdr_base64 = Some(encode_base64_minimal(&hdr_bytes));
+    }
 
     // Optional direct workspace/`hub:` `.glb`/`.obj`/`.stl` file import into the 3D scene!
     if let Some(raw_import) = args

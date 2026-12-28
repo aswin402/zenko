@@ -1,13 +1,29 @@
-//! Cinematic Screen-Space Post-Processing Pipeline for ZStudio 3D:
+//! Cinematic Screen-Space Post-Processing Pipeline for ZStudio 3D (Three.js r180+ Parity):
 //! - À-trous Edge-Preserving Wavelet Denoiser (normal + depth + luminance guided)
+//! - Horizon-Based GTAO (Ground Truth Ambient Occlusion) + Depth/Normal Bilateral Blur
 //! - Exponential Distance & Height Atmospheric Fog (`Fog3DSpec`)
 //! - Physical Depth-of-Field Bokeh (`Dof3DSpec` via 12-tap Vogel disk + CoC)
-//! - SSAO-lite contact shading, Silhouette Ink Outlines, HDR Bloom, ACES/AgX/Reinhard/Linear
-//!   tone mapping, Vignette, and 2x2 SSAA downsample.
+//! - 5-Mip Dual-Kawase / `UnrealBloomPass` Progressive HDR Bloom with Soft Threshold Knee
+//! - Radial Lens Chromatic Aberration, Silhouette Ink Outlines, Fast Luma FXAA
+//! - Exact Khronos PBR Neutral & Troy Sobotka AgX Tone Mapping, IGN 8-bit Triangular Dithering,
+//!   Luminance-Weighted Film Grain, Vignette, 3D LUT Color Grading (`photo_ops`), and 2x2 SSAA.
 
-use super::constants::{ATROUS_KERNEL_3X3, ATROUS_STEP_SIZES, DOF_DISK_TAPS, SSAO_SPIRAL_TAPS};
+use super::constants::{
+    AGX_INSET_MATRIX, AGX_MAX_EV, AGX_MIN_EV, AGX_OUTSET_MATRIX, ATROUS_KERNEL_3X3,
+    ATROUS_STEP_SIZES, DOF_DISK_TAPS, GTAO_DIRECTIONS,
+};
 use super::math::{Vec3, linear_to_srgb_u8};
 use super::{Dof3DSpec, Fog3DSpec, ResolvedCamera, ToneMapping3D};
+use crate::photo_ops::{PhotoOp, RgbaImage, apply_photo_pipeline};
+use std::f32::consts::TAU;
+
+/// Interleaved Gradient Noise (Jimenez 2014) in `[0, 1)` — blue-noise-like zero-pattern dither.
+#[inline]
+pub fn interleaved_gradient_noise(x: usize, y: usize) -> f32 {
+    let fx = x as f32;
+    let fy = y as f32;
+    (52.982_918 * ((0.067_110_56 * fx + 0.005_837_15 * fy).fract())).fract()
+}
 
 /// 3-pass À-trous edge-preserving wavelet denoiser (step sizes 1, 2, 4) keeping geometry edges crisp.
 pub fn apply_atrous_denoise(
@@ -76,6 +92,128 @@ pub fn apply_atrous_denoise(
 fn linearize_depth(z_buf: f32, near: f32, far: f32) -> f32 {
     let ndc_z = z_buf * 2.0 - 1.0;
     (2.0 * near * far) / (far + near - ndc_z * (far - near)).max(1e-4)
+}
+
+/// Horizon-Based Ground Truth Ambient Occlusion (GTAO, Jimenez 2016) + 3x3 Bilateral Edge Blur.
+/// Normal-oriented view-space depth marching replaces raw depth-delta SSAO-lite with crisp,
+/// noise-free contact & crevice darkening.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_gtao(
+    hdr: &mut [Vec3],
+    depth: &[f32],
+    nbuf: &[Vec3],
+    w: usize,
+    h: usize,
+    cam: &ResolvedCamera,
+    strength: f32,
+) {
+    if w < 8 || h < 8 || strength <= 1e-3 {
+        return;
+    }
+    let wi = w as i32;
+    let hi = h as i32;
+    let mut lin_z = vec![0.0_f32; w * h];
+    for i in 0..(w * h) {
+        lin_z[i] = if depth[i] >= 0.9999 {
+            cam.far
+        } else {
+            linearize_depth(depth[i], cam.near, cam.far)
+        };
+    }
+
+    let world_radius = (cam.target_distance * 0.14).clamp(0.08, 2.5);
+    let focal_px = (h as f32) / (2.0 * cam.tan_half_fov.max(0.1));
+    let mut raw_ao = vec![1.0_f32; w * h];
+
+    for y in 0..h {
+        let row = y * w;
+        let fy = (y as f32 + 0.5) / (h as f32);
+        for x in 0..w {
+            let idx = row + x;
+            if depth[idx] >= 0.9999 {
+                continue;
+            }
+            let z0 = lin_z[idx];
+            let n0 = nbuf[idx];
+            let fx = (x as f32 + 0.5) / (w as f32);
+            let ray0 = cam.pixel_ray_dir(fx, fy);
+            let p0 = cam.eye.add(ray0.scale(z0));
+
+            let rad_px = ((world_radius * focal_px) / z0.max(0.1)).clamp(3.0, 20.0);
+            let rot = interleaved_gradient_noise(x, y) * TAU;
+            let (sr, cr) = rot.sin_cos();
+
+            let mut occ_sum = 0.0_f32;
+            for &(dx, dy) in &GTAO_DIRECTIONS {
+                let rdx = dx * cr - dy * sr;
+                let rdy = dx * sr + dy * cr;
+                let mut max_sin = 0.0_f32;
+                for step in 1..=2 {
+                    let frac = (step as f32) * 0.5;
+                    let sx = (x as f32 + rdx * rad_px * frac).round() as i32;
+                    let sy = (y as f32 + rdy * rad_px * frac).round() as i32;
+                    let cx = sx.clamp(0, wi - 1) as usize;
+                    let cy = sy.clamp(0, hi - 1) as usize;
+                    let sidx = cy * w + cx;
+                    if depth[sidx] >= 0.9999 {
+                        continue;
+                    }
+                    let zs = lin_z[sidx];
+                    let sfx = (cx as f32 + 0.5) / (w as f32);
+                    let sfy = (cy as f32 + 0.5) / (h as f32);
+                    let ps = cam.eye.add(cam.pixel_ray_dir(sfx, sfy).scale(zs));
+                    let v = ps.sub(p0);
+                    let dist2 = v.len_sq();
+                    if dist2 > 1e-6 && dist2 < world_radius * world_radius * 2.25 {
+                        let dist = dist2.sqrt();
+                        let ndotv = n0.dot(v) / dist;
+                        let falloff = (1.0 - (dist / (world_radius * 1.5)).clamp(0.0, 1.0)).powi(2);
+                        let horizon = (ndotv - 0.12).max(0.0) * falloff;
+                        if horizon > max_sin {
+                            max_sin = horizon;
+                        }
+                    }
+                }
+                occ_sum += max_sin;
+            }
+            let avg_occ = (occ_sum / (GTAO_DIRECTIONS.len() as f32)).clamp(0.0, 1.0);
+            raw_ao[idx] = (1.0 - avg_occ * strength * 1.15).clamp(0.28, 1.0);
+        }
+    }
+
+    // 3x3 depth + normal guided bilateral blur to eliminate rotational dithering noise cleanly
+    for y in 0..h {
+        let row = y * w;
+        for x in 0..w {
+            let idx = row + x;
+            let d0 = depth[idx];
+            if d0 >= 0.9999 {
+                continue;
+            }
+            let n0 = nbuf[idx];
+            let mut sum = 0.0_f32;
+            let mut wsum = 0.0_f32;
+            for ky in -1..=1 {
+                let sy = (y as i32 + ky).clamp(0, hi - 1) as usize;
+                let srow = sy * w;
+                let wy = ATROUS_KERNEL_3X3[(ky + 1) as usize];
+                for kx in -1..=1 {
+                    let sx = (x as i32 + kx).clamp(0, wi - 1) as usize;
+                    let sidx = srow + sx;
+                    if depth[sidx] >= 0.9999 {
+                        continue;
+                    }
+                    let wd = (-((d0 - depth[sidx]).abs() * 120.0)).exp();
+                    let wn = n0.dot(nbuf[sidx]).max(0.0).powi(4);
+                    let wt = wy * ATROUS_KERNEL_3X3[(kx + 1) as usize] * wd * wn;
+                    sum += raw_ao[sidx] * wt;
+                    wsum += wt;
+                }
+            }
+            let ao = if wsum > 1e-5 { sum / wsum } else { raw_ao[idx] };
+            hdr[idx] = hdr[idx].scale(ao);
+        }
+    }
 }
 
 /// Exponential distance + altitude atmospheric fog.
@@ -167,7 +305,6 @@ pub fn apply_depth_of_field(
                 let cx = sx.clamp(0, wi - 1) as usize;
                 let cy = sy.clamp(0, hi - 1) as usize;
                 let sidx = cy * w + cx;
-                // Prevent sharp foreground edges from leaking onto distant bokeh background
                 let sample_r = coc[sidx];
                 let weight = if depth[sidx] < d0 - 0.004 && sample_r < r * 0.5 {
                     0.12
@@ -178,31 +315,6 @@ pub fn apply_depth_of_field(
                 wsum += weight;
             }
             hdr[idx] = acc.scale(1.0 / wsum);
-        }
-    }
-}
-
-pub fn apply_ssao_lite(hdr: &mut [Vec3], depth: &[f32], w: usize, h: usize, strength: f32) {
-    let wi = w as i32;
-    let hi = h as i32;
-    for y in 0..h {
-        let row = y * w;
-        for x in 0..w {
-            let d0 = depth[row + x];
-            if d0 >= 0.9999 {
-                continue;
-            }
-            let mut occ = 0.0_f32;
-            for &(ox, oy) in &SSAO_SPIRAL_TAPS {
-                let sx = (x as i32 + ox).clamp(0, wi - 1) as usize;
-                let sy = (y as i32 + oy).clamp(0, hi - 1) as usize;
-                let diff = d0 - depth[sy * w + sx];
-                if diff > 0.0005 && diff < 0.035 {
-                    occ += 1.0;
-                }
-            }
-            let factor = 1.0 - (occ / (SSAO_SPIRAL_TAPS.len() as f32)) * strength * 0.58;
-            hdr[row + x] = hdr[row + x].scale(factor.clamp(0.45, 1.0));
         }
     }
 }
@@ -260,79 +372,189 @@ pub fn apply_silhouette_outline(
     }
 }
 
-pub fn apply_hdr_bloom(hdr: &mut [Vec3], w: usize, h: usize, threshold: f32, strength: f32) {
-    if w < 8 || h < 8 {
+// ============================================================================
+// Multi-Mip Dual-Kawase / `UnrealBloomPass` Progressive HDR Bloom
+// ============================================================================
+
+#[inline]
+fn sample_hdr_bilinear(buf: &[Vec3], bw: usize, bh: usize, fx: f32, fy: f32) -> Vec3 {
+    let u = fx.clamp(0.0, (bw.saturating_sub(1)) as f32);
+    let v = fy.clamp(0.0, (bh.saturating_sub(1)) as f32);
+    let x0 = u.floor() as usize;
+    let y0 = v.floor() as usize;
+    let x1 = (x0 + 1).min(bw - 1);
+    let y1 = (y0 + 1).min(bh - 1);
+    let tx = u - (x0 as f32);
+    let ty = v - (y0 as f32);
+    let c00 = buf[y0 * bw + x0];
+    let c10 = buf[y0 * bw + x1];
+    let c01 = buf[y1 * bw + x0];
+    let c11 = buf[y1 * bw + x1];
+    c00.lerp(c10, tx).lerp(c01.lerp(c11, tx), ty)
+}
+
+fn kawase_downsample(src: &[Vec3], sw: usize, sh: usize) -> (Vec<Vec3>, usize, usize) {
+    let dw = (sw / 2).max(2);
+    let dh = (sh / 2).max(2);
+    let mut dst = vec![Vec3::ZERO; dw * dh];
+    for y in 0..dh {
+        let cy = (y as f32 + 0.5) * (sh as f32) / (dh as f32) - 0.5;
+        let row = y * dw;
+        for x in 0..dw {
+            let cx = (x as f32 + 0.5) * (sw as f32) / (dw as f32) - 0.5;
+            let c = sample_hdr_bilinear(src, sw, sh, cx, cy).scale(0.5);
+            let tl = sample_hdr_bilinear(src, sw, sh, cx - 1.0, cy - 1.0);
+            let tr = sample_hdr_bilinear(src, sw, sh, cx + 1.0, cy - 1.0);
+            let bl = sample_hdr_bilinear(src, sw, sh, cx - 1.0, cy + 1.0);
+            let br = sample_hdr_bilinear(src, sw, sh, cx + 1.0, cy + 1.0);
+            dst[row + x] = c.add(tl.add(tr).add(bl).add(br).scale(0.125));
+        }
+    }
+    (dst, dw, dh)
+}
+
+fn kawase_upsample_add(dst: &mut [Vec3], dw: usize, dh: usize, src: &[Vec3], sw: usize, sh: usize, weight: f32) {
+    for y in 0..dh {
+        let cy = (y as f32 + 0.5) * (sh as f32) / (dh as f32) - 0.5;
+        let row = y * dw;
+        for x in 0..dw {
+            let cx = (x as f32 + 0.5) * (sw as f32) / (dw as f32) - 0.5;
+            // 9-tap tent filter (Call of Duty: Advanced Warfare / Unreal Engine bloom)
+            let c = sample_hdr_bilinear(src, sw, sh, cx, cy).scale(4.0);
+            let card = sample_hdr_bilinear(src, sw, sh, cx - 1.0, cy)
+                .add(sample_hdr_bilinear(src, sw, sh, cx + 1.0, cy))
+                .add(sample_hdr_bilinear(src, sw, sh, cx, cy - 1.0))
+                .add(sample_hdr_bilinear(src, sw, sh, cx, cy + 1.0))
+                .scale(2.0);
+            let diag = sample_hdr_bilinear(src, sw, sh, cx - 1.0, cy - 1.0)
+                .add(sample_hdr_bilinear(src, sw, sh, cx + 1.0, cy - 1.0))
+                .add(sample_hdr_bilinear(src, sw, sh, cx - 1.0, cy + 1.0))
+                .add(sample_hdr_bilinear(src, sw, sh, cx + 1.0, cy + 1.0));
+            let blur = c.add(card).add(diag).scale(1.0 / 16.0);
+            dst[row + x] = dst[row + x].add(blur.scale(weight));
+        }
+    }
+}
+
+/// 4-level progressive Dual-Kawase / `UnrealBloomPass` HDR bloom with smooth quadratic threshold knee.
+pub fn apply_dual_kawase_bloom(hdr: &mut [Vec3], w: usize, h: usize, threshold: f32, strength: f32) {
+    if w < 16 || h < 16 || strength <= 1e-3 {
         return;
     }
-    let bw = (w / 4).max(2);
-    let bh = (h / 4).max(2);
-    let mut bright = vec![Vec3::ZERO; bw * bh];
-    for by in 0..bh {
-        for bx in 0..bw {
-            let mut acc = Vec3::ZERO;
-            for dy in 0..4 {
-                let sy = (by * 4 + dy).min(h - 1);
-                for dx in 0..4 {
-                    let sx = (bx * 4 + dx).min(w - 1);
-                    let c = hdr[sy * w + sx];
-                    let lum = c.luminance();
-                    if lum > threshold {
-                        acc = acc.add(c.scale((lum - threshold) / lum.max(1e-4)));
-                    }
-                }
-            }
-            bright[by * bw + bx] = acc.scale(1.0 / 16.0);
-        }
-    }
+    let knee = (threshold * 0.5).max(0.05);
+    let m0w = (w / 2).max(4);
+    let m0h = (h / 2).max(4);
+    let mut mip0 = vec![Vec3::ZERO; m0w * m0h];
 
-    let mut tmp = vec![Vec3::ZERO; bw * bh];
-    for _ in 0..2 {
-        for y in 0..bh {
-            let row = y * bw;
-            for x in 0..bw {
-                let mut acc = Vec3::ZERO;
-                for k in -2_i32..=2 {
-                    let sx = (x as i32 + k).clamp(0, bw as i32 - 1) as usize;
-                    acc = acc.add(bright[row + sx]);
-                }
-                tmp[row + x] = acc.scale(0.2);
-            }
-        }
-        for y in 0..bh {
-            for x in 0..bw {
-                let mut acc = Vec3::ZERO;
-                for k in -2_i32..=2 {
-                    let sy = (y as i32 + k).clamp(0, bh as i32 - 1) as usize;
-                    acc = acc.add(tmp[sy * bw + x]);
-                }
-                bright[y * bw + x] = acc.scale(0.2);
+    for y in 0..m0h {
+        let sy0 = (y * 2).min(h - 1);
+        let sy1 = (sy0 + 1).min(h - 1);
+        let row = y * m0w;
+        for x in 0..m0w {
+            let sx0 = (x * 2).min(w - 1);
+            let sx1 = (sx0 + 1).min(w - 1);
+            let avg = hdr[sy0 * w + sx0]
+                .add(hdr[sy0 * w + sx1])
+                .add(hdr[sy1 * w + sx0])
+                .add(hdr[sy1 * w + sx1])
+                .scale(0.25);
+            let br = avg.x.max(avg.y).max(avg.z);
+            let soft = (br - threshold + knee).clamp(0.0, 2.0 * knee);
+            let soft_contrib = (soft * soft) / (4.0 * knee + 1e-5);
+            let contrib = (br - threshold).max(soft_contrib);
+            if contrib > 1e-5 && br > 1e-5 {
+                mip0[row + x] = avg.scale(contrib / br);
             }
         }
     }
 
+    let mut pyramid: Vec<(Vec<Vec3>, usize, usize)> = Vec::with_capacity(4);
+    pyramid.push((mip0, m0w, m0h));
+    for _ in 0..3 {
+        let (prev, pw, ph) = &pyramid[pyramid.len() - 1];
+        if *pw <= 4 || *ph <= 4 {
+            break;
+        }
+        let next = kawase_downsample(prev, *pw, *ph);
+        pyramid.push(next);
+    }
+
+    for lvl in (1..pyramid.len()).rev() {
+        let (src_buf, sw, sh) = pyramid[lvl].clone();
+        let (dst_buf, dw, dh) = &mut pyramid[lvl - 1];
+        kawase_upsample_add(dst_buf, *dw, *dh, &src_buf, sw, sh, 0.82);
+    }
+
+    let (top_buf, tw, th) = &pyramid[0];
+    let scale = strength * 0.45;
     for y in 0..h {
-        let fy = (y as f32 + 0.5) * (bh as f32) / (h as f32) - 0.5;
-        let y0 = (fy.floor() as i32).clamp(0, bh as i32 - 1) as usize;
-        let y1 = (y0 + 1).min(bh - 1);
-        let ty = (fy - fy.floor()).clamp(0.0, 1.0);
+        let fy = (y as f32 + 0.5) * (*th as f32) / (h as f32) - 0.5;
         let row = y * w;
         for x in 0..w {
-            let fx = (x as f32 + 0.5) * (bw as f32) / (w as f32) - 0.5;
-            let x0 = (fx.floor() as i32).clamp(0, bw as i32 - 1) as usize;
-            let x1 = (x0 + 1).min(bw - 1);
-            let tx = (fx - fx.floor()).clamp(0.0, 1.0);
-            let top = bright[y0 * bw + x0].lerp(bright[y0 * bw + x1], tx);
-            let bot = bright[y1 * bw + x0].lerp(bright[y1 * bw + x1], tx);
-            hdr[row + x] = hdr[row + x].add(top.lerp(bot, ty).scale(strength));
+            let fx = (x as f32 + 0.5) * (*tw as f32) / (w as f32) - 0.5;
+            let glow = sample_hdr_bilinear(top_buf, *tw, *th, fx, fy);
+            hdr[row + x] = hdr[row + x].add(glow.scale(scale));
         }
     }
+}
+
+/// Radial RGB lens chromatic aberration (`amount_px` edge shift in pixels).
+pub fn apply_chromatic_aberration(hdr: &mut [Vec3], w: usize, h: usize, amount_px: f32) {
+    let amt = amount_px.clamp(0.0, 6.0);
+    if w < 16 || h < 16 || amt <= 1e-3 {
+        return;
+    }
+    let src = hdr.to_vec();
+    let cx = (w as f32) * 0.5;
+    let cy = (h as f32) * 0.5;
+    let inv_cx = 1.0 / cx.max(1.0);
+    let inv_cy = 1.0 / cy.max(1.0);
+    for y in 0..h {
+        let ny = (y as f32 - cy) * inv_cy;
+        let row = y * w;
+        for x in 0..w {
+            let nx = (x as f32 - cx) * inv_cx;
+            let r2 = nx * nx + ny * ny;
+            let dx = nx * r2 * amt;
+            let dy = ny * r2 * amt;
+            let r = sample_hdr_bilinear(&src, w, h, x as f32 + dx, y as f32 + dy).x;
+            let g = src[row + x].y;
+            let b = sample_hdr_bilinear(&src, w, h, x as f32 - dx, y as f32 - dy).z;
+            hdr[row + x] = Vec3::new(r, g, b);
+        }
+    }
+}
+
+// ============================================================================
+// Exact Tone Mappers: Khronos PBR Neutral, Troy Sobotka AgX, ACES, Reinhard, Linear
+// ============================================================================
+
+#[inline]
+fn mul_mat3_vec3(m: &[[f32; 3]; 3], v: Vec3) -> Vec3 {
+    Vec3::new(
+        m[0][0] * v.x + m[0][1] * v.y + m[0][2] * v.z,
+        m[1][0] * v.x + m[1][1] * v.y + m[1][2] * v.z,
+        m[2][0] * v.x + m[2][1] * v.y + m[2][2] * v.z,
+    )
+}
+
+#[inline]
+fn agx_contrast_poly(x: f32) -> f32 {
+    let x2 = x * x;
+    let x4 = x2 * x2;
+    (15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x
+        - 0.00232)
+        .clamp(0.0, 1.0)
 }
 
 #[inline]
 pub fn apply_tone_mapping(c: Vec3, mode: ToneMapping3D) -> Vec3 {
     match mode {
         ToneMapping3D::Linear => c.clamp01(),
-        ToneMapping3D::Reinhard => Vec3::new(c.x / (1.0 + c.x), c.y / (1.0 + c.y), c.z / (1.0 + c.z)),
+        ToneMapping3D::Reinhard => {
+            let r = c.max(Vec3::ZERO);
+            Vec3::new(r.x / (1.0 + r.x), r.y / (1.0 + r.y), r.z / (1.0 + r.z))
+        }
         ToneMapping3D::AcesFilmic => {
             let aces = |x: f32| -> f32 {
                 let x = x.max(0.0);
@@ -340,18 +562,95 @@ pub fn apply_tone_mapping(c: Vec3, mode: ToneMapping3D) -> Vec3 {
             };
             Vec3::new(aces(c.x), aces(c.y), aces(c.z))
         }
-        ToneMapping3D::Agx => {
-            let agx_ch = |x: f32| -> f32 {
-                let v = (x.max(0.0) + 1e-6).ln() * 0.14 + 0.62;
-                let t = v.clamp(0.0, 1.0);
-                (t * t * (3.0 - 2.0 * t)).clamp(0.0, 1.0)
+        ToneMapping3D::PbrNeutral => {
+            // Exact Khronos PBR Neutral Tone Mapping specification (Three.js `NeutralToneMapping`)
+            const START_COMPRESSION: f32 = 0.8 - 0.04;
+            const DESATURATION: f32 = 0.15;
+            let mut col = c.max(Vec3::ZERO);
+            let x = col.x.min(col.y).min(col.z);
+            let offset = if x < 0.08 {
+                x - 6.25 * x * x
+            } else {
+                0.04
             };
-            let m = Vec3::new(
-                0.8425 * c.x + 0.0784 * c.y + 0.0792 * c.z,
-                0.0423 * c.x + 0.8785 * c.y + 0.0792 * c.z,
-                0.0424 * c.x + 0.0784 * c.y + 0.8791 * c.z,
-            );
-            Vec3::new(agx_ch(m.x), agx_ch(m.y), agx_ch(m.z))
+            col = col.sub(Vec3::splat(offset)).max(Vec3::ZERO);
+            let peak = col.x.max(col.y).max(col.z);
+            if peak < START_COMPRESSION {
+                return col.clamp01();
+            }
+            let d = 1.0 - START_COMPRESSION;
+            let new_peak = 1.0 - (d * d) / (peak + d - START_COMPRESSION);
+            col = col.scale(new_peak / peak.max(1e-6));
+            let g = 1.0 - 1.0 / (DESATURATION * (peak - new_peak) + 1.0);
+            col.lerp(Vec3::splat(new_peak), g).clamp01()
+        }
+        ToneMapping3D::Agx => {
+            // Exact Troy Sobotka AgX (Blender 4.0+ & Three.js `AgXToneMapping`)
+            let inset = mul_mat3_vec3(&AGX_INSET_MATRIX, c.max(Vec3::ZERO));
+            let span = AGX_MAX_EV - AGX_MIN_EV;
+            let encode = |v: f32| -> f32 {
+                let lv = (v.max(1e-10).log2() - AGX_MIN_EV) / span;
+                agx_contrast_poly(lv.clamp(0.0, 1.0))
+            };
+            let curved = Vec3::new(encode(inset.x), encode(inset.y), encode(inset.z));
+            let outset = mul_mat3_vec3(&AGX_OUTSET_MATRIX, curved).clamp01();
+            // Convert AgX display-encoded sRGB curve back into linear so downstream sRGB encode is exact
+            Vec3::new(outset.x.powf(2.2), outset.y.powf(2.2), outset.z.powf(2.2))
+        }
+    }
+}
+
+/// Fast luma-contrast FXAA post anti-aliasing on RGBA8 sRGB buffers when `eff_ssaa == 1`.
+pub fn apply_fxaa_rgba8(rgba: &mut [u8], w: usize, h: usize) {
+    if w < 8 || h < 8 {
+        return;
+    }
+    let src = rgba.to_vec();
+    let luma = |x: usize, y: usize| -> f32 {
+        let o = (y * w + x) * 4;
+        0.299 * f32::from(src[o]) + 0.587 * f32::from(src[o + 1]) + 0.114 * f32::from(src[o + 2])
+    };
+    for y in 1..(h - 1) {
+        for x in 1..(w - 1) {
+            let l_m = luma(x, y);
+            let l_n = luma(x, y - 1);
+            let l_s = luma(x, y + 1);
+            let l_w = luma(x - 1, y);
+            let l_e = luma(x + 1, y);
+            let l_min = l_m.min(l_n).min(l_s).min(l_w).min(l_e);
+            let l_max = l_m.max(l_n).max(l_s).max(l_w).max(l_e);
+            let range = l_max - l_min;
+            if range < (l_max * 0.125).max(12.0) {
+                continue;
+            }
+            let l_nw = luma(x - 1, y - 1);
+            let l_ne = luma(x + 1, y - 1);
+            let l_sw = luma(x - 1, y + 1);
+            let l_se = luma(x + 1, y + 1);
+            let horiz = ((l_nw + l_ne) - 2.0 * l_n).abs()
+                + 2.0 * ((l_w + l_e) - 2.0 * l_m).abs()
+                + ((l_sw + l_se) - 2.0 * l_s).abs();
+            let vert = ((l_nw + l_sw) - 2.0 * l_w).abs()
+                + 2.0 * ((l_n + l_s) - 2.0 * l_m).abs()
+                + ((l_ne + l_se) - 2.0 * l_e).abs();
+            let (nx, ny) = if horiz >= vert {
+                if (l_n - l_m).abs() > (l_s - l_m).abs() {
+                    (x, y - 1)
+                } else {
+                    (x, y + 1)
+                }
+            } else if (l_w - l_m).abs() > (l_e - l_m).abs() {
+                (x - 1, y)
+            } else {
+                (x + 1, y)
+            };
+            let blend = ((range / 255.0) * 0.75).clamp(0.15, 0.55);
+            let o0 = (y * w + x) * 4;
+            let o1 = (ny * w + nx) * 4;
+            for c in 0..3 {
+                let v = f32::from(src[o0 + c]) * (1.0 - blend) + f32::from(src[o1 + c]) * blend;
+                rgba[o0 + c] = v.round().clamp(0.0, 255.0) as u8;
+            }
         }
     }
 }
@@ -365,12 +664,16 @@ pub fn tonemap_and_downsample_rgba8(
     eff_ssaa: usize,
     exposure: f32,
     vignette: f32,
+    film_grain: f32,
     tone_mapping: ToneMapping3D,
     transparent_bg: bool,
+    color_grade: Option<&str>,
+    apply_fxaa: bool,
 ) -> Vec<u8> {
     let rw = width * eff_ssaa;
     let inv = 1.0 / ((eff_ssaa * eff_ssaa) as f32);
     let mut out = vec![0u8; width * height * 4];
+    let grain = film_grain.clamp(0.0, 0.25);
 
     for y in 0..height {
         for x in 0..width {
@@ -393,12 +696,41 @@ pub fn tonemap_and_downsample_rgba8(
                 let dist2 = (nx * nx + ny * ny) * 0.5;
                 rgb = rgb.scale((1.0 - vignette * dist2).clamp(0.35, 1.0));
             }
+            // Interleaved Gradient Noise triangular dithering (kills 8-bit dark studio gradient banding!)
+            let ign = interleaved_gradient_noise(x, y);
+            let dither = (ign - 0.5) / 255.0;
+            if grain > 1e-4 {
+                let luma_w = 1.0 - (rgb.luminance() - 0.5).abs() * 1.4;
+                let g_off = (ign * 2.0 - 1.0) * grain * 0.22 * luma_w.clamp(0.2, 1.0);
+                rgb = rgb.add(Vec3::splat(g_off));
+            }
             let o = (y * width + x) * 4;
-            out[o] = linear_to_srgb_u8(rgb.x);
-            out[o + 1] = linear_to_srgb_u8(rgb.y);
-            out[o + 2] = linear_to_srgb_u8(rgb.z);
+            out[o] = linear_to_srgb_u8((rgb.x + dither).clamp(0.0, 1.0));
+            out[o + 1] = linear_to_srgb_u8((rgb.y + dither).clamp(0.0, 1.0));
+            out[o + 2] = linear_to_srgb_u8((rgb.z + dither).clamp(0.0, 1.0));
             out[o + 3] = (a * 255.0).round().clamp(0.0, 255.0) as u8;
         }
     }
+
+    if apply_fxaa && eff_ssaa == 1 {
+        apply_fxaa_rgba8(&mut out, width, height);
+    }
+
+    if let Some(preset_name) = color_grade.map(str::trim).filter(|s| !s.is_empty())
+        && let Ok(img) = RgbaImage::from_raw(width as u32, height as u32, out.clone())
+    {
+        let op = PhotoOp::ColorGrade {
+            lift: [0.0; 3],
+            gamma: [0.0; 3],
+            gain: [0.0; 3],
+            preset: Some(preset_name.to_string()),
+            strength: 0.85,
+        };
+        let theme = zenko_zcraft::constants::resolve_theme(None);
+        if let Ok((graded, _)) = apply_photo_pipeline(img, &[op], theme) {
+            out = graded.pixels;
+        }
+    }
+
     out
 }

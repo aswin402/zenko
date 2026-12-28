@@ -5,16 +5,19 @@
 //! - Binary `.stl` export AND binary/ASCII `.stl` import
 
 use super::constants::{
-    DEFAULT_IOR, DEFAULT_IRIDESCENCE_IOR, DEFAULT_IRIDESCENCE_THICKNESS_NM, DEFAULT_RIM_STRENGTH,
-    DEFAULT_ROUGHNESS, DEFAULT_TEX_SCALE, MAX_3D_TRIANGLES,
+    DEFAULT_CLEARCOAT_ROUGHNESS, DEFAULT_IOR, DEFAULT_IRIDESCENCE_IOR,
+    DEFAULT_IRIDESCENCE_THICKNESS_NM, DEFAULT_RIM_STRENGTH, DEFAULT_ROUGHNESS,
+    DEFAULT_SPECULAR_INTENSITY, DEFAULT_TEX_SCALE, MAX_3D_TRIANGLES,
 };
 use super::geometry::{RawMesh, Vertex3D};
 use super::math::{Mat4, Vec2, Vec3};
+use super::pbr_extra::Texture2D;
 use super::uv_unwrap::compute_mikktspace_tangents;
 use super::{FlattenedScene3D, ProceduralTexture3D, ResolvedMaterial3D, Scene3DStats};
 use crate::error::{ZStudioError, ZStudioResult};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 // ============================================================================
 // Exporters (.glb, .obj, .stl)
@@ -198,30 +201,83 @@ pub(crate) fn write_animated_scene_to_glb(
             },
             "doubleSided": m.double_sided
         });
-        if m.opacity < 0.99 {
+        if let Some(cutoff) = m.alpha_cutoff {
+            mat_json["alphaMode"] = json!("MASK");
+            mat_json["alphaCutoff"] = json!(cutoff);
+        } else if m.opacity < 0.99 {
             mat_json["alphaMode"] = json!("BLEND");
         }
         if em.len_sq() > 1e-6 {
             mat_json["emissiveFactor"] = json!([em.x, em.y, em.z]);
         }
 
-        // Standard glTF 2.0 Physical Material Extensions (Blender / Three.js / Filament interoperable)
+        // Standard glTF 2.0 Physical Material Extensions (Three.js / Blender / Filament interoperable)
         let mut mat_exts = serde_json::Map::new();
+        if m.unlit {
+            register_ext("KHR_materials_unlit");
+            mat_exts.insert("KHR_materials_unlit".into(), json!({}));
+        }
         if m.clearcoat > 0.01 {
             register_ext("KHR_materials_clearcoat");
             mat_exts.insert(
                 "KHR_materials_clearcoat".into(),
-                json!({ "clearcoatFactor": m.clearcoat, "clearcoatRoughnessFactor": 0.08 }),
+                json!({
+                    "clearcoatFactor": m.clearcoat,
+                    "clearcoatRoughnessFactor": m.clearcoat_roughness
+                }),
             );
         }
         if m.transmission > 0.01 {
             register_ext("KHR_materials_transmission");
             register_ext("KHR_materials_ior");
+            register_ext("KHR_materials_volume");
             mat_exts.insert(
                 "KHR_materials_transmission".into(),
                 json!({ "transmissionFactor": m.transmission }),
             );
             mat_exts.insert("KHR_materials_ior".into(), json!({ "ior": m.ior }));
+            let ac = m.attenuation_color.clamp01();
+            mat_exts.insert(
+                "KHR_materials_volume".into(),
+                json!({
+                    "thicknessFactor": m.thickness,
+                    "attenuationDistance": m.attenuation_distance,
+                    "attenuationColor": [ac.x, ac.y, ac.z]
+                }),
+            );
+            if m.dispersion > 0.01 {
+                register_ext("KHR_materials_dispersion");
+                mat_exts.insert(
+                    "KHR_materials_dispersion".into(),
+                    json!({ "dispersion": m.dispersion }),
+                );
+            }
+        } else if (m.ior - DEFAULT_IOR).abs() > 0.01 {
+            register_ext("KHR_materials_ior");
+            mat_exts.insert("KHR_materials_ior".into(), json!({ "ior": m.ior }));
+        }
+        if m.anisotropy.abs() > 0.01 {
+            register_ext("KHR_materials_anisotropy");
+            mat_exts.insert(
+                "KHR_materials_anisotropy".into(),
+                json!({
+                    "anisotropyStrength": m.anisotropy.abs(),
+                    "anisotropyRotation": m.anisotropy_rotation_rad
+                }),
+            );
+        }
+        if (m.specular_intensity - DEFAULT_SPECULAR_INTENSITY).abs() > 0.01
+            || m.specular_color.sub(Vec3::ONE).len_sq() > 1e-4
+        {
+            register_ext("KHR_materials_specular");
+            let sc = m.specular_color.clamp01();
+            mat_exts.insert(
+                "KHR_materials_specular".into(),
+                json!({
+                    "specularFactor": m.specular_intensity,
+                    "specularColorFactor": [sc.x, sc.y, sc.z]
+                }),
+            );
         }
         if m.sheen > 0.01 {
             register_ext("KHR_materials_sheen");
@@ -563,7 +619,57 @@ fn parse_gltf_vec3(v: &Value, fallback: Vec3) -> Vec3 {
         .unwrap_or(fallback)
 }
 
-fn parse_gltf_material(mat: &Value) -> ResolvedMaterial3D {
+fn decode_gltf_image_bytes<'a>(
+    img: &'a Value,
+    buffer_views: &[Value],
+    bin: &'a [u8],
+) -> Option<std::borrow::Cow<'a, [u8]>> {
+    if let Some(bv_idx) = img["bufferView"].as_u64().map(|v| v as usize) {
+        let bv = buffer_views.get(bv_idx)?;
+        let off = bv["byteOffset"].as_u64().unwrap_or(0) as usize;
+        let len = bv["byteLength"].as_u64()? as usize;
+        return bin.get(off..off.saturating_add(len)).map(std::borrow::Cow::Borrowed);
+    }
+    if let Some(uri) = img["uri"].as_str()
+        && let Some((_, b64)) = uri.split_once(";base64,")
+    {
+        return Some(std::borrow::Cow::Owned(decode_base64_bytes(b64)));
+    }
+    None
+}
+
+fn resolve_gltf_texture(
+    tex_info: &Value,
+    textures: &[Value],
+    images: &[Value],
+    buffer_views: &[Value],
+    bin: &[u8],
+    is_srgb: bool,
+    cache: &mut std::collections::BTreeMap<(usize, bool), Option<Arc<Texture2D>>>,
+) -> Option<Arc<Texture2D>> {
+    let tex_idx = tex_info["index"].as_u64()? as usize;
+    let img_idx = textures.get(tex_idx)?["source"].as_u64()? as usize;
+    let key = (img_idx, is_srgb);
+    if let Some(cached) = cache.get(&key) {
+        return cached.clone();
+    }
+    let decoded = images
+        .get(img_idx)
+        .and_then(|img| decode_gltf_image_bytes(img, buffer_views, bin))
+        .and_then(|bytes| Texture2D::from_image_bytes(&bytes, is_srgb))
+        .map(Arc::new);
+    cache.insert(key, decoded.clone());
+    decoded
+}
+
+fn parse_gltf_material(
+    mat: &Value,
+    textures: &[Value],
+    images: &[Value],
+    buffer_views: &[Value],
+    bin: &[u8],
+    tex_cache: &mut std::collections::BTreeMap<(usize, bool), Option<Arc<Texture2D>>>,
+) -> ResolvedMaterial3D {
     let pbr = &mat["pbrMetallicRoughness"];
     let base_arr = pbr["baseColorFactor"].as_array();
     let base_color = base_arr
@@ -592,20 +698,58 @@ fn parse_gltf_material(mat: &Value) -> ResolvedMaterial3D {
         .unwrap_or(DEFAULT_ROUGHNESS);
     let emissive = parse_gltf_vec3(&mat["emissiveFactor"], Vec3::ZERO).clamp01();
     let double_sided = mat["doubleSided"].as_bool().unwrap_or(false);
+    let alpha_cutoff = if mat["alphaMode"].as_str() == Some("MASK") {
+        Some(mat["alphaCutoff"].as_f64().unwrap_or(0.5) as f32)
+    } else {
+        None
+    };
 
     let exts = &mat["extensions"];
+    let unlit = exts["KHR_materials_unlit"].is_object();
     let clearcoat = exts["KHR_materials_clearcoat"]["clearcoatFactor"]
         .as_f64()
         .map(|v| (v as f32).clamp(0.0, 1.0))
         .unwrap_or(0.0);
+    let clearcoat_roughness = exts["KHR_materials_clearcoat"]["clearcoatRoughnessFactor"]
+        .as_f64()
+        .map(|v| (v as f32).clamp(0.02, 1.0))
+        .unwrap_or(DEFAULT_CLEARCOAT_ROUGHNESS);
     let transmission = exts["KHR_materials_transmission"]["transmissionFactor"]
         .as_f64()
         .map(|v| (v as f32).clamp(0.0, 1.0))
         .unwrap_or(0.0);
     let ior = exts["KHR_materials_ior"]["ior"]
         .as_f64()
-        .map(|v| (v as f32).clamp(1.0, 2.5))
+        .map(|v| (v as f32).clamp(1.0, 2.6))
         .unwrap_or(DEFAULT_IOR);
+    let thickness = exts["KHR_materials_volume"]["thicknessFactor"]
+        .as_f64()
+        .map(|v| (v as f32).clamp(0.02, 20.0))
+        .unwrap_or(0.5);
+    let attenuation_distance = exts["KHR_materials_volume"]["attenuationDistance"]
+        .as_f64()
+        .map(|v| (v as f32).max(0.05))
+        .unwrap_or(1.0);
+    let attenuation_color =
+        parse_gltf_vec3(&exts["KHR_materials_volume"]["attenuationColor"], Vec3::ONE).clamp01();
+    let dispersion = exts["KHR_materials_dispersion"]["dispersion"]
+        .as_f64()
+        .map(|v| (v as f32).clamp(0.0, 5.0))
+        .unwrap_or(0.0);
+    let anisotropy = exts["KHR_materials_anisotropy"]["anisotropyStrength"]
+        .as_f64()
+        .map(|v| (v as f32).clamp(-1.0, 1.0))
+        .unwrap_or(0.0);
+    let anisotropy_rotation_rad = exts["KHR_materials_anisotropy"]["anisotropyRotation"]
+        .as_f64()
+        .map(|v| v as f32)
+        .unwrap_or(0.0);
+    let specular_intensity = exts["KHR_materials_specular"]["specularFactor"]
+        .as_f64()
+        .map(|v| (v as f32).clamp(0.0, 2.0))
+        .unwrap_or(DEFAULT_SPECULAR_INTENSITY);
+    let specular_color =
+        parse_gltf_vec3(&exts["KHR_materials_specular"]["specularColorFactor"], Vec3::ONE).clamp01();
     let sheen_color_raw = parse_gltf_vec3(&exts["KHR_materials_sheen"]["sheenColorFactor"], Vec3::ZERO);
     let sheen = sheen_color_raw.x.max(sheen_color_raw.y).max(sheen_color_raw.z).clamp(0.0, 1.0);
     let sheen_color = if sheen > 1e-4 {
@@ -627,8 +771,58 @@ fn parse_gltf_material(mat: &Value) -> ResolvedMaterial3D {
         .unwrap_or(DEFAULT_IRIDESCENCE_IOR);
     let iridescence_thickness_nm = exts["KHR_materials_iridescence"]["iridescenceThicknessMaximum"]
         .as_f64()
-        .map(|v| (v as f32).clamp(100.0, 1200.0))
+        .map(|v| (v as f32).clamp(80.0, 1200.0))
         .unwrap_or(DEFAULT_IRIDESCENCE_THICKNESS_NM);
+
+    let base_color_map = resolve_gltf_texture(
+        &pbr["baseColorTexture"],
+        textures,
+        images,
+        buffer_views,
+        bin,
+        true,
+        tex_cache,
+    );
+    let metallic_roughness_map = resolve_gltf_texture(
+        &pbr["metallicRoughnessTexture"],
+        textures,
+        images,
+        buffer_views,
+        bin,
+        false,
+        tex_cache,
+    );
+    let normal_map = resolve_gltf_texture(
+        &mat["normalTexture"],
+        textures,
+        images,
+        buffer_views,
+        bin,
+        false,
+        tex_cache,
+    );
+    let normal_scale = mat["normalTexture"]["scale"]
+        .as_f64()
+        .map(|v| (v as f32).clamp(0.0, 4.0))
+        .unwrap_or(1.0);
+    let emissive_map = resolve_gltf_texture(
+        &mat["emissiveTexture"],
+        textures,
+        images,
+        buffer_views,
+        bin,
+        true,
+        tex_cache,
+    );
+    let ao_map = resolve_gltf_texture(
+        &mat["occlusionTexture"],
+        textures,
+        images,
+        buffer_views,
+        bin,
+        false,
+        tex_cache,
+    );
 
     ResolvedMaterial3D {
         base_color,
@@ -638,6 +832,7 @@ fn parse_gltf_material(mat: &Value) -> ResolvedMaterial3D {
         emissive,
         opacity,
         clearcoat,
+        clearcoat_roughness,
         rim_strength: DEFAULT_RIM_STRENGTH * 0.5,
         flat_shading: false,
         double_sided,
@@ -645,9 +840,14 @@ fn parse_gltf_material(mat: &Value) -> ResolvedMaterial3D {
         texture_scale: DEFAULT_TEX_SCALE,
         ior,
         transmission,
-        thickness: 0.5,
-        attenuation_color: base_color,
-        attenuation_distance: 1.0,
+        thickness,
+        attenuation_color,
+        attenuation_distance,
+        dispersion,
+        anisotropy,
+        anisotropy_rotation_rad,
+        specular_intensity,
+        specular_color,
         sheen,
         sheen_roughness,
         sheen_color,
@@ -658,6 +858,15 @@ fn parse_gltf_material(mat: &Value) -> ResolvedMaterial3D {
         subsurface_color: base_color,
         bump_strength: 0.0,
         triplanar: false,
+        alpha_cutoff,
+        shadow_catcher: false,
+        unlit,
+        base_color_map,
+        normal_map,
+        normal_scale,
+        metallic_roughness_map,
+        emissive_map,
+        ao_map,
     }
 }
 
@@ -755,9 +964,16 @@ pub(crate) fn import_glb_scene_parts(bytes: &[u8]) -> ZStudioResult<Vec<Imported
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     let meshes = root["meshes"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let textures = root["textures"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let images = root["images"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let mut tex_cache = std::collections::BTreeMap::new();
     let gltf_materials: Vec<ResolvedMaterial3D> = root["materials"]
         .as_array()
-        .map(|arr| arr.iter().map(parse_gltf_material).collect())
+        .map(|arr| {
+            arr.iter()
+                .map(|m| parse_gltf_material(m, textures, images, buffer_views, bin, &mut tex_cache))
+                .collect()
+        })
         .unwrap_or_default();
     let nodes = root["nodes"].as_array().map(Vec::as_slice).unwrap_or(&[]);
 

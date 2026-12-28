@@ -1,36 +1,37 @@
 //! 32x32 Multi-Core Tile-Based PBR Rasterizer (Intel Larrabee architecture) + Hybrid SAH-BVH
-//! Secondary Rays + Full `MeshPhysicalMaterial` PBR Shader + Optional 2-Bounce `PathTrace` GI.
-//!
-//! Architecture highlights:
-//! - Triangles are projected, near-plane clipped, and binned once into 32x32 screen tiles.
-//! - Each tile runs in parallel (`std::thread::scope`) inside a ~24 KB L1/L2-cache-hot block.
-//! - Incremental affine edge stepping (`b0 += db0_dx`, `b1 += db1_dx`) + Early-Z rejection
-//!   BEFORE fragment shading eliminates wasted shader work on occluded geometry.
+//! Secondary Rays + Full Three.js r180+ `MeshPhysicalMaterial` PBR Shader (Multi-Scattering GGX,
+//! Anisotropy, Chromatic Dispersion, Specular Tint, Clearcoat Energy Conservation, LTC RectAreaLight,
+//! Shadow Catcher, PCSS Soft Shadows, Depth-Sorted Transparency) + Optional 2-Bounce `PathTrace` GI.
 
 use super::bvh::SceneBvh;
 use super::constants::{
-    MAX_RASTER_THREADS, MAX_SSAA_PIXEL_BUDGET, RAY_EPSILON, SHADOW_BIAS_BASE, TILE_PIXELS,
-    TILE_SIZE,
+    DOF_DISK_TAPS, MAX_RASTER_THREADS, MAX_SSAA_PIXEL_BUDGET, RAY_EPSILON, SHADOW_BIAS_BASE,
+    TILE_PIXELS, TILE_SIZE,
 };
-use super::environment::PmremCubemap;
+use super::environment::{DfgLut, PmremCubemap};
 use super::geometry::Vertex3D;
 use super::math::{
     Mat4, Vec2, Vec3, build_onb, edge_fn_2d, halton, hash_pixel_seed, resolve_linear_rgb,
 };
+use super::pbr_extra::{
+    anisotropic_bent_normal, build_anisotropic_frame, dispersion_channel_iors,
+    eval_anisotropic_ggx_dv, eval_rect_area_light, sample_material_surface,
+};
 use super::postfx::{
-    apply_atmospheric_fog, apply_atrous_denoise, apply_depth_of_field, apply_hdr_bloom,
-    apply_silhouette_outline, apply_ssao_lite, tonemap_and_downsample_rgba8,
+    apply_atmospheric_fog, apply_atrous_denoise, apply_chromatic_aberration, apply_depth_of_field,
+    apply_dual_kawase_bloom, apply_gtao, apply_silhouette_outline, interleaved_gradient_noise,
+    tonemap_and_downsample_rgba8,
 };
+use super::uv_unwrap::compute_mikktspace_tangents;
 use super::{
-    FlattenedScene3D, ProceduralTexture3D, ResolvedCamera, ResolvedLight, ResolvedMaterial3D,
-    Scene3DSpec, ShadingMode3D, ViewPreset3D, resolve_camera,
+    FlattenedScene3D, ResolvedCamera, ResolvedLight, ResolvedMaterial3D, Scene3DSpec,
+    ShadingMode3D, ViewPreset3D, resolve_camera,
 };
-use crate::motion::noise_3d;
 use std::f32::consts::{PI, TAU};
 use zenko_zcraft::constants::DocumentTheme;
 
 // ============================================================================
-// Shadow Map (Fast Fallback When Raytraced Shadows Are Off)
+// Shadow Map (3x3 PCF + Variable-Penumbra Contact-Hardening PCSS)
 // ============================================================================
 
 pub struct ShadowMap {
@@ -52,7 +53,10 @@ impl ShadowMap {
         let mut depth = vec![1.0_f32; s * s];
 
         for mesh in &scene.meshes {
-            if mesh.material.opacity < 0.25 || mesh.material.transmission > 0.75 {
+            if mesh.material.shadow_catcher
+                || mesh.material.opacity < 0.25
+                || mesh.material.transmission > 0.75
+            {
                 continue;
             }
             for &[i0, i1, i2] in &mesh.indices {
@@ -80,19 +84,9 @@ impl ShadowMap {
     }
 
     pub fn sample_pcf(&self, world_pos: Vec3, normal: Vec3) -> f32 {
-        let p = self.light_vp.project_point(world_pos);
-        let iw = if p[3].abs() > 1e-6 { 1.0 / p[3] } else { 1.0 };
-        let u = p[0] * iw * 0.5 + 0.5;
-        let v = 0.5 - p[1] * iw * 0.5;
-        let z = p[2] * iw * 0.5 + 0.5;
-        if !(0.005..=0.995).contains(&u)
-            || !(0.005..=0.995).contains(&v)
-            || !(0.0..=1.0).contains(&z)
-        {
+        let Some((u, v, z, bias)) = self.project_receiver(world_pos, normal) else {
             return 1.0;
-        }
-        let ndotl = normal.dot(self.light_dir).max(0.0);
-        let bias = SHADOW_BIAS_BASE + (1.0 - ndotl) * 0.0065;
+        };
         let ix = (u * (self.size as f32) - 0.5).round() as i32;
         let iy = (v * (self.size as f32) - 0.5).round() as i32;
         let max_i = (self.size as i32) - 1;
@@ -108,6 +102,71 @@ impl ShadowMap {
             }
         }
         lit / 9.0
+    }
+
+    /// Percentage-Closer Soft Shadows (PCSS): blocker search -> contact-hardening variable penumbra.
+    pub fn sample_pcss(&self, world_pos: Vec3, normal: Vec3, px: u32, py: u32) -> f32 {
+        let Some((u, v, z, bias)) = self.project_receiver(world_pos, normal) else {
+            return 1.0;
+        };
+        let s_f = self.size as f32;
+        let max_i = (self.size as i32) - 1;
+        let cx = u * s_f - 0.5;
+        let cy = v * s_f - 0.5;
+        let rot = interleaved_gradient_noise(px as usize, py as usize) * TAU;
+        let (sr, cr) = rot.sin_cos();
+
+        // Stage 1: Blocker search (9 taps in search radius)
+        let search_r = (s_f * 0.012).clamp(2.5, 8.0);
+        let mut blocker_sum = 0.0_f32;
+        let mut blocker_cnt = 0u32;
+        for &(tx, ty) in &DOF_DISK_TAPS[..9] {
+            let rx = tx * cr - ty * sr;
+            let ry = tx * sr + ty * cr;
+            let sx = (cx + rx * search_r).round().clamp(0.0, max_i as f32) as usize;
+            let sy = (cy + ry * search_r).round().clamp(0.0, max_i as f32) as usize;
+            let d = self.depth[sy * self.size + sx];
+            if d < z - bias {
+                blocker_sum += d;
+                blocker_cnt += 1;
+            }
+        }
+        if blocker_cnt == 0 {
+            return 1.0;
+        }
+        let avg_blocker = blocker_sum / (blocker_cnt as f32);
+        let penumbra = (((z - avg_blocker) / avg_blocker.max(0.02)) * s_f * 0.045).clamp(1.1, 10.0);
+
+        // Stage 2: Variable-radius 12-tap Vogel-disk PCF
+        let mut lit = 0.0_f32;
+        for &(tx, ty) in &DOF_DISK_TAPS {
+            let rx = tx * cr - ty * sr;
+            let ry = tx * sr + ty * cr;
+            let sx = (cx + rx * penumbra).round().clamp(0.0, max_i as f32) as usize;
+            let sy = (cy + ry * penumbra).round().clamp(0.0, max_i as f32) as usize;
+            if z - bias <= self.depth[sy * self.size + sx] {
+                lit += 1.0;
+            }
+        }
+        lit / (DOF_DISK_TAPS.len() as f32)
+    }
+
+    #[inline]
+    fn project_receiver(&self, world_pos: Vec3, normal: Vec3) -> Option<(f32, f32, f32, f32)> {
+        let p = self.light_vp.project_point(world_pos);
+        let iw = if p[3].abs() > 1e-6 { 1.0 / p[3] } else { 1.0 };
+        let u = p[0] * iw * 0.5 + 0.5;
+        let v = 0.5 - p[1] * iw * 0.5;
+        let z = p[2] * iw * 0.5 + 0.5;
+        if !(0.005..=0.995).contains(&u)
+            || !(0.005..=0.995).contains(&v)
+            || !(0.0..=1.0).contains(&z)
+        {
+            return None;
+        }
+        let ndotl = normal.dot(self.light_dir).max(0.0);
+        let bias = SHADOW_BIAS_BASE + (1.0 - ndotl) * 0.0065;
+        Some((u, v, z, bias))
     }
 }
 
@@ -151,6 +210,7 @@ struct ClipVert {
     clip: [f32; 4],
     world_pos: Vec3,
     world_normal: Vec3,
+    tangent: [f32; 4],
     uv: Vec2,
 }
 
@@ -165,6 +225,12 @@ impl ClipVert {
             ],
             world_pos: self.world_pos.lerp(o.world_pos, t),
             world_normal: self.world_normal.lerp(o.world_normal, t),
+            tangent: [
+                self.tangent[0] + (o.tangent[0] - self.tangent[0]) * t,
+                self.tangent[1] + (o.tangent[1] - self.tangent[1]) * t,
+                self.tangent[2] + (o.tangent[2] - self.tangent[2]) * t,
+                self.tangent[3],
+            ],
             uv: self.uv.lerp(o.uv, t),
         }
     }
@@ -205,17 +271,16 @@ struct ScreenTri {
     inv_w: [f32; 3],
     wp: [Vec3; 3],
     wn: [Vec3; 3],
+    wt: [[f32; 4]; 3],
     uv: [Vec2; 3],
     n_sign: f32,
     is_translucent: bool,
+    avg_z: f32,
     inv_area: f32,
-    /// Incremental barycentric edge deltas per +1 pixel in X and Y.
     db0_dx: f32,
     db0_dy: f32,
     db1_dx: f32,
     db1_dy: f32,
-    /// Per-edge top-left tie-breaking thresholds (`0.0` on top-left edges, `1e-6` otherwise)
-    /// preventing both hairline cracks and double-shaded shared seams.
     edge_eps: [f32; 3],
     min_x: usize,
     max_x: usize,
@@ -224,143 +289,8 @@ struct ScreenTri {
 }
 
 // ============================================================================
-// Full MeshPhysicalMaterial PBR + Procedural Bump + Triplanar + Hybrid Raytracing
+// Core Microfacet BRDF Primitives
 // ============================================================================
-
-fn sample_procedural_albedo_and_bump(
-    mat: &ResolvedMaterial3D,
-    wp: Vec3,
-    normal: Vec3,
-    uv: Vec2,
-) -> (Vec3, f32, Vec3) {
-    let sc = mat.texture_scale;
-    // Triplanar world-space UV projection when `triplanar` is enabled (zero UV seam stretch!)
-    let eff_uv = if mat.triplanar {
-        let an = normal.abs();
-        if an.x >= an.y && an.x >= an.z {
-            Vec2::new(wp.z, wp.y)
-        } else if an.y >= an.x && an.y >= an.z {
-            Vec2::new(wp.x, wp.z)
-        } else {
-            Vec2::new(wp.x, wp.y)
-        }
-    } else {
-        uv
-    };
-
-    let (albedo, rough) = match mat.texture {
-        ProceduralTexture3D::None => (mat.base_color, mat.roughness),
-        ProceduralTexture3D::Checker => {
-            let cx = (eff_uv.x * sc).floor() as i32;
-            let cy = (eff_uv.y * sc).floor() as i32;
-            (
-                if (cx + cy) & 1 == 0 {
-                    mat.base_color
-                } else {
-                    mat.secondary_color
-                },
-                mat.roughness,
-            )
-        }
-        ProceduralTexture3D::Grid => {
-            let gx = (wp.x * sc * 0.5).fract().abs();
-            let gz = (wp.z * sc * 0.5).fract().abs();
-            let line = gx < 0.035 || gx > 0.965 || gz < 0.035 || gz > 0.965;
-            (
-                if line {
-                    mat.secondary_color
-                } else {
-                    mat.base_color
-                },
-                mat.roughness,
-            )
-        }
-        ProceduralTexture3D::BrushedMetal => {
-            let n = noise_3d(
-                17,
-                f64::from(wp.x * sc * 6.0),
-                f64::from(wp.y * sc * 0.8),
-                f64::from(wp.z * sc * 6.0),
-            ) as f32;
-            let streak = 0.5 + 0.5 * n;
-            (
-                mat.base_color.lerp(mat.secondary_color, streak * 0.22),
-                (mat.roughness + (streak - 0.5) * 0.12).clamp(0.06, 0.95),
-            )
-        }
-        ProceduralTexture3D::Marble => {
-            let n = noise_3d(31, f64::from(wp.x * sc), f64::from(wp.y * sc), f64::from(wp.z * sc))
-                as f32;
-            let vein = ((wp.x * sc * 2.5 + n * 4.5).sin() * 0.5 + 0.5).powf(2.4);
-            (mat.base_color.lerp(mat.secondary_color, vein), mat.roughness)
-        }
-        ProceduralTexture3D::Wood => {
-            let r = (wp.x * wp.x + wp.z * wp.z).sqrt() * sc * 2.0;
-            let n = noise_3d(
-                53,
-                f64::from(wp.x * sc),
-                f64::from(wp.y * sc * 0.4),
-                f64::from(wp.z * sc),
-            ) as f32;
-            let ring = ((r + n * 1.4).sin() * 0.5 + 0.5).powf(1.5);
-            (
-                mat.base_color.lerp(mat.secondary_color, ring),
-                (mat.roughness + ring * 0.1).clamp(0.1, 0.95),
-            )
-        }
-        ProceduralTexture3D::Carbon => {
-            let wx = (eff_uv.x * sc * 4.0).floor() as i32;
-            let wy = (eff_uv.y * sc * 4.0).floor() as i32;
-            let weave = ((wx + wy * 2) & 3) < 2;
-            (
-                if weave {
-                    mat.base_color
-                } else {
-                    mat.secondary_color
-                },
-                if weave {
-                    (mat.roughness * 0.7).max(0.12)
-                } else {
-                    (mat.roughness * 1.2).min(0.85)
-                },
-            )
-        }
-        ProceduralTexture3D::Dots => {
-            let fx = (eff_uv.x * sc).fract() - 0.5;
-            let fy = (eff_uv.y * sc).fract() - 0.5;
-            let dot = fx * fx + fy * fy < 0.085;
-            (
-                if dot {
-                    mat.secondary_color
-                } else {
-                    mat.base_color
-                },
-                mat.roughness,
-            )
-        }
-    };
-
-    // Procedural finite-difference bump mapping on surface normal when `bump_strength > 0`
-    let bumped_n = if mat.bump_strength > 1e-3 {
-        let freq = f64::from(sc * 3.5);
-        let eps = 0.015_f64;
-        let px = f64::from(wp.x) * freq;
-        let py = f64::from(wp.y) * freq;
-        let pz = f64::from(wp.z) * freq;
-        let h0 = noise_3d(79, px, py, pz) as f32;
-        let hx = noise_3d(79, px + eps, py, pz) as f32;
-        let hy = noise_3d(79, px, py + eps, pz) as f32;
-        let hz = noise_3d(79, px, py, pz + eps) as f32;
-        let grad = Vec3::new(hx - h0, hy - h0, hz - h0).scale(mat.bump_strength * 14.0);
-        // Project gradient onto tangent plane so perturbation preserves outward orientation
-        let tangent_grad = grad.sub(normal.scale(grad.dot(normal)));
-        normal.sub(tangent_grad).normalize()
-    } else {
-        normal
-    };
-
-    (albedo, rough, bumped_n)
-}
 
 #[inline]
 fn distribution_ggx(ndoth: f32, roughness: f32) -> f32 {
@@ -387,7 +317,7 @@ fn fresnel_schlick(cos_theta: f32, f0: Vec3) -> Vec3 {
     )
 }
 
-/// Charlie inverted-Gaussian sheen NDF (Estevez & Kulla / Three.js `MeshPhysicalMaterial` velvet/fur).
+/// Charlie inverted-Gaussian sheen NDF (Estevez & Kulla / Three.js `MeshPhysicalMaterial`).
 #[inline]
 fn distribution_charlie(ndoth: f32, roughness: f32) -> f32 {
     let inv_r = 1.0 / (roughness * roughness).max(0.04);
@@ -401,7 +331,6 @@ fn eval_iridescence_rgb(cos_theta: f32, film_ior: f32, thickness_nm: f32) -> Vec
     let sin2_t = ((1.0 - cos_theta * cos_theta) / (film_ior * film_ior).max(1.0)).clamp(0.0, 0.99);
     let cos_t = (1.0 - sin2_t).sqrt();
     let opd = 2.0 * film_ior * thickness_nm * cos_t;
-    // Phase shift at RGB center wavelengths (650nm, 532nm, 460nm)
     let ch = |lambda: f32| -> f32 { 0.5 + 0.5 * (TAU * opd / lambda).cos() };
     Vec3::new(ch(650.0), ch(532.0), ch(460.0))
 }
@@ -412,6 +341,7 @@ struct ShadeContext<'a> {
     lights: &'a [ResolvedLight],
     env: &'a PmremCubemap,
     shadow_map: Option<&'a ShadowMap>,
+    pcss_shadows: bool,
     bvh: Option<&'a SceneBvh>,
     raytraced_shadows: bool,
     shadow_samples: u8,
@@ -421,30 +351,97 @@ struct ShadeContext<'a> {
     scene_radius: f32,
 }
 
+/// Evaluates full physical fragment shading returning `(linear_rgb, effective_alpha)`.
+/// Returns `effective_alpha == 0.0` when discarded by `alpha_cutoff` (`MASK`) or unshadowed `shadow_catcher`.
 #[allow(clippy::too_many_arguments)]
 fn shade_fragment_full(
     sctx: &ShadeContext<'_>,
     mat: &ResolvedMaterial3D,
     wp: Vec3,
     raw_normal: Vec3,
+    tangent4: [f32; 4],
     uv: Vec2,
     view_dir: Vec3,
     px: u32,
     py: u32,
     allow_secondary_rays: bool,
-) -> Vec3 {
+) -> (Vec3, f32) {
     let base_n = raw_normal.normalize();
     let v = view_dir.normalize();
 
+    // Three.js `ShadowMaterial`: invisible floor catching soft shadows cleanly onto transparent/studio backdrops
+    if mat.shadow_catcher {
+        let mut lit_sum = 0.0_f32;
+        let mut weight_sum = 0.0_f32;
+        for light in sctx.lights {
+            match light {
+                ResolvedLight::Directional {
+                    dir_to_light,
+                    cast_shadow,
+                    shadow_radius,
+                    ..
+                } if *cast_shadow => {
+                    let vis = eval_shadow_vis_rgb(
+                        sctx,
+                        true,
+                        wp,
+                        base_n,
+                        *dir_to_light,
+                        1e4,
+                        *shadow_radius,
+                        px,
+                        py,
+                    )
+                    .luminance();
+                    lit_sum += vis;
+                    weight_sum += 1.0;
+                }
+                ResolvedLight::Point {
+                    pos, shadow_radius, ..
+                } => {
+                    let to_l = pos.sub(wp);
+                    let d = to_l.length().max(0.05);
+                    let vis = eval_shadow_vis_rgb(
+                        sctx,
+                        true,
+                        wp,
+                        base_n,
+                        to_l.scale(1.0 / d),
+                        d - 0.02,
+                        *shadow_radius,
+                        px,
+                        py,
+                    )
+                    .luminance();
+                    lit_sum += vis;
+                    weight_sum += 0.5;
+                }
+                _ => {}
+            }
+        }
+        let avg_vis = if weight_sum > 1e-4 {
+            (lit_sum / weight_sum).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let darkness = (1.0 - avg_vis) * mat.opacity;
+        return (mat.base_color.scale(0.25), darkness);
+    }
+
     match sctx.shading {
-        ShadingMode3D::Normal => Vec3::new(base_n.x * 0.5 + 0.5, base_n.y * 0.5 + 0.5, base_n.z * 0.5 + 0.5),
-        ShadingMode3D::Wireframe => mat.base_color,
+        ShadingMode3D::Normal => (
+            Vec3::new(base_n.x * 0.5 + 0.5, base_n.y * 0.5 + 0.5, base_n.z * 0.5 + 0.5),
+            mat.opacity,
+        ),
+        ShadingMode3D::Wireframe => (mat.base_color, mat.opacity),
         ShadingMode3D::Clay => {
             let clay_albedo = Vec3::new(0.62, 0.60, 0.58);
             let ndotv = base_n.dot(v).max(0.001);
             let ao = if allow_secondary_rays && sctx.raytraced_ao {
                 sctx.bvh
-                    .map(|b| b.trace_rtao(wp, base_n, sctx.scene_radius * 0.35, sctx.rtao_samples, px, py))
+                    .map(|b| {
+                        b.trace_rtao(wp, base_n, sctx.scene_radius * 0.35, sctx.rtao_samples, px, py)
+                    })
                     .unwrap_or(1.0)
             } else {
                 1.0
@@ -455,18 +452,36 @@ fn shade_fragment_full(
                     dir_to_light,
                     color,
                     cast_shadow,
+                    shadow_radius,
                 } = light
                 {
                     let ndotl = base_n.dot(*dir_to_light).max(0.0);
-                    let vis = eval_shadow_vis(sctx, *cast_shadow, wp, base_n, *dir_to_light, 1e4, 0.04, px, py);
-                    accum = accum.add(clay_albedo.mul(*color).scale(ndotl * vis * 0.34));
+                    let vis = eval_shadow_vis_rgb(
+                        sctx,
+                        *cast_shadow,
+                        wp,
+                        base_n,
+                        *dir_to_light,
+                        1e4,
+                        *shadow_radius,
+                        px,
+                        py,
+                    );
+                    accum = accum.add(clay_albedo.mul(*color).mul(vis).scale(ndotl * 0.34));
                 }
             }
             let rim = (1.0 - ndotv).powf(3.0) * 0.16;
-            accum.add(Vec3::splat(rim))
+            (accum.add(Vec3::splat(rim)), mat.opacity)
         }
         ShadingMode3D::CelToon => {
-            let (albedo, _, n) = sample_procedural_albedo_and_bump(mat, wp, base_n, uv);
+            let (albedo, _, _, alpha_tex, _, emissive, n) =
+                sample_material_surface(mat, wp, base_n, tangent4, uv);
+            let eff_alpha = mat.opacity * alpha_tex;
+            if let Some(cut) = mat.alpha_cutoff
+                && eff_alpha < cut
+            {
+                return (Vec3::ZERO, 0.0);
+            }
             let ndotv = n.dot(v).max(0.001);
             let mut accum = albedo.scale(0.24);
             for light in sctx.lights {
@@ -475,9 +490,21 @@ fn shade_fragment_full(
                         dir_to_light,
                         color,
                         cast_shadow,
+                        shadow_radius,
                     } => {
                         let ndotl = n.dot(*dir_to_light);
-                        let vis = eval_shadow_vis(sctx, *cast_shadow, wp, n, *dir_to_light, 1e4, 0.03, px, py);
+                        let vis = eval_shadow_vis_rgb(
+                            sctx,
+                            *cast_shadow,
+                            wp,
+                            n,
+                            *dir_to_light,
+                            1e4,
+                            *shadow_radius,
+                            px,
+                            py,
+                        )
+                        .luminance();
                         let lit = ndotl * vis;
                         let band = if lit > 0.58 {
                             1.05
@@ -496,6 +523,7 @@ fn shade_fragment_full(
                         pos,
                         color,
                         distance,
+                        ..
                     } => {
                         let lv = pos.sub(wp);
                         let d = lv.length().max(0.05);
@@ -511,15 +539,30 @@ fn shade_fragment_full(
             } else {
                 0.0
             };
-            accum.add(Vec3::splat(rim)).add(mat.emissive)
+            (accum.add(Vec3::splat(rim)).add(emissive), eff_alpha)
         }
         ShadingMode3D::Pbr | ShadingMode3D::PathTrace => {
-            let (albedo, rough, n) = sample_procedural_albedo_and_bump(mat, wp, base_n, uv);
+            let (albedo, metallic, rough, alpha_tex, ao_tex, emissive, n) =
+                sample_material_surface(mat, wp, base_n, tangent4, uv);
+            let eff_alpha = mat.opacity * alpha_tex;
+            if let Some(cut) = mat.alpha_cutoff
+                && eff_alpha < cut
+            {
+                return (Vec3::ZERO, 0.0);
+            }
+            if mat.unlit {
+                return (albedo.add(emissive), eff_alpha);
+            }
+
             let ndotv = n.dot(v).max(0.001);
 
-            // Dielectric F0 derived accurately from IOR: ((ior - 1)/(ior + 1))^2
-            let f0_dielectric = ((mat.ior - 1.0) / (mat.ior + 1.0)).powi(2).clamp(0.01, 0.25);
-            let mut f0 = Vec3::splat(f0_dielectric).lerp(albedo, mat.metallic);
+            // Dielectric F0 with `KHR_materials_ior` + `KHR_materials_specular` tint/intensity
+            let f0_ior = ((mat.ior - 1.0) / (mat.ior + 1.0)).powi(2).clamp(0.01, 0.30);
+            let f0_dielectric = mat
+                .specular_color
+                .scale(f0_ior * mat.specular_intensity)
+                .clamp01();
+            let mut f0 = f0_dielectric.lerp(albedo, metallic);
             if mat.iridescence > 0.01 {
                 let irid = eval_iridescence_rgb(ndotv, mat.iridescence_ior, mat.iridescence_thickness_nm);
                 f0 = f0.lerp(irid, mat.iridescence * 0.72);
@@ -527,35 +570,49 @@ fn shade_fragment_full(
 
             let rtao = if allow_secondary_rays && sctx.raytraced_ao {
                 sctx.bvh
-                    .map(|b| b.trace_rtao(wp, n, sctx.scene_radius * 0.35, sctx.rtao_samples, px, py))
+                    .map(|b| {
+                        b.trace_rtao(wp, n, sctx.scene_radius * 0.35, sctx.rtao_samples, px, py)
+                    })
                     .unwrap_or(1.0)
             } else {
                 1.0
+            } * ao_tex;
+
+            // Optional anisotropic tangent basis (`KHR_materials_anisotropy`)
+            let has_aniso = mat.anisotropy.abs() > 0.01;
+            let (t_aniso, b_aniso) = if has_aniso {
+                build_anisotropic_frame(n, tangent4, mat.anisotropy_rotation_rad)
+            } else {
+                (Vec3::ZERO, Vec3::ZERO)
             };
 
-            // 1. PMREM Studio/Sky Image-Based Lighting (diffuse irradiance + prefiltered roughness specular)
-            let refl_dir = v.scale(-1.0).reflect(n).normalize();
-            let ks_ibl = fresnel_schlick(ndotv, f0);
-            let kd_ibl = Vec3::ONE
-                .sub(ks_ibl)
-                .scale((1.0 - mat.metallic) * (1.0 - mat.transmission));
+            // 1. PMREM Studio/Sky IBL with Fdez-Agüera Multi-Scattering GGX Energy Conservation
+            let spec_n = if has_aniso {
+                anisotropic_bent_normal(n, t_aniso, b_aniso, v, rough, mat.anisotropy)
+            } else {
+                n
+            };
+            let refl_dir = v.scale(-1.0).reflect(spec_n).normalize();
+            let (spec_ibl_w, kd_ms) = DfgLut::global().eval_multiscatter_ibl(ndotv, rough, f0);
+            let kd_ibl = kd_ms.scale((1.0 - metallic) * (1.0 - mat.transmission));
             let env_diff = sctx.env.sample_diffuse(n);
             let mut env_spec = sctx.env.sample_specular(refl_dir, rough);
 
             // Hybrid BVH mirror/glossy reflection bounce on metallic/clearcoat/smooth surfaces
             if allow_secondary_rays
                 && sctx.raytraced_reflections
-                && (mat.metallic > 0.25 || mat.clearcoat > 0.25 || rough < 0.35)
+                && (metallic > 0.25 || mat.clearcoat > 0.25 || rough < 0.35)
                 && let Some(bvh) = sctx.bvh
             {
                 let bounce_origin = wp.add(n.scale(RAY_EPSILON * 10.0));
                 if let Some(hit) = bvh.intersect_closest(bounce_origin, refl_dir, RAY_EPSILON, 1e4) {
                     let hit_mat = &sctx.meshes[hit.mesh_idx].material;
-                    let bounce_col = shade_fragment_full(
+                    let (bounce_col, _) = shade_fragment_full(
                         sctx,
                         hit_mat,
                         hit.world_pos,
                         hit.world_normal,
+                        [1.0, 0.0, 0.0, 1.0],
                         hit.uv,
                         refl_dir.scale(-1.0),
                         px,
@@ -570,124 +627,126 @@ fn shade_fragment_full(
             let mut ambient = kd_ibl
                 .mul(albedo)
                 .mul(env_diff)
-                .scale(0.55 * rtao)
-                .add(ks_ibl.mul(env_spec).scale((1.0 - rough * 0.45) * (0.35 + 0.65 * rtao)));
+                .scale(0.60 * rtao)
+                .add(spec_ibl_w.mul(env_spec).scale(0.35 + 0.65 * rtao));
 
-            // Clearcoat PMREM IBL highlight
+            // Clearcoat PMREM IBL with true base-layer energy conservation `(1 - clearcoat * F_cc)`
+            let cc_f_view = 0.04 + 0.96 * (1.0 - ndotv).powi(5);
             if mat.clearcoat > 0.01 {
-                let cc_f = 0.04 + 0.96 * (1.0 - ndotv).powi(5);
-                let cc_env = sctx.env.sample_specular(refl_dir, 0.06);
-                ambient = ambient.add(cc_env.scale(mat.clearcoat * cc_f * 0.85));
+                let cc_atten = (1.0 - mat.clearcoat * cc_f_view).clamp(0.0, 1.0);
+                let cc_env = sctx.env.sample_specular(refl_dir, mat.clearcoat_roughness);
+                ambient = ambient
+                    .scale(cc_atten)
+                    .add(cc_env.scale(mat.clearcoat * cc_f_view * 0.92));
             }
 
-            // Physical Glass Transmission + Snell Refraction + Beer-Lambert Volume Absorption
+            // Physical Glass Transmission + Snell Refraction + Chromatic Dispersion + Beer-Lambert Volume
             if mat.transmission > 0.01 {
-                let eta = 1.0 / mat.ior.max(1.01);
-                let incident = v.scale(-1.0);
-                let refr_dir = refract_vec(incident, n, eta).unwrap_or(refl_dir);
-                let mut transmitted = sctx.env.sample_specular(refr_dir, rough * 0.35);
-                let mut path_len = mat.thickness.max(0.15);
-
-                if allow_secondary_rays
-                    && sctx.raytraced_reflections
-                    && let Some(bvh) = sctx.bvh
-                {
-                    let refr_orig = wp.sub(n.scale(RAY_EPSILON * 12.0));
-                    if let Some(hit) = bvh.intersect_closest(refr_orig, refr_dir, RAY_EPSILON, 1e4) {
-                        path_len = hit.t.min(mat.thickness.max(0.5) * 4.0);
-                        if !hit.front_facing {
-                            // Exiting the transmissive solid: refract back into air and trace past the exit surface.
-                            let exit_dir = refract_vec(refr_dir, hit.world_normal, mat.ior.max(1.01))
-                                .unwrap_or(refr_dir);
-                            let exit_orig = hit.world_pos.sub(hit.world_normal.scale(RAY_EPSILON * 12.0));
-                            if let Some(bg_hit) = bvh.intersect_closest(exit_orig, exit_dir, RAY_EPSILON, 1e4) {
-                                let bg_mat = &sctx.meshes[bg_hit.mesh_idx].material;
-                                transmitted = shade_fragment_full(
-                                    sctx,
-                                    bg_mat,
-                                    bg_hit.world_pos,
-                                    bg_hit.world_normal,
-                                    bg_hit.uv,
-                                    exit_dir.scale(-1.0),
-                                    px,
-                                    py,
-                                    false,
-                                );
-                            } else {
-                                transmitted = sctx.env.sample_specular(exit_dir, rough * 0.35);
-                            }
-                        } else {
-                            let hit_mat = &sctx.meshes[hit.mesh_idx].material;
-                            transmitted = shade_fragment_full(
-                                sctx,
-                                hit_mat,
-                                hit.world_pos,
-                                hit.world_normal,
-                                hit.uv,
-                                refr_dir.scale(-1.0),
-                                px,
-                                py,
-                                false,
-                            );
-                        }
-                    }
-                }
-
-                // Beer-Lambert exponential volume attenuation tinted by `attenuation_color`
-                let att_dist = mat.attenuation_distance.max(0.05);
-                let sigma = Vec3::new(
-                    -(mat.attenuation_color.x.clamp(0.02, 1.0).ln()) / att_dist,
-                    -(mat.attenuation_color.y.clamp(0.02, 1.0).ln()) / att_dist,
-                    -(mat.attenuation_color.z.clamp(0.02, 1.0).ln()) / att_dist,
+                let transmitted = eval_transmissive_refraction(
+                    sctx,
+                    mat,
+                    wp,
+                    n,
+                    v,
+                    refl_dir,
+                    rough,
+                    px,
+                    py,
+                    allow_secondary_rays,
                 );
-                let absorb = sigma.scale(-path_len).exp();
-                let trans_weight = mat.transmission * (1.0 - ks_ibl.luminance().clamp(0.0, 0.92));
-                ambient = ambient.add(transmitted.mul(absorb).mul(albedo.lerp(Vec3::ONE, 0.5)).scale(trans_weight));
+                let trans_weight = mat.transmission * (1.0 - spec_ibl_w.luminance().clamp(0.0, 0.92));
+                ambient = ambient.add(
+                    transmitted
+                        .mul(albedo.lerp(Vec3::ONE, 0.5))
+                        .scale(trans_weight),
+                );
             }
 
-            // 2. Direct Analytic Lights (Cook-Torrance GGX + Clearcoat + Charlie Sheen + Subsurface)
+            // 2. Direct Analytic Lights (Directional, Point, Spot, RectArea LTC, Hemisphere, Ambient)
+            let ms_comp = DfgLut::global().direct_multiscatter_compensation(ndotv, rough, f0);
             let mut lo = Vec3::ZERO;
             for light in sctx.lights {
                 match light {
+                    ResolvedLight::Ambient { color } => {
+                        ambient = ambient.add(kd_ibl.mul(albedo).mul(*color).scale(0.35 * rtao));
+                    }
                     ResolvedLight::Hemisphere { sky, ground } => {
                         let up_f = n.y * 0.5 + 0.5;
                         let env_h = ground.lerp(*sky, up_f);
                         ambient = ambient.add(kd_ibl.mul(albedo).mul(env_h).scale(0.32 * rtao));
                     }
+                    ResolvedLight::RectArea { corners, color } => {
+                        let contrib = eval_rect_area_light(
+                            wp,
+                            n,
+                            v,
+                            *corners,
+                            *color,
+                            albedo,
+                            f0,
+                            metallic,
+                            mat.transmission,
+                            rough,
+                        );
+                        lo = lo.add(contrib);
+                    }
                     ResolvedLight::Directional {
                         dir_to_light,
                         color,
                         cast_shadow,
+                        shadow_radius,
                     } => {
                         let l = *dir_to_light;
                         let raw_ndotl = n.dot(l);
                         let vis = if raw_ndotl > -0.25 {
-                            eval_shadow_vis(sctx, *cast_shadow, wp, n, l, 1e4, 0.04, px, py)
+                            eval_shadow_vis_rgb(
+                                sctx,
+                                *cast_shadow,
+                                wp,
+                                n,
+                                l,
+                                1e4,
+                                *shadow_radius,
+                                px,
+                                py,
+                            )
                         } else {
-                            0.0
+                            Vec3::ZERO
                         };
                         if raw_ndotl > 0.0 {
                             lo = lo.add(eval_physical_brdf(
                                 n,
+                                t_aniso,
+                                b_aniso,
+                                has_aniso,
                                 v,
                                 l,
                                 ndotv,
                                 raw_ndotl,
                                 albedo,
                                 f0,
+                                ms_comp,
+                                metallic,
                                 mat,
                                 rough,
-                                color.scale(vis),
+                                color.mul(vis),
                             ));
                         }
                         if mat.subsurface > 0.01 {
-                            lo = lo.add(eval_subsurface_wrap(n, v, l, mat, color.scale(0.4 + 0.6 * vis)));
+                            lo = lo.add(eval_subsurface_wrap(
+                                n,
+                                v,
+                                l,
+                                mat,
+                                color.mul(Vec3::splat(0.4).add(vis.scale(0.6))),
+                            ));
                         }
                     }
                     ResolvedLight::Point {
                         pos,
                         color,
                         distance,
+                        shadow_radius,
                     } => {
                         let to_l = pos.sub(wp);
                         let d = to_l.length().max(0.05);
@@ -698,19 +757,34 @@ fn shade_fragment_full(
                         }
                         let falloff = (1.0 - (d / *distance).clamp(0.0, 1.0)).powi(2);
                         let atten = falloff / (1.0 + 0.14 * d * d);
-                        let vis = eval_shadow_vis(sctx, true, wp, n, l, d - 0.02, 0.05, px, py);
+                        let vis = eval_shadow_vis_rgb(
+                            sctx,
+                            true,
+                            wp,
+                            n,
+                            l,
+                            d - 0.02,
+                            *shadow_radius,
+                            px,
+                            py,
+                        );
                         if raw_ndotl > 0.0 {
                             lo = lo.add(eval_physical_brdf(
                                 n,
+                                t_aniso,
+                                b_aniso,
+                                has_aniso,
                                 v,
                                 l,
                                 ndotv,
                                 raw_ndotl,
                                 albedo,
                                 f0,
+                                ms_comp,
+                                metallic,
                                 mat,
                                 rough,
-                                color.scale(atten * vis),
+                                color.mul(vis).scale(atten),
                             ));
                         }
                         if mat.subsurface > 0.01 {
@@ -723,6 +797,7 @@ fn shade_fragment_full(
                         color,
                         cos_outer,
                         cos_inner,
+                        shadow_radius,
                     } => {
                         let to_l = pos.sub(wp);
                         let d = to_l.length().max(0.05);
@@ -738,31 +813,159 @@ fn shade_fragment_full(
                             continue;
                         }
                         let atten = spot / (1.0 + 0.1 * d * d);
-                        let vis = eval_shadow_vis(sctx, true, wp, n, l, d - 0.02, 0.04, px, py);
+                        let vis = eval_shadow_vis_rgb(
+                            sctx,
+                            true,
+                            wp,
+                            n,
+                            l,
+                            d - 0.02,
+                            *shadow_radius,
+                            px,
+                            py,
+                        );
                         lo = lo.add(eval_physical_brdf(
                             n,
+                            t_aniso,
+                            b_aniso,
+                            has_aniso,
                             v,
                             l,
                             ndotv,
                             raw_ndotl,
                             albedo,
                             f0,
+                            ms_comp,
+                            metallic,
                             mat,
                             rough,
-                            color.scale(atten * vis),
+                            color.mul(vis).scale(atten),
                         ));
                     }
                 }
             }
 
             let rim = (1.0 - ndotv).powf(3.2) * mat.rim_strength * 0.22;
-            ambient.add(lo).add(Vec3::splat(rim)).add(mat.emissive)
+            (ambient.add(lo).add(Vec3::splat(rim)).add(emissive), eff_alpha)
         }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn eval_shadow_vis(
+fn trace_single_refraction(
+    sctx: &ShadeContext<'_>,
+    mat: &ResolvedMaterial3D,
+    wp: Vec3,
+    n: Vec3,
+    incident: Vec3,
+    refl_dir: Vec3,
+    ior: f32,
+    rough: f32,
+    px: u32,
+    py: u32,
+    allow_secondary_rays: bool,
+) -> (Vec3, f32) {
+    let eta = 1.0 / ior.max(1.01);
+    let refr_dir = refract_vec(incident, n, eta).unwrap_or(refl_dir);
+    let mut transmitted = sctx.env.sample_specular(refr_dir, rough * 0.35);
+    let mut path_len = mat.thickness.max(0.15);
+
+    if allow_secondary_rays
+        && sctx.raytraced_reflections
+        && let Some(bvh) = sctx.bvh
+    {
+        let refr_orig = wp.sub(n.scale(RAY_EPSILON * 12.0));
+        if let Some(hit) = bvh.intersect_closest(refr_orig, refr_dir, RAY_EPSILON, 1e4) {
+            path_len = hit.t.min(mat.thickness.max(0.5) * 4.0);
+            if !hit.front_facing {
+                let exit_dir = refract_vec(refr_dir, hit.world_normal, ior.max(1.01))
+                    .unwrap_or(refr_dir);
+                let exit_orig = hit.world_pos.sub(hit.world_normal.scale(RAY_EPSILON * 12.0));
+                if let Some(bg_hit) = bvh.intersect_closest(exit_orig, exit_dir, RAY_EPSILON, 1e4) {
+                    let bg_mat = &sctx.meshes[bg_hit.mesh_idx].material;
+                    let (bg_col, _) = shade_fragment_full(
+                        sctx,
+                        bg_mat,
+                        bg_hit.world_pos,
+                        bg_hit.world_normal,
+                        [1.0, 0.0, 0.0, 1.0],
+                        bg_hit.uv,
+                        exit_dir.scale(-1.0),
+                        px,
+                        py,
+                        false,
+                    );
+                    transmitted = bg_col;
+                } else {
+                    transmitted = sctx.env.sample_specular(exit_dir, rough * 0.35);
+                }
+            } else {
+                let hit_mat = &sctx.meshes[hit.mesh_idx].material;
+                let (h_col, _) = shade_fragment_full(
+                    sctx,
+                    hit_mat,
+                    hit.world_pos,
+                    hit.world_normal,
+                    [1.0, 0.0, 0.0, 1.0],
+                    hit.uv,
+                    refr_dir.scale(-1.0),
+                    px,
+                    py,
+                    false,
+                );
+                transmitted = h_col;
+            }
+        }
+    }
+    (transmitted, path_len)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_transmissive_refraction(
+    sctx: &ShadeContext<'_>,
+    mat: &ResolvedMaterial3D,
+    wp: Vec3,
+    n: Vec3,
+    v: Vec3,
+    refl_dir: Vec3,
+    rough: f32,
+    px: u32,
+    py: u32,
+    allow_secondary_rays: bool,
+) -> Vec3 {
+    let incident = v.scale(-1.0);
+    let (transmitted, path_len) = if mat.dispersion > 0.01 {
+        // Spectral RGB dispersion (`KHR_materials_dispersion`)
+        let [ior_r, ior_g, ior_b] = dispersion_channel_iors(mat.ior, mat.dispersion);
+        let (cr, lr) = trace_single_refraction(
+            sctx, mat, wp, n, incident, refl_dir, ior_r, rough, px, py, allow_secondary_rays,
+        );
+        let (cg, lg) = trace_single_refraction(
+            sctx, mat, wp, n, incident, refl_dir, ior_g, rough, px, py, allow_secondary_rays,
+        );
+        let (cb, lb) = trace_single_refraction(
+            sctx, mat, wp, n, incident, refl_dir, ior_b, rough, px, py, allow_secondary_rays,
+        );
+        (Vec3::new(cr.x, cg.y, cb.z), (lr + lg + lb) / 3.0)
+    } else {
+        trace_single_refraction(
+            sctx, mat, wp, n, incident, refl_dir, mat.ior, rough, px, py, allow_secondary_rays,
+        )
+    };
+
+    // Beer-Lambert exponential volume absorption tinted by `attenuation_color`
+    let att_dist = mat.attenuation_distance.max(0.05);
+    let sigma = Vec3::new(
+        -(mat.attenuation_color.x.clamp(0.02, 1.0).ln()) / att_dist,
+        -(mat.attenuation_color.y.clamp(0.02, 1.0).ln()) / att_dist,
+        -(mat.attenuation_color.z.clamp(0.02, 1.0).ln()) / att_dist,
+    );
+    let absorb = sigma.scale(-path_len).exp();
+    transmitted.mul(absorb)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_shadow_vis_rgb(
     sctx: &ShadeContext<'_>,
     cast_shadow: bool,
     wp: Vec3,
@@ -772,14 +975,14 @@ fn eval_shadow_vis(
     angular_radius: f32,
     px: u32,
     py: u32,
-) -> f32 {
+) -> Vec3 {
     if !cast_shadow {
-        return 1.0;
+        return Vec3::ONE;
     }
     if sctx.raytraced_shadows
         && let Some(bvh) = sctx.bvh
     {
-        return bvh.trace_soft_shadow(
+        return bvh.trace_soft_shadow_rgb(
             wp,
             n,
             dir_to_light,
@@ -791,21 +994,36 @@ fn eval_shadow_vis(
         );
     }
     if max_dist > 1e3 {
-        sctx.shadow_map.map(|sm| sm.sample_pcf(wp, n)).unwrap_or(1.0)
+        let s = sctx
+            .shadow_map
+            .map(|sm| {
+                if sctx.pcss_shadows {
+                    sm.sample_pcss(wp, n, px, py)
+                } else {
+                    sm.sample_pcf(wp, n)
+                }
+            })
+            .unwrap_or(1.0);
+        Vec3::splat(s)
     } else {
-        1.0
+        Vec3::ONE
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn eval_physical_brdf(
     n: Vec3,
+    t_aniso: Vec3,
+    b_aniso: Vec3,
+    has_aniso: bool,
     v: Vec3,
     l: Vec3,
     ndotv: f32,
     ndotl: f32,
     albedo: Vec3,
     f0: Vec3,
+    ms_comp: Vec3,
+    metallic: f32,
     mat: &ResolvedMaterial3D,
     roughness: f32,
     radiance: Vec3,
@@ -813,22 +1031,31 @@ fn eval_physical_brdf(
     let h = v.add(l).normalize();
     let ndoth = n.dot(h).max(0.0);
     let hdotv = h.dot(v).max(0.0);
-
-    let ndf = distribution_ggx(ndoth, roughness);
-    let g = geometry_schlick_ggx(ndotv, roughness) * geometry_schlick_ggx(ndotl, roughness);
     let f = fresnel_schlick(hdotv, f0);
 
-    let spec = f.scale((ndf * g) / (4.0 * ndotv * ndotl).max(1e-4));
+    let spec = if has_aniso {
+        let dv = eval_anisotropic_ggx_dv(n, t_aniso, b_aniso, v, l, h, roughness, mat.anisotropy);
+        f.mul(ms_comp).scale(dv)
+    } else {
+        let ndf = distribution_ggx(ndoth, roughness);
+        let g = geometry_schlick_ggx(ndotv, roughness) * geometry_schlick_ggx(ndotl, roughness);
+        f.mul(ms_comp).scale((ndf * g) / (4.0 * ndotv * ndotl).max(1e-4))
+    };
+
     let kd = Vec3::ONE
         .sub(f)
-        .scale((1.0 - mat.metallic) * (1.0 - mat.transmission));
+        .scale((1.0 - metallic) * (1.0 - mat.transmission));
     let diff = kd.mul(albedo).scale(1.0 / PI);
 
     let mut total = diff.add(spec);
     if mat.clearcoat > 0.01 {
-        let cc_d = distribution_ggx(ndoth, 0.08);
+        let cc_d = distribution_ggx(ndoth, mat.clearcoat_roughness);
+        let cc_g = geometry_schlick_ggx(ndotv, mat.clearcoat_roughness)
+            * geometry_schlick_ggx(ndotl, mat.clearcoat_roughness);
         let cc_f = 0.04 + 0.96 * (1.0 - hdotv).powi(5);
-        total = total.add(Vec3::splat(mat.clearcoat * cc_d * cc_f * 0.25));
+        let cc_atten = (1.0 - mat.clearcoat * cc_f).clamp(0.0, 1.0);
+        let cc_spec = mat.clearcoat * (cc_d * cc_g * cc_f) / (4.0 * ndotv * ndotl).max(1e-4);
+        total = total.scale(cc_atten).add(Vec3::splat(cc_spec));
     }
     if mat.sheen > 0.01 {
         let sheen_d = distribution_charlie(ndoth, mat.sheen_roughness);
@@ -924,6 +1151,7 @@ pub fn render_single_view(
         lights,
         env,
         shadow_map,
+        pcss_shadows: spec.post.pcss_shadows,
         bvh,
         raytraced_shadows: spec.post.raytraced_shadows && bvh.is_some(),
         shadow_samples: spec.post.shadow_samples.clamp(1, 8),
@@ -959,7 +1187,6 @@ pub fn render_single_view(
         fill_backdrop(spec, env, &cam, bg_top, bg_bot, rw, rh, &mut hdr);
         render_wireframe_all(scene, &cam, rw, rh, &mut hdr, &mut alpha, &mut depth);
     } else {
-        // 32x32 Multi-Core Tile-Based Parallel Rasterization (Intel Larrabee style)
         render_tiled_raster(
             scene,
             &sctx,
@@ -976,7 +1203,7 @@ pub fn render_single_view(
         );
     }
 
-    // Edge-preserving À-trous Wavelet Denoiser (automatic on PathTrace or Raytraced AO/Shadows!)
+    // Edge-preserving À-trous Wavelet Denoiser
     if spec.post.denoise
         || matches!(spec.shading, ShadingMode3D::PathTrace)
         || (sctx.raytraced_ao && sctx.rtao_samples <= 6)
@@ -984,7 +1211,7 @@ pub fn render_single_view(
         apply_atrous_denoise(&mut hdr, &depth, &nbuf, rw, rh);
     }
 
-    // Screen-space SSAO-lite fallback when BVH RTAO is not active
+    // Horizon-Based GTAO + Bilateral Blur (replaces raw depth-only SSAO-lite)
     if spec.post.ssao
         && !sctx.raytraced_ao
         && spec.post.ssao_strength > 0.01
@@ -993,7 +1220,15 @@ pub fn render_single_view(
             ShadingMode3D::Wireframe | ShadingMode3D::Normal | ShadingMode3D::PathTrace
         )
     {
-        apply_ssao_lite(&mut hdr, &depth, rw, rh, spec.post.ssao_strength.clamp(0.0, 1.0));
+        apply_gtao(
+            &mut hdr,
+            &depth,
+            &nbuf,
+            rw,
+            rh,
+            &cam,
+            spec.post.ssao_strength.clamp(0.0, 1.0),
+        );
     }
 
     // Atmospheric distance + height fog
@@ -1006,7 +1241,7 @@ pub fn render_single_view(
         apply_atmospheric_fog(&mut hdr, &depth, rw, rh, &cam, fog, fog_rgb);
     }
 
-    // Silhouette ink outlines (explicit or automatic on CelToon)
+    // Silhouette ink outlines
     let outline_px = if spec.post.outline_width > 0.01 {
         spec.post.outline_width
     } else if matches!(spec.shading, ShadingMode3D::CelToon) {
@@ -1031,15 +1266,20 @@ pub fn render_single_view(
         apply_depth_of_field(&mut hdr, &depth, rw, rh, &cam, dof);
     }
 
-    // HDR Bloom
+    // 4-Level Progressive Dual-Kawase / `UnrealBloomPass` HDR Bloom
     if spec.post.bloom_strength > 0.01 {
-        apply_hdr_bloom(
+        apply_dual_kawase_bloom(
             &mut hdr,
             rw,
             rh,
             spec.post.bloom_threshold.max(0.2),
             spec.post.bloom_strength.clamp(0.0, 2.0),
         );
+    }
+
+    // Optional radial lens Chromatic Aberration
+    if spec.post.chromatic_aberration > 0.01 {
+        apply_chromatic_aberration(&mut hdr, rw, rh, spec.post.chromatic_aberration);
     }
 
     tonemap_and_downsample_rgba8(
@@ -1050,8 +1290,11 @@ pub fn render_single_view(
         eff_ssaa,
         spec.post.exposure.clamp(0.1, 8.0),
         spec.post.vignette.clamp(0.0, 0.85),
+        spec.post.film_grain.clamp(0.0, 0.25),
         spec.post.tone_mapping,
         spec.transparent_bg,
+        spec.post.color_grade.as_deref(),
+        spec.post.fxaa,
     )
 }
 
@@ -1105,29 +1348,47 @@ fn render_tiled_raster(
     let tiles_y = rh.div_ceil(TILE_SIZE);
     let tile_count = tiles_x * tiles_y;
 
-    // 1. Project, clip, and collect opaque then translucent screen-space triangles
-    let mut mesh_order: Vec<usize> = (0..scene.meshes.len()).collect();
-    mesh_order.sort_by_key(|&i| {
-        let m = &scene.meshes[i].material;
-        m.opacity < 0.99 || m.transmission > 0.01
-    });
+    // Lazily compute MikkTSpace tangents only for meshes that use normal maps or anisotropy
+    let mesh_tangents: Vec<Option<Vec<[f32; 4]>>> = scene
+        .meshes
+        .iter()
+        .map(|m| {
+            if m.material.normal_map.is_some() || m.material.anisotropy.abs() > 0.01 {
+                Some(compute_mikktspace_tangents(&m.vertices, &m.indices))
+            } else {
+                None
+            }
+        })
+        .collect();
 
-    let mut screen_tris = Vec::<ScreenTri>::with_capacity(scene.total_triangles);
-    let mut tile_bins: Vec<Vec<u32>> = (0..tile_count).map(|_| Vec::new()).collect();
+    // Project & clip opaque and translucent triangles separately so translucent triangles sort far-to-near
+    let mut opaque_tris = Vec::<ScreenTri>::with_capacity(scene.total_triangles);
+    let mut trans_tris = Vec::<ScreenTri>::new();
 
-    for mesh_idx in mesh_order {
-        let mesh = &scene.meshes[mesh_idx];
+    for (mesh_idx, mesh) in scene.meshes.iter().enumerate() {
         if mesh.material.opacity <= 0.005 {
             continue;
         }
-        let is_translucent = mesh.material.opacity < 0.99;
+        let is_translucent =
+            (mesh.material.opacity < 0.99 && mesh.material.alpha_cutoff.is_none())
+                || mesh.material.shadow_catcher;
+        let tangents_opt = mesh_tangents[mesh_idx].as_deref();
 
         for &[i0, i1, i2] in &mesh.indices {
             let v0 = mesh.vertices[i0 as usize];
             let v1 = mesh.vertices[i1 as usize];
             let v2 = mesh.vertices[i2 as usize];
+            let t0 = tangents_opt
+                .and_then(|ts| ts.get(i0 as usize).copied())
+                .unwrap_or([1.0, 0.0, 0.0, 1.0]);
+            let t1 = tangents_opt
+                .and_then(|ts| ts.get(i1 as usize).copied())
+                .unwrap_or([1.0, 0.0, 0.0, 1.0]);
+            let t2 = tangents_opt
+                .and_then(|ts| ts.get(i2 as usize).copied())
+                .unwrap_or([1.0, 0.0, 0.0, 1.0]);
             let face_n = v1.pos.sub(v0.pos).cross(v2.pos.sub(v0.pos)).normalize();
-            let cv = |v: Vertex3D| -> ClipVert {
+            let cv = |v: Vertex3D, tan: [f32; 4]| -> ClipVert {
                 ClipVert {
                     clip: cam.view_proj.project_point(v.pos),
                     world_pos: v.pos,
@@ -1136,34 +1397,54 @@ fn render_tiled_raster(
                     } else {
                         v.normal
                     },
+                    tangent: tan,
                     uv: v.uv,
                 }
             };
-            let (clipped, count) = clip_tri_near_plane(cv(v0), cv(v1), cv(v2));
+            let (clipped, count) = clip_tri_near_plane(cv(v0, t0), cv(v1, t1), cv(v2, t2));
             if count < 3 {
                 continue;
             }
             for k in 1..(count - 1) {
                 let tri = [clipped[0], clipped[k], clipped[k + 1]];
-                if let Some(st) = setup_screen_tri(tri, mesh_idx, mesh.material.double_sided, is_translucent, rw, rh) {
-                    let tri_id = screen_tris.len() as u32;
-                    let tx0 = st.min_x / TILE_SIZE;
-                    let tx1 = (st.max_x / TILE_SIZE).min(tiles_x - 1);
-                    let ty0 = st.min_y / TILE_SIZE;
-                    let ty1 = (st.max_y / TILE_SIZE).min(tiles_y - 1);
-                    screen_tris.push(st);
-                    for ty in ty0..=ty1 {
-                        let trow = ty * tiles_x;
-                        for tx in tx0..=tx1 {
-                            tile_bins[trow + tx].push(tri_id);
-                        }
+                if let Some(st) = setup_screen_tri(
+                    tri,
+                    mesh_idx,
+                    mesh.material.double_sided,
+                    is_translucent,
+                    rw,
+                    rh,
+                ) {
+                    if is_translucent {
+                        trans_tris.push(st);
+                    } else {
+                        opaque_tris.push(st);
                     }
                 }
             }
         }
     }
 
-    // 2. Render tile-rows in parallel across CPU cores (`std::thread::scope`, zero unsafe!)
+    // Painter's back-to-front depth sort for translucent & shadow-catcher triangles
+    trans_tris.sort_unstable_by(|a, b| b.avg_z.total_cmp(&a.avg_z));
+    let mut screen_tris = opaque_tris;
+    screen_tris.extend(trans_tris);
+
+    let mut tile_bins: Vec<Vec<u32>> = (0..tile_count).map(|_| Vec::new()).collect();
+    for (idx, st) in screen_tris.iter().enumerate() {
+        let tri_id = idx as u32;
+        let tx0 = st.min_x / TILE_SIZE;
+        let tx1 = (st.max_x / TILE_SIZE).min(tiles_x - 1);
+        let ty0 = st.min_y / TILE_SIZE;
+        let ty1 = (st.max_y / TILE_SIZE).min(tiles_y - 1);
+        for ty in ty0..=ty1 {
+            let trow = ty * tiles_x;
+            for tx in tx0..=tx1 {
+                tile_bins[trow + tx].push(tri_id);
+            }
+        }
+    }
+
     let workers = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(2)
@@ -1200,7 +1481,6 @@ fn render_tiled_raster(
             let band_y0 = y_start;
 
             scope.spawn(move || {
-                // L1/L2 cache-resident scratch tile buffers (reused across all tiles on this thread)
                 let mut t_hdr = [Vec3::ZERO; TILE_PIXELS];
                 let mut t_alpha = [1.0_f32; TILE_PIXELS];
                 let mut t_depth = [1.0_f32; TILE_PIXELS];
@@ -1216,7 +1496,6 @@ fn render_tiled_raster(
                         let x1 = (x0 + TILE_SIZE).min(rw);
                         let tw = x1 - x0;
 
-                        // Initialize tile backdrop in L1 cache
                         for ly in 0..th {
                             let gy = y0 + ly;
                             let fy = (gy as f32 + 0.5) / (rh.max(1) as f32);
@@ -1240,7 +1519,6 @@ fn render_tiled_raster(
                             }
                         }
 
-                        // Rasterize binned triangles overlapping this tile with incremental edge stepping + Early-Z
                         for &tri_id in &bins_ref[ty * tiles_x + tx] {
                             let st = &tris_ref[tri_id as usize];
                             let mat = &sctx.meshes[st.mesh_idx].material;
@@ -1274,7 +1552,6 @@ fn render_tiled_raster(
                                     {
                                         let z = b0 * st.sz[0] + b1 * st.sz[1] + b2 * st.sz[2];
                                         let tidx = trow + (gx - x0);
-                                        // Early-Z rejection BEFORE perspective attribute interpolation & PBR shading!
                                         if z >= 0.0 && z <= 1.0 && z < t_depth[tidx] {
                                             let pw0 = b0 * st.inv_w[0];
                                             let pw1 = b1 * st.inv_w[1];
@@ -1294,16 +1571,23 @@ fn render_tiled_raster(
                                                 .add(st.wn[2].scale(k2))
                                                 .scale(st.n_sign)
                                                 .normalize();
+                                            let wt = [
+                                                st.wt[0][0] * k0 + st.wt[1][0] * k1 + st.wt[2][0] * k2,
+                                                st.wt[0][1] * k0 + st.wt[1][1] * k1 + st.wt[2][1] * k2,
+                                                st.wt[0][2] * k0 + st.wt[1][2] * k1 + st.wt[2][2] * k2,
+                                                st.wt[0][3],
+                                            ];
                                             let uv = Vec2::new(
                                                 st.uv[0].x * k0 + st.uv[1].x * k1 + st.uv[2].x * k2,
                                                 st.uv[0].y * k0 + st.uv[1].y * k1 + st.uv[2].y * k2,
                                             );
                                             let view_dir = cam.eye.sub(wp).normalize();
-                                            let shaded = shade_fragment_full(
+                                            let (shaded, eff_alpha) = shade_fragment_full(
                                                 sctx,
                                                 mat,
                                                 wp,
                                                 wn,
+                                                wt,
                                                 uv,
                                                 view_dir,
                                                 gx as u32,
@@ -1311,12 +1595,15 @@ fn render_tiled_raster(
                                                 true,
                                             );
 
-                                            if st.is_translucent {
-                                                let op = mat.opacity;
+                                            if eff_alpha <= 1e-4 {
+                                                // Discarded cutout (`alpha_cutoff`) or unshadowed `shadow_catcher`
+                                            } else if st.is_translucent {
+                                                let op = eff_alpha.clamp(0.0, 1.0);
                                                 t_hdr[tidx] =
                                                     t_hdr[tidx].scale(1.0 - op).add(shaded.scale(op));
                                                 t_alpha[tidx] =
-                                                    (t_alpha[tidx] + op * (1.0 - t_alpha[tidx])).clamp(0.0, 1.0);
+                                                    (t_alpha[tidx] + op * (1.0 - t_alpha[tidx]))
+                                                        .clamp(0.0, 1.0);
                                             } else {
                                                 t_depth[tidx] = z;
                                                 t_hdr[tidx] = shaded;
@@ -1333,7 +1620,6 @@ fn render_tiled_raster(
                             }
                         }
 
-                        // Flush finished tile cleanly into disjoint band slices
                         for ly in 0..th {
                             let dst = (y0 + ly - band_y0) * rw + x0;
                             let src = ly * TILE_SIZE;
@@ -1381,8 +1667,6 @@ fn setup_screen_tri(
     if area.abs() < 1e-4 {
         return None;
     }
-    // Right-handed CCW triangles project with POSITIVE signed area in Y-down screen space
-    // (`sy` increases downward while `sx` increases rightward).
     let front_facing = area > 0.0;
     if !front_facing && !double_sided {
         return None;
@@ -1409,7 +1693,6 @@ fn setup_screen_tri(
     let db1_dx = (sy[0] - sy[2]) * inv_area;
     let db1_dy = -(sx[0] - sx[2]) * inv_area;
 
-    // Exact Direct3D/OpenGL top-left fill tie-breaker per edge (eliminates shared-edge seams).
     let is_top_left = |a: usize, b: usize| -> bool {
         let (ax, ay, bx, by) = if front_facing {
             (sx[a], sy[a], sx[b], sy[b])
@@ -1432,9 +1715,11 @@ fn setup_screen_tri(
         inv_w,
         wp: [tri[0].world_pos, tri[1].world_pos, tri[2].world_pos],
         wn: [tri[0].world_normal, tri[1].world_normal, tri[2].world_normal],
+        wt: [tri[0].tangent, tri[1].tangent, tri[2].tangent],
         uv: [tri[0].uv, tri[1].uv, tri[2].uv],
         n_sign: if front_facing { 1.0 } else { -1.0 },
         is_translucent,
+        avg_z: (sz[0] + sz[1] + sz[2]) / 3.0,
         inv_area,
         db0_dx,
         db0_dy,
@@ -1525,12 +1810,12 @@ fn render_pathtrace_tiled(
                                     first_n = hit.world_normal;
                                 }
                                 let mat = &sctx.meshes[hit.mesh_idx].material;
-                                // Direct + analytical IBL base
-                                let direct = shade_fragment_full(
+                                let (direct, _) = shade_fragment_full(
                                     sctx,
                                     mat,
                                     hit.world_pos,
                                     hit.world_normal,
+                                    [1.0, 0.0, 0.0, 1.0],
                                     hit.uv,
                                     ray_dir.scale(-1.0),
                                     x as u32,
@@ -1538,9 +1823,13 @@ fn render_pathtrace_tiled(
                                     false,
                                 );
 
-                                // One stochastic GI bounce (cosine hemisphere for diffuse, lobe for metallic)
-                                let (albedo, rough, n) =
-                                    sample_procedural_albedo_and_bump(mat, hit.world_pos, hit.world_normal, hit.uv);
+                                let (albedo, metallic, rough, _, _, _, n) = sample_material_surface(
+                                    mat,
+                                    hit.world_pos,
+                                    hit.world_normal,
+                                    [1.0, 0.0, 0.0, 1.0],
+                                    hit.uv,
+                                );
                                 let (t_ax, b_ax) = build_onb(n);
                                 let u1 = ((seed & 0xFFFF) as f32 + 0.5) / 65536.0;
                                 let u2 = (((seed >> 16) & 0xFFFF) as f32 + 0.5) / 65536.0;
@@ -1558,18 +1847,19 @@ fn render_pathtrace_tiled(
                                     bvh.intersect_closest(bounce_orig, bounce_dir, RAY_EPSILON, 1e4)
                                 {
                                     let b_mat = &sctx.meshes[b_hit.mesh_idx].material;
-                                    let b_col = shade_fragment_full(
+                                    let (b_col, _) = shade_fragment_full(
                                         sctx,
                                         b_mat,
                                         b_hit.world_pos,
                                         b_hit.world_normal,
+                                        [1.0, 0.0, 0.0, 1.0],
                                         b_hit.uv,
                                         bounce_dir.scale(-1.0),
                                         x as u32,
                                         y as u32,
                                         false,
                                     );
-                                    b_col.mul(albedo).scale(0.52 * (1.0 - mat.metallic * 0.5))
+                                    b_col.mul(albedo).scale(0.52 * (1.0 - metallic * 0.5))
                                 } else {
                                     sctx.env.sample_specular(bounce_dir, rough).mul(albedo).scale(0.18)
                                 };
@@ -1598,6 +1888,10 @@ fn render_pathtrace_tiled(
     });
 }
 
+// ============================================================================
+// Wireframe Line Rasterizer
+// ============================================================================
+
 fn render_wireframe_all(
     scene: &FlattenedScene3D,
     cam: &ResolvedCamera,
@@ -1607,69 +1901,50 @@ fn render_wireframe_all(
     alpha: &mut [f32],
     depth: &mut [f32],
 ) {
-    for mesh in &scene.meshes {
-        let col = mesh.material.base_color.add(mesh.material.emissive);
-        for &[i0, i1, i2] in &mesh.indices {
-            let cv = |v: Vertex3D| -> ClipVert {
-                ClipVert {
-                    clip: cam.view_proj.project_point(v.pos),
-                    world_pos: v.pos,
-                    world_normal: v.normal,
-                    uv: v.uv,
+    let mut draw_line = |a: Vec3, b: Vec3, col: Vec3| {
+        let steps = ((b.x - a.x).abs().max((b.y - a.y).abs())).ceil() as i32;
+        if steps <= 0 || steps > 8192 {
+            return;
+        }
+        let inv = 1.0 / (steps as f32);
+        for s in 0..=steps {
+            let t = (s as f32) * inv;
+            let px = (a.x + (b.x - a.x) * t).round() as i32;
+            let py = (a.y + (b.y - a.y) * t).round() as i32;
+            let pz = a.z + (b.z - a.z) * t;
+            if px >= 0 && px < rw as i32 && py >= 0 && py < rh as i32 && (0.0..=1.0).contains(&pz) {
+                let idx = (py as usize) * rw + (px as usize);
+                if pz <= depth[idx] + 0.002 {
+                    depth[idx] = pz;
+                    hdr[idx] = col;
+                    alpha[idx] = 1.0;
                 }
-            };
-            let (clipped, count) = clip_tri_near_plane(
-                cv(mesh.vertices[i0 as usize]),
-                cv(mesh.vertices[i1 as usize]),
-                cv(mesh.vertices[i2 as usize]),
-            );
-            if count < 3 {
+            }
+        }
+    };
+
+    for mesh in &scene.meshes {
+        let col = mesh.material.base_color.max(Vec3::splat(0.18));
+        for &[i0, i1, i2] in &mesh.indices {
+            let pts = [
+                cam.view_proj.project_point(mesh.vertices[i0 as usize].pos),
+                cam.view_proj.project_point(mesh.vertices[i1 as usize].pos),
+                cam.view_proj.project_point(mesh.vertices[i2 as usize].pos),
+            ];
+            if pts.iter().any(|p| p[3] <= 1e-4) {
                 continue;
             }
-            for k in 1..(count - 1) {
-                let tri = [clipped[0], clipped[k], clipped[k + 1]];
-                let mut pts = [Vec3::ZERO; 3];
-                let mut ok = true;
-                for i in 0..3 {
-                    let w = tri[i].clip[3];
-                    if w <= 1e-6 {
-                        ok = false;
-                        break;
-                    }
-                    let iw = 1.0 / w;
-                    pts[i] = Vec3::new(
-                        (tri[i].clip[0] * iw * 0.5 + 0.5) * (rw as f32),
-                        (0.5 - tri[i].clip[1] * iw * 0.5) * (rh as f32),
-                        tri[i].clip[2] * iw * 0.5 + 0.5,
-                    );
-                }
-                if !ok {
-                    continue;
-                }
-                for (a, b) in [(0, 1), (1, 2), (2, 0)] {
-                    let (p0, p1) = (pts[a], pts[b]);
-                    let steps = (p1.x - p0.x)
-                        .abs()
-                        .max((p1.y - p0.y).abs())
-                        .ceil()
-                        .clamp(1.0, 4096.0) as usize;
-                    for s in 0..=steps {
-                        let t = s as f32 / steps as f32;
-                        let x = (p0.x + (p1.x - p0.x) * t).round() as i32;
-                        let y = (p0.y + (p1.y - p0.y) * t).round() as i32;
-                        let z = p0.z + (p1.z - p0.z) * t;
-                        if x >= 0 && x < rw as i32 && y >= 0 && y < rh as i32 && (0.0..=1.0).contains(&z)
-                        {
-                            let idx = (y as usize) * rw + (x as usize);
-                            if z <= depth[idx] + 0.002 {
-                                depth[idx] = z;
-                                hdr[idx] = col;
-                                alpha[idx] = 1.0;
-                            }
-                        }
-                    }
-                }
-            }
+            let screen: [Vec3; 3] = std::array::from_fn(|k| {
+                let iw = 1.0 / pts[k][3];
+                Vec3::new(
+                    (pts[k][0] * iw * 0.5 + 0.5) * (rw as f32),
+                    (0.5 - pts[k][1] * iw * 0.5) * (rh as f32),
+                    pts[k][2] * iw * 0.5 + 0.5,
+                )
+            });
+            draw_line(screen[0], screen[1], col);
+            draw_line(screen[1], screen[2], col);
+            draw_line(screen[2], screen[0], col);
         }
     }
 }

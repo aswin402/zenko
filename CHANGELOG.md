@@ -4,6 +4,24 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.340] - 2026-12-28
+
+Shipped **Phase 1 of the Three.js r180+ PBR, Lighting, IBL & Cinema PostFX upgrade** for Zenko's pure-Rust 3D engine (`zenko-zstudio`), achieving physical material & lighting parity with Three.js `MeshPhysicalMaterial`, `PMREMGenerator`, `RectAreaLight` (LTC), `ShadowMaterial`, `GTAOPass`, `UnrealBloomPass`, and Khronos PBR Neutral / AgX color management.
+
+### 64×64 GGX PMREM, Split-Sum DFG LUT & Radiance `.hdr` Loader (`crates/zenko-zstudio/src/engine3d/environment.rs`, `constants.rs`)
+- **64×64 6-Mip Parallel GGX Prefiltering:** Replaced the 32×32 heuristic blur cubemap with parallel Hammersley GGX importance-sampled specular convolution across 6 roughness mips (64→32→16→8→4→2), plus `background_blurriness`, `background_intensity`, and 3-axis `rotation_xyz_deg`.
+- **Fdez-Agüera Multi-Scattering GGX Energy Conservation (`DfgLut`):** Added process-cached 32×32 Split-Sum BRDF Integration LUT eliminating rough-metal darkening (passing the White Furnace Test across `roughness 0.1..0.95`).
+- **Pure-Rust Radiance `.hdr` (RGBE) Decoder (`EquirectHdr`):** Decodes uncompressed & RLE `.hdr` equirectangular HDRIs directly into `PmremCubemap` (exposed via `hdr_path` in `zstudio(action="create_3d")`).
+
+### Physical PBR Extensions, LTC Area Lights, Embedded glTF Textures & Shadow Catcher (`crates/zenko-zstudio/src/engine3d/pbr_extra.rs`, `raster.rs`, `bvh.rs`, `io.rs`, `mod.rs`, `dsl.rs`, `session.rs`)
+- **Modern glTF 2.0 / `MeshPhysicalMaterial` Parity:** Added `anisotropy` + `anisotropy_rotation_deg` (`KHR_materials_anisotropy` Burley NDF + bent IBL reflection), chromatic glass `dispersion` (`KHR_materials_dispersion`), dielectric `specular_intensity` + `specular_color` (`KHR_materials_specular`), configurable `clearcoat_roughness` with base-layer energy attenuation `(1 - clearcoat * F_cc)`, `alpha_cutoff` (`MASK`), `unlit` (`KHR_materials_unlit`), `KHR_materials_volume` export/import, and embedded `.glb` `Texture2D` decoding (`baseColorTexture`, `normalTexture` + MikkTSpace tangent-space normal mapping, `metallicRoughnessTexture`, `occlusionTexture`, `emissiveTexture`).
+- **Smooth Triplanar & Procedural Textures:** Upgraded triplanar projection to smooth power-4 weight blending and added 4 procedural patterns (`fbm_noise`, `voronoi`, `brick`, `fabric`).
+- **LTC `RectAreaLight`, `AmbientLight`, PCSS & Shadow Catcher:** Added analytical horizon-clipped Heitz LTC `RectAreaLight` studio softbox strips, `AmbientLight`, transparent `ShadowMaterial` (`shadow_catcher` / `shadow_catcher_ground`), contact-hardening **PCSS** soft shadows (`pcss_shadows`), tinted transmissive glass shadows in `SceneBvh`, back-to-front depth-sorted translucent triangles, and `light(...)` + `shadow_catcher(true)` directives in `ZStudio-Pipe` `dsl.rs`.
+
+### Cinema PostFX & Exact Color Management (`crates/zenko-zstudio/src/engine3d/postfx.rs`)
+- **Exact Khronos PBR Neutral & Troy Sobotka AgX:** Added `ToneMapping3D::PbrNeutral` and upgraded `Agx` to the exact inset/log2/6th-order-sigmoid/outset curve.
+- **Horizon GTAO, Dual-Kawase Bloom & Cinematic Polish:** Upgraded `SSAO-lite` to normal-oriented Horizon-Based **GTAO + 3×3 bilateral blur**, upgraded box bloom to **4-level Dual-Kawase / `UnrealBloomPass`** with soft threshold knee, and added Interleaved Gradient Noise 8-bit dithering, `chromatic_aberration`, `film_grain`, `fxaa`, and `color_grade` 3D LUT reuse from `photo_ops`.
+
 ## [0.1.339] - 2026-12-28
 
 Shipped **Phase 3 (final phase) of the Sculta-inspired ZStudio 3D upgrade**: double-precision `f64` CAD/sculpt modeling ops with zero-index semantic selectors, BVH4-localized exact-segment CSG + zero-error coplanar simplification, pure-Rust LSCM UV unwrapping + MaxRects atlas packing + MikkTSpace glTF tangents, and pure-Rust manufacturing exports (`.3mf` + 9-check FDM DFM audit, analytic B-Rep `.step` AP214, and 1200×900 dimensioned 4-view `.svg` blueprints).
