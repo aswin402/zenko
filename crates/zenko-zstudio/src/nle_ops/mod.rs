@@ -4,6 +4,7 @@
 
 pub mod edit_algebra;
 pub mod stream_cache;
+pub mod streaming_bridge;
 pub mod vision_ops;
 
 pub use edit_algebra::{
@@ -12,6 +13,8 @@ pub use edit_algebra::{
 pub use stream_cache::{
     Lz4CacheStats, Lz4FrameCache, lz4_compress_block, lz4_decompress_block,
 };
+pub use streaming_bridge::render_nle_unified_streaming;
+pub(crate) use vision_ops::compute_saliency_center;
 pub use vision_ops::{
     MediaAudioProbe, MediaProbeReport, MediaVideoProbe, OpticalFlowField, SceneCut,
     SceneCutReport, apply_auto_reframe_frames, compute_auto_reframe_crops, detect_scene_cuts_file,

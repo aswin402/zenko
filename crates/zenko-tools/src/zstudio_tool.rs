@@ -52,14 +52,15 @@ use zenko_zstudio::{
     align_transcript_to_forced_words, analyze_part_features, analyze_reference_gif_bytes,
     analyze_reference_rgba_sequence, analyze_wav_audio, apply_brand_kit_to_motion,
     apply_nle_edit_ops, apply_photo_pipeline_f32, apply_project_patches, audit_3d_print_dfm,
-    compare_png_renders, compile_html_to_canvas, compile_html_to_motion,
+    bake_ops_to_cube_lut, compare_png_renders, compile_html_to_canvas, compile_html_to_motion,
     compile_markdown_to_motion_spec, compile_pdf_to_motion_spec, compile_pptx_to_motion_spec,
     compile_studio_recipe, compile_studio_template, compile_website_to_motion_spec,
     compile_zstudio_dsl, compose_pixmaps_contact_sheet_png, compute_part_clearance,
-    concat_scene_wav_tracks, decode_image_rgba, decode_png_to_rgba8, decode_wav_mono_f32,
-    decode_wav_stereo_f32, detect_browser_required_features, detect_scene_cuts_file,
-    encode_pixmaps_to_animated_webp, encode_pixmaps_to_apng, encode_pixmaps_to_gif,
-    encode_pixmaps_to_video, encode_rgba8_to_webp, export_animated_scene3d_to_glb,
+    concat_scene_wav_tracks, decode_image_linear_f32, decode_image_rgba, decode_png_to_rgba8,
+    decode_wav_mono_f32, decode_wav_stereo_f32, detect_browser_required_features,
+    detect_scene_cuts_file, encode_hdr_rgbe, encode_jpeg_baseline, encode_pixmaps_to_animated_webp,
+    encode_pixmaps_to_apng, encode_pixmaps_to_gif, encode_pixmaps_to_video, encode_rgba8_to_webp,
+    encode_tiff_linear, export_animated_scene3d_to_glb,
     export_motion_to_otio_json, export_nle_to_otio_json, export_scene3d_to_3mf,
     export_scene3d_to_blueprint_svg, export_scene3d_to_glb, export_scene3d_to_obj,
     export_scene3d_to_step, export_scene3d_to_stl, extract_brand_from_html_or_css,
@@ -152,7 +153,10 @@ impl Tool for ZStudioTool {
             ("text", json!({ "type": "string", "description": "Spoken script text for standalone `synthesize_voice` (produces `.wav` + `.srt` + per-frame lip-sync `mouth_open_per_frame` without creating any dummy video)." })),
             ("model_id", json!({ "type": "string", "description": "Optional local TTS model ID for `synthesize_voice` (defaults to installed Kokoro TTS model)." })),
             ("ops", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered non-destructive 32-bit float linear photo darkroom & Cinema VFX ops for `edit_image` (`tone_recovery`, `hsl_mixer`, `color_wheels`, `clarity_dehaze`, `denoise`, `inpaint`, `lens_correct`, `straighten`, `resize_lanczos`, `smart_sharpen`, `pro_vignette`, `crystal_grain`, `masked_adjust`, `hdr_fuse`, `glow_halation`, `chromatic_aberration`, `digital_glitch`, `turbulent_displace`, `directional_blur`, `radial_zoom_blur`, `ultra_key`, `logo_cutout`, `auto_color_match` [`reference_path`, `strength`, `skin_protect`], `resize`, `crop`, `trim`, `rotate`, `flip`, `adjust`, `curves`, `levels`, `auto_levels`, `color_grade`, `lut_cube`, `blur`, `sharpen`, `vignette`, `grain`, `duotone`, `rounded_corners`, `border`, `chroma_key`, `overlay`)." })),
-            ("bit_depth", json!({ "type": "integer", "enum": [8, 16], "description": "PNG output bit depth for `edit_image` / `patch_project` photo darkroom renders (`8` default with IGN dithering, `16` for true 16-bit-per-channel PNG export)." })),
+            ("bit_depth", json!({ "type": "integer", "enum": [8, 16, 32], "description": "Output bit depth for `edit_image` / `patch_project` photo darkroom renders (`8` default PNG with IGN dithering, `16` for true 16-bit PNG or 16-bit Deflate TIFF, `32` for 32-bit IEEE float linear Deflate TIFF)." })),
+            ("jpeg_quality", json!({ "type": "integer", "description": "JPEG output quality (`1..=100`, default `92`) when `format: \"jpg\"`." })),
+            ("export_lut_cube", json!({ "type": "boolean", "description": "When true on `edit_image` or `patch_project` photo render, bakes the color grading ops into a sibling Adobe/DaVinci `.cube` 3D LUT file." })),
+            ("lut_size", json!({ "type": "integer", "description": "3D LUT cube grid size (`17..=65`, default `33`) when `export_lut_cube: true`." })),
             ("render_scopes", json!({ "type": "boolean", "description": "When true on `edit_image` or `patch_project` photo render, writes a sibling 3-panel 60/30/10 RGB Parade / Luma Waveform / CbCr Vectorscope diagnostic PNG." })),
             ("source_path", json!({ "type": "string", "description": "Source raster image path (PNG/JPEG+EXIF/WebP/GIF) when creating a non-destructive `photo` darkroom project via `patch_project` (`op: create`)." })),
             ("project", json!({ "type": "string", "description": "Project slug or `.zstudio.json` path for `patch_project` (defaults to `hub:zstudio/projects/<slug>.zstudio.json`)." })),
@@ -167,12 +171,12 @@ impl Tool for ZStudioTool {
             ("cut_threshold", json!({ "type": "number", "description": "Scene cut detection threshold (`0.08..=0.95`, default `0.35`)." })),
             ("min_shot_sec", json!({ "type": "number", "description": "Minimum shot duration in seconds between detected scene cuts (default `0.5`)." })),
             ("overlays", json!({ "type": "array", "items": { "type": "object" }, "description": "Timed PNG/WebP or inline ZStudio `canvas` overlays for `edit_video` (`path`|`canvas`, `x`, `y`, `width`, `height`, `start_sec`, `end_sec`, `opacity`)." })),
-            ("grade", json!({ "type": "object", "description": "Master color grade for `edit_video` (`preset`, `exposure`, `contrast`, `saturation`, `gamma`, `lut_cube_path`, `lut_cube_text`, `strength`)." })),
+            ("grade", json!({ "type": "object", "description": "Master color grade for `edit_video` (`preset`, `exposure`, `contrast`, `saturation`, `gamma`, `lut_cube_path`, `lut_cube_text`, `strength`, plus full 32-bit linear darkroom `tone_recovery`, `hsl_mixer`, `color_wheels`, `curves_rgb`)." })),
             ("export_otio", json!({ "type": "boolean", "description": "Export a sibling OpenTimelineIO (`.otio`) timeline file alongside `create_video` or `edit_video` (importable in DaVinci Resolve, Premiere Pro, Kdenlive, Blender)." })),
             ("engine", json!({ "type": "string", "enum": ["auto", "pure_rust", "browser"], "description": "Execution engine for `render_html`: `auto` compiles standard HTML/CSS/Tailwind in pure Rust (~5-15ms, zero browser) and routes `<canvas>`/`<script>`/`backdrop-filter`/3D CSS/`@keyframes` through headless `zenko-browser`; `pure_rust` forces pure-Rust compilation; `browser` forces headless `zenko-browser` capture." })),
             ("duration_sec", json!({ "type": "number", "description": "Total duration in seconds for browser-captured animated `render_html` (when HTML uses JS/CSS animations instead of `<section data-scene data-duration>`)." })),
-            ("output", json!({ "type": "string", "description": "Optional output path (defaults to `hub:zstudio/<slug>_<timestamp>.<ext>`). Extension infers format (`svg`, `png`, `webp`, `pdf`, `gif`, `mp4`, `webm`)." })),
-            ("format", json!({ "type": "string", "enum": ["svg", "png", "webp", "pdf", "gif", "apng", "animated_svg", "lottie", "mp4", "webm", "webm_alpha", "prores_4444", "mov_alpha", "otio", "glb", "obj", "stl", "3mf", "step", "stp", "blueprint_svg", "blueprint", "wav"], "description": "Explicit output format (`svg`, `png`, `webp`, `pdf` for 2D stills; `glb`, `obj`, `stl`, `3mf`, `step`, `blueprint_svg`, `png`, `webp`, `mp4`, `webm`, `gif`, `apng` for `create_3d`; `wav` for `synthesize_voice`/`mix_audio`; `gif`, `apng`, `webp`, `animated_svg`, `lottie` for animations; `mp4`, `webm`, `webm_alpha` [VP9 yuva420p], `prores_4444` [10-bit ProRes 4444 .mov alpha] for videos; `otio` for OpenTimelineIO)." })),
+            ("output", json!({ "type": "string", "description": "Optional output path (defaults to `hub:zstudio/<slug>_<timestamp>.<ext>`). Extension infers format (`svg`, `png`, `webp`, `jpg`, `tiff`, `hdr`, `pdf`, `gif`, `mp4`, `webm`)." })),
+            ("format", json!({ "type": "string", "enum": ["svg", "png", "webp", "jpg", "jpeg", "tiff", "hdr", "pdf", "gif", "apng", "animated_svg", "lottie", "mp4", "webm", "webm_alpha", "prores_4444", "mov_alpha", "otio", "glb", "obj", "stl", "3mf", "step", "stp", "blueprint_svg", "blueprint", "wav"], "description": "Explicit output format (`svg`, `png`, `webp`, `jpg`, `tiff`, `hdr`, `pdf` for 2D stills & darkroom photos; `glb`, `obj`, `stl`, `3mf`, `step`, `blueprint_svg`, `png`, `webp`, `mp4`, `webm`, `gif`, `apng` for `create_3d`; `wav` for `synthesize_voice`/`mix_audio`; `gif`, `apng`, `webp`, `animated_svg`, `lottie` for animations; `mp4`, `webm`, `webm_alpha` [VP9 yuva420p], `prores_4444` [10-bit ProRes 4444 .mov alpha] for videos; `otio` for OpenTimelineIO)." })),
             ("encoder", json!({ "type": "string", "enum": ["auto", "pure_rust", "ffmpeg"], "description": "Video encoder mode (`auto` uses host ffmpeg when available and pure-Rust H.264 Baseline MP4 otherwise; `pure_rust` forces zero-external-dep pure-Rust MP4)." })),
             ("voiceover", json!({ "type": "boolean", "description": "Synthesize local Kokoro TTS narration audio per scene and auto-sync scene durations (gracefully falls back to silent + captions if Kokoro weights are not downloaded)." })),
             ("narration", json!({ "description": "Optional narration text (`string` for scene 0 or `string[]` mapped 1:1 to scenes) used for Kokoro TTS voiceover and/or burned captions." })),
@@ -3124,6 +3128,36 @@ async fn finalize_browser_html_capture(
                             encode_rgba8_to_webp(width, height, &straight)
                         }
                     }
+                    StudioImageFormat::Jpeg => {
+                        let img = if pw == width && ph == height {
+                            zenko_zstudio::RgbaImage::from_raw(pw, ph, rgba)?
+                        } else {
+                            let pm = rgba8_to_premul_pixmap(pw, ph, &rgba, width, height)?;
+                            zenko_zstudio::RgbaImage::from_raw(
+                                width,
+                                height,
+                                zenko_zstudio::pixmap_to_straight_rgba8(&pm),
+                            )?
+                        };
+                        encode_jpeg_baseline(&img, None)
+                    }
+                    StudioImageFormat::Tiff | StudioImageFormat::Hdr => {
+                        let img = if pw == width && ph == height {
+                            zenko_zstudio::RgbaImage::from_raw(pw, ph, rgba)?
+                        } else {
+                            let pm = rgba8_to_premul_pixmap(pw, ph, &rgba, width, height)?;
+                            zenko_zstudio::RgbaImage::from_raw(
+                                width,
+                                height,
+                                zenko_zstudio::pixmap_to_straight_rgba8(&pm),
+                            )?
+                        };
+                        let lin = LinearImageF32::from_rgba8(&img);
+                        match fmt {
+                            StudioImageFormat::Tiff => encode_tiff_linear(&lin, false),
+                            _ => encode_hdr_rgbe(&lin),
+                        }
+                    }
                     StudioImageFormat::Svg | StudioImageFormat::Pdf => Err(ZStudioError::invalid_arg(
                         "vector SVG/PDF cannot be encoded from browser pixel capture",
                         "Use `engine: \"pure_rust\"`.",
@@ -3930,7 +3964,10 @@ async fn finalize_studio_artifact(
         .unwrap_or(true);
     let mut output = ToolOutput::ok(payload);
     let vision_attached = attach_preview
-        && matches!(fmt, StudioImageFormat::Png | StudioImageFormat::Webp)
+        && matches!(
+            fmt,
+            StudioImageFormat::Png | StudioImageFormat::Webp | StudioImageFormat::Jpeg
+        )
         && !bytes.is_empty()
         && bytes.len() <= ZCRAFT_VISION_MAX_IMAGE_BYTES;
     output.metadata = Some(json!({
@@ -3976,6 +4013,56 @@ fn default_vault_output(stem_hint: &str, ext: &str) -> String {
     let final_stem = if clean.is_empty() { "studio" } else { clean };
     let ts = Utc::now().format("%Y%m%d_%H%M%S");
     format!("hub:{HUB_SUBDIR_ZSTUDIO}/{final_stem}_{ts}.{ext}")
+}
+
+/// Decodes PNG (true 16-bit + 8-bit), TIFF (8/16/32f), Radiance `.hdr`, JPEG (+EXIF), WebP, or
+/// GIF directly into 32-bit scene-referred linear float (`LinearImageF32`), with optional 16-bit
+/// `ffmpeg` fallback for exotic formats.
+async fn decode_jailed_raster_linear(
+    ctx: &ToolContext,
+    raw_path: &str,
+) -> std::result::Result<(PathBuf, LinearImageF32), ZStudioError> {
+    let (resolved, bytes) = read_jailed_media_bytes(ctx, raw_path).await?;
+    let bytes_clone = bytes.clone();
+    let decoded = tokio::task::spawn_blocking(move || decode_image_linear_f32(&bytes_clone))
+        .await
+        .map_err(|e| ZStudioError::render(format!("image decode task failed: {e}")))?;
+    match decoded {
+        Ok(img) => Ok((resolved, img)),
+        Err(native_err) => {
+            if ffmpeg_is_available() {
+                let out = tokio::process::Command::new("ffmpeg")
+                    .args([
+                        "-v",
+                        "error",
+                        "-i",
+                        &resolved.display().to_string(),
+                        "-frames:v",
+                        "1",
+                        "-pix_fmt",
+                        "rgba64be",
+                        "-f",
+                        "image2pipe",
+                        "-vcodec",
+                        "png",
+                        "-",
+                    ])
+                    .output()
+                    .await;
+                if let Ok(proc_out) = out
+                    && proc_out.status.success()
+                    && !proc_out.stdout.is_empty()
+                {
+                    let png_bytes = proc_out.stdout;
+                    let img = tokio::task::spawn_blocking(move || decode_image_linear_f32(&png_bytes))
+                        .await
+                        .map_err(|e| ZStudioError::render(format!("ffmpeg 16-bit PNG decode failed: {e}")))??;
+                    return Ok((resolved, img));
+                }
+            }
+            Err(native_err)
+        }
+    }
 }
 
 /// Decodes PNG/JPEG(+EXIF)/WebP/GIF directly in pure Rust, with optional host `ffmpeg` fallback for BMP/TIFF.
@@ -4259,7 +4346,7 @@ async fn handle_edit_image(
         ));
     }
 
-    let (src_path, source_img) = decode_jailed_raster_rgba(ctx, raw_path).await?;
+    let (src_path, source_lin) = decode_jailed_raster_linear(ctx, raw_path).await?;
     let mut parsed_ops: Vec<PhotoOp> = Vec::with_capacity(raw_ops.len());
     for (idx, raw_item) in raw_ops.iter().enumerate() {
         parsed_ops.push(parse_photo_op_item(ctx, raw_item, idx).await?);
@@ -4269,21 +4356,48 @@ async fn handle_edit_image(
     let theme = resolve_theme(theme_id);
     let fmt = match resolve_format(args, StudioImageFormat::Png) {
         StudioImageFormat::Webp => StudioImageFormat::Webp,
+        StudioImageFormat::Jpeg => StudioImageFormat::Jpeg,
+        StudioImageFormat::Tiff => StudioImageFormat::Tiff,
+        StudioImageFormat::Hdr => StudioImageFormat::Hdr,
         _ => StudioImageFormat::Png,
     };
-    let bit_depth_16 = matches!(fmt, StudioImageFormat::Png)
-        && args.get("bit_depth").and_then(Value::as_u64) == Some(16);
+    let req_bit_depth = args.get("bit_depth").and_then(Value::as_u64);
+    let bit_depth: u8 = match (fmt, req_bit_depth) {
+        (StudioImageFormat::Hdr, _) | (StudioImageFormat::Tiff, Some(32)) => 32,
+        (StudioImageFormat::Tiff, _) | (StudioImageFormat::Png, Some(16)) => 16,
+        _ => 8,
+    };
+    let jpeg_quality = args
+        .get("jpeg_quality")
+        .and_then(Value::as_u64)
+        .map(|q| q.clamp(1, 100) as u8);
     let want_scopes = args
         .get("render_scopes")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let want_lut_cube = args
+        .get("export_lut_cube")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let lut_size = args
+        .get("lut_size")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
+    let default_stem = src_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(|s| format!("{s}-edited"))
+        .unwrap_or_else(|| "edited-image".into());
+    let lut_title = default_stem.clone();
 
-    let (encoded, scopes_png, receipt) = tokio::task::spawn_blocking(move || {
-        let lin_in = LinearImageF32::from_rgba8(&source_img);
-        let (edited_lin, rcpt) = apply_photo_pipeline_f32(lin_in, &parsed_ops, theme)?;
+    let (encoded, scopes_png, baked_lut, receipt) = tokio::task::spawn_blocking(move || {
+        let (edited_lin, rcpt) = apply_photo_pipeline_f32(source_lin, &parsed_ops, theme)?;
         let bytes = match fmt {
             StudioImageFormat::Webp => edited_lin.to_rgba8().encode_webp()?,
-            _ if bit_depth_16 => edited_lin.encode_png_16bit()?,
+            StudioImageFormat::Jpeg => encode_jpeg_baseline(&edited_lin.to_rgba8(), jpeg_quality)?,
+            StudioImageFormat::Tiff => encode_tiff_linear(&edited_lin, bit_depth == 32)?,
+            StudioImageFormat::Hdr => encode_hdr_rgbe(&edited_lin)?,
+            _ if bit_depth == 16 => edited_lin.encode_png_16bit()?,
             _ => edited_lin.to_rgba8().encode_png()?,
         };
         let scopes_bytes = if want_scopes {
@@ -4291,16 +4405,16 @@ async fn handle_edit_image(
         } else {
             None
         };
-        Ok::<_, ZStudioError>((bytes, scopes_bytes, rcpt))
+        let lut_cube_str = if want_lut_cube {
+            Some(bake_ops_to_cube_lut(&parsed_ops, theme, lut_size, &lut_title)?)
+        } else {
+            None
+        };
+        Ok::<_, ZStudioError>((bytes, scopes_bytes, lut_cube_str, rcpt))
     })
     .await
     .map_err(|e| ZStudioError::render(format!("edit_image worker failed: {e}")))??;
 
-    let default_stem = src_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .map(|s| format!("{s}-edited"))
-        .unwrap_or_else(|| "edited-image".into());
     let raw_out = args
         .get("output")
         .and_then(Value::as_str)
@@ -4323,13 +4437,23 @@ async fn handle_edit_image(
         (None, None)
     };
 
+    let (lut_display, lut_vault) = if let Some(ref cube_str) = baked_lut {
+        let lut_rel = default_vault_output(&format!("{default_stem}-lut"), "cube");
+        let lut_path = resolve_output_path(ctx, &lut_rel)?;
+        let lv = write_output_with_vault(ctx, args, &lut_path, cube_str.as_bytes()).await?;
+        let ld = format_display_rel_path(&lut_path, &ctx.workspace_dir, &ctx.hub_dir, &lut_rel);
+        (Some(ld), lv)
+    } else {
+        (None, None)
+    };
+
     let payload = json!({
         "success": true,
         "action": "edit_image",
         "output": display_out,
         "vault_path": vault_ref,
         "format": fmt.extension(),
-        "bit_depth": if bit_depth_16 { 16 } else { 8 },
+        "bit_depth": bit_depth,
         "mime_type": fmt.mime_type(),
         "width": receipt.width,
         "height": receipt.height,
@@ -4340,6 +4464,8 @@ async fn handle_edit_image(
         "scopes_after": receipt.scopes_after,
         "scopes_output": scopes_display,
         "scopes_vault_path": scopes_vault,
+        "lut_cube_output": lut_display,
+        "lut_cube_vault_path": lut_vault,
     })
     .to_string();
 
@@ -4348,8 +4474,13 @@ async fn handle_edit_image(
         .and_then(Value::as_bool)
         .unwrap_or(true);
     let mut output = ToolOutput::ok(payload);
-    let vision_attached =
-        attach_preview && !encoded.is_empty() && encoded.len() <= ZCRAFT_VISION_MAX_IMAGE_BYTES;
+    let vision_attached = attach_preview
+        && matches!(
+            fmt,
+            StudioImageFormat::Png | StudioImageFormat::Webp | StudioImageFormat::Jpeg
+        )
+        && !encoded.is_empty()
+        && encoded.len() <= ZCRAFT_VISION_MAX_IMAGE_BYTES;
     output.metadata = Some(json!({
         "path": out_path.display().to_string(),
         "hub_path": vault_ref,
@@ -4502,7 +4633,10 @@ async fn render_project_payload(
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
             let vision_attached = attach_preview
-                && matches!(fmt, StudioImageFormat::Png | StudioImageFormat::Webp)
+                && matches!(
+                    fmt,
+                    StudioImageFormat::Png | StudioImageFormat::Webp | StudioImageFormat::Jpeg
+                )
                 && !bytes.is_empty()
                 && bytes.len() <= ZCRAFT_VISION_MAX_IMAGE_BYTES;
 
@@ -4658,7 +4792,7 @@ async fn render_project_payload(
             }
         }
         StudioProjectPayload::Photo(spec) => {
-            let (_, source_img) = decode_jailed_raster_rgba(ctx, &spec.source_path).await?;
+            let (_, source_lin) = decode_jailed_raster_linear(ctx, &spec.source_path).await?;
             let theme = resolve_theme(
                 args.get("theme")
                     .and_then(Value::as_str)
@@ -4666,10 +4800,23 @@ async fn render_project_payload(
             );
             let fmt = match resolve_format(args, StudioImageFormat::Png) {
                 StudioImageFormat::Webp => StudioImageFormat::Webp,
+                StudioImageFormat::Jpeg => StudioImageFormat::Jpeg,
+                StudioImageFormat::Tiff => StudioImageFormat::Tiff,
+                StudioImageFormat::Hdr => StudioImageFormat::Hdr,
                 _ => StudioImageFormat::Png,
             };
-            let bit_depth_16 = matches!(fmt, StudioImageFormat::Png)
-                && (spec.bit_depth_16 || args.get("bit_depth").and_then(Value::as_u64) == Some(16));
+            let req_bit_depth = args.get("bit_depth").and_then(Value::as_u64);
+            let bit_depth: u8 = match (fmt, req_bit_depth) {
+                (StudioImageFormat::Hdr, _) | (StudioImageFormat::Tiff, Some(32)) => 32,
+                (StudioImageFormat::Tiff, _) => 16,
+                (StudioImageFormat::Png, Some(16)) => 16,
+                (StudioImageFormat::Png, None) if spec.bit_depth_16 => 16,
+                _ => 8,
+            };
+            let jpeg_quality = args
+                .get("jpeg_quality")
+                .and_then(Value::as_u64)
+                .map(|q| q.clamp(1, 100) as u8);
             let want_scopes = args
                 .get("render_scopes")
                 .and_then(Value::as_bool)
@@ -4677,11 +4824,15 @@ async fn render_project_payload(
             let ops = spec.ops.clone();
 
             let (encoded, scopes_png, receipt) = tokio::task::spawn_blocking(move || {
-                let lin_in = LinearImageF32::from_rgba8(&source_img);
-                let (edited_lin, rcpt) = apply_photo_pipeline_f32(lin_in, &ops, theme)?;
+                let (edited_lin, rcpt) = apply_photo_pipeline_f32(source_lin, &ops, theme)?;
                 let bytes = match fmt {
                     StudioImageFormat::Webp => edited_lin.to_rgba8().encode_webp()?,
-                    _ if bit_depth_16 => edited_lin.encode_png_16bit()?,
+                    StudioImageFormat::Jpeg => {
+                        encode_jpeg_baseline(&edited_lin.to_rgba8(), jpeg_quality)?
+                    }
+                    StudioImageFormat::Tiff => encode_tiff_linear(&edited_lin, bit_depth == 32)?,
+                    StudioImageFormat::Hdr => encode_hdr_rgbe(&edited_lin)?,
+                    _ if bit_depth == 16 => edited_lin.encode_png_16bit()?,
                     _ => edited_lin.to_rgba8().encode_png()?,
                 };
                 let scopes_bytes = if want_scopes {
@@ -4726,8 +4877,13 @@ async fn render_project_payload(
                 .get("attach_preview")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-            let vision_attached =
-                attach_preview && !encoded.is_empty() && encoded.len() <= ZCRAFT_VISION_MAX_IMAGE_BYTES;
+            let vision_attached = attach_preview
+                && matches!(
+                    fmt,
+                    StudioImageFormat::Png | StudioImageFormat::Webp | StudioImageFormat::Jpeg
+                )
+                && !encoded.is_empty()
+                && encoded.len() <= ZCRAFT_VISION_MAX_IMAGE_BYTES;
 
             let mut obj = json!({
                 "success": true,
@@ -4739,7 +4895,7 @@ async fn render_project_payload(
                 "output": display_out,
                 "vault_path": vault_ref,
                 "format": fmt.extension(),
-                "bit_depth": if bit_depth_16 { 16 } else { 8 },
+                "bit_depth": bit_depth,
                 "mime_type": fmt.mime_type(),
                 "width": receipt.width,
                 "height": receipt.height,

@@ -251,6 +251,9 @@ pub enum StudioImageFormat {
     Svg,
     Png,
     Webp,
+    Jpeg,
+    Tiff,
+    Hdr,
     Pdf,
 }
 
@@ -260,6 +263,9 @@ impl StudioImageFormat {
             "svg" => Some(Self::Svg),
             "png" => Some(Self::Png),
             "webp" => Some(Self::Webp),
+            "jpg" | "jpeg" => Some(Self::Jpeg),
+            "tif" | "tiff" => Some(Self::Tiff),
+            "hdr" | "rgbe" => Some(Self::Hdr),
             "pdf" => Some(Self::Pdf),
             _ => None,
         }
@@ -270,6 +276,9 @@ impl StudioImageFormat {
             Self::Svg => "svg",
             Self::Png => "png",
             Self::Webp => "webp",
+            Self::Jpeg => "jpg",
+            Self::Tiff => "tiff",
+            Self::Hdr => "hdr",
             Self::Pdf => "pdf",
         }
     }
@@ -279,12 +288,19 @@ impl StudioImageFormat {
             Self::Svg => "image/svg+xml",
             Self::Png => "image/png",
             Self::Webp => "image/webp",
+            Self::Jpeg => "image/jpeg",
+            Self::Tiff => "image/tiff",
+            Self::Hdr => "image/vnd.radiance",
             Self::Pdf => "application/pdf",
         }
     }
 }
 
-pub const STUDIO_IMAGE_FORMATS: &[&str] = &["svg", "png", "webp", "pdf"];
+pub const STUDIO_IMAGE_FORMATS: &[&str] = &["svg", "png", "webp", "jpg", "tiff", "hdr", "pdf"];
+pub const DEFAULT_JPEG_QUALITY: u8 = 92;
+pub const DEFAULT_CUBE_LUT_SIZE: usize = 33;
+pub const MIN_CUBE_LUT_SIZE: usize = 17;
+pub const MAX_CUBE_LUT_SIZE: usize = 65;
 
 /// Supported pure-Rust deterministic diagram kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

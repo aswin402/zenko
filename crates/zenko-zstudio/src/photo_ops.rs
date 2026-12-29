@@ -820,26 +820,29 @@ fn apply_ops_to_buf(
     Ok(buf)
 }
 
-/// Applies an ordered list of non-destructive `PhotoOp` operations in 32-bit float linear space,
-/// returning full-precision `LinearImageF32` suitable for 16-bit PNG export and live scopes.
+/// Applies an ordered list of non-destructive `PhotoOp` operations end-to-end in 32-bit float
+/// linear space (zero mid-pipeline 8-bit quantization across every op), returning full-precision
+/// `LinearImageF32` suitable for 16-bit PNG, 16/32f TIFF, Radiance `.hdr`, and live scopes.
 pub fn apply_photo_pipeline_f32(
-    image: LinearImageF32,
+    mut image: LinearImageF32,
     ops: &[PhotoOp],
     theme: &DocumentTheme,
 ) -> ZStudioResult<(LinearImageF32, PhotoEditReceipt)> {
     let histogram_before = image.to_rgba8().compute_histogram();
-    let final_lin = apply_ops_to_buf(PipelineBuf::LinearF32(image), ops, theme)?.into_linear();
-    let scopes_after = Some(compute_photo_scopes(&final_lin));
-    let histogram_after = final_lin.to_rgba8().compute_histogram();
+    for op in ops {
+        image = apply_single_linear_op(image, op, theme)?;
+    }
+    let scopes_after = Some(compute_photo_scopes(&image));
+    let histogram_after = image.to_rgba8().compute_histogram();
     let receipt = PhotoEditReceipt {
-        width: final_lin.width,
-        height: final_lin.height,
+        width: image.width,
+        height: image.height,
         ops_applied: ops.len(),
         histogram_before,
         histogram_after,
         scopes_after,
     };
-    Ok((final_lin, receipt))
+    Ok((image, receipt))
 }
 
 /// Applies an ordered list of non-destructive `PhotoOp` operations to an `RgbaImage`.
@@ -968,7 +971,11 @@ fn apply_single_linear_op(
             despill,
         } => {
             let key = Rgba8::resolve(color, theme).unwrap_or(Rgba8::new(0, 255, 0, 255));
-            apply_chroma_key_despill_f32(&mut img, key, *tolerance, *feather, *despill);
+            if *despill > 1e-4 {
+                apply_chroma_key_despill_f32(&mut img, key, *tolerance, *feather, *despill);
+            } else {
+                crate::darkroom::apply_chroma_key_linear_f32(&mut img, key, *tolerance, *feather);
+            }
             Ok(img)
         }
         PhotoOp::MaskedAdjust { mask, ops } => {
@@ -976,8 +983,10 @@ fn apply_single_linear_op(
                 return Ok(img);
             }
             let mask_weights = evaluate_mask_f32(&img, mask, theme);
-            let edited = apply_ops_to_buf(PipelineBuf::LinearF32(img.clone()), ops, theme)?
-                .into_linear();
+            let mut edited = img.clone();
+            for sub_op in ops {
+                edited = apply_single_linear_op(edited, sub_op, theme)?;
+            }
             img.blend_with_mask(&edited, &mask_weights);
             Ok(img)
         }
@@ -992,9 +1001,165 @@ fn apply_single_linear_op(
             }
             fuse_exposure_bracket_mertens(&all)
         }
-        other => {
-            let u8_res = apply_single_photo_op(img.to_rgba8(), other, theme)?;
-            Ok(LinearImageF32::from_rgba8(&u8_res))
+        PhotoOp::Resize { width, height, fit } => {
+            crate::darkroom::resize_linear_f32(&img, *width, *height, *fit)
+        }
+        PhotoOp::Crop {
+            x,
+            y,
+            width,
+            height,
+        } => crate::darkroom::crop_linear_f32(&img, *x, *y, *width, *height),
+        PhotoOp::Trim { tolerance, padding } => {
+            crate::darkroom::trim_linear_f32(&img, *tolerance, *padding)
+        }
+        PhotoOp::Rotate { degrees } => crate::darkroom::rotate_90s_linear_f32(&img, *degrees),
+        PhotoOp::Flip {
+            horizontal,
+            vertical,
+        } => {
+            crate::darkroom::flip_linear_f32(&mut img, *horizontal, *vertical);
+            Ok(img)
+        }
+        PhotoOp::Adjust {
+            exposure,
+            brightness,
+            contrast,
+            saturation,
+            vibrance,
+            temperature,
+            tint,
+            gamma,
+            hue_deg,
+        } => {
+            crate::darkroom::adjust_linear_f32(
+                &mut img,
+                *exposure,
+                *brightness,
+                *contrast,
+                *saturation,
+                *vibrance,
+                *temperature,
+                *tint,
+                *gamma,
+                *hue_deg,
+            );
+            Ok(img)
+        }
+        PhotoOp::Curves { rgb, r, g, b } => {
+            crate::darkroom::apply_curves_linear_f32(
+                &mut img,
+                rgb.as_deref(),
+                r.as_deref(),
+                g.as_deref(),
+                b.as_deref(),
+            );
+            Ok(img)
+        }
+        PhotoOp::Levels {
+            in_black,
+            in_white,
+            gamma,
+            out_black,
+            out_white,
+        } => {
+            crate::darkroom::apply_levels_linear_f32(
+                &mut img, *in_black, *in_white, *gamma, *out_black, *out_white,
+            );
+            Ok(img)
+        }
+        PhotoOp::AutoLevels { clip_percent } => {
+            crate::darkroom::apply_auto_levels_linear_f32(&mut img, *clip_percent);
+            Ok(img)
+        }
+        PhotoOp::ColorGrade {
+            lift,
+            gamma,
+            gain,
+            preset,
+            strength,
+        } => {
+            crate::darkroom::apply_color_grade_linear_f32(
+                &mut img,
+                *lift,
+                *gamma,
+                *gain,
+                preset.as_deref(),
+                *strength,
+            )?;
+            Ok(img)
+        }
+        PhotoOp::LutCube {
+            cube_text,
+            strength,
+        } => {
+            let lut = Lut3D::parse_cube(cube_text)?;
+            crate::darkroom::apply_lut3d_linear_f32(&mut img, &lut, *strength);
+            Ok(img)
+        }
+        PhotoOp::Blur { radius } => {
+            crate::darkroom::gaussian_blur_linear_f32(&mut img, *radius);
+            Ok(img)
+        }
+        PhotoOp::Sharpen {
+            amount,
+            radius,
+            threshold,
+        } => {
+            crate::darkroom::unsharp_mask_linear_f32(&mut img, *amount, *radius, *threshold);
+            Ok(img)
+        }
+        PhotoOp::Vignette { strength, softness } => {
+            crate::darkroom::apply_vignette_linear_f32(&mut img, *strength, *softness);
+            Ok(img)
+        }
+        PhotoOp::Grain { amount, seed } => {
+            crate::darkroom::apply_film_grain_linear_f32(&mut img, *amount, *seed);
+            Ok(img)
+        }
+        PhotoOp::Duotone {
+            dark,
+            light,
+            accent,
+            strength,
+        } => {
+            let c_dark = Rgba8::resolve(dark, theme).unwrap_or(Rgba8::from_rgb(theme.page_bg));
+            let c_light = Rgba8::resolve(light, theme).unwrap_or(Rgba8::from_rgb(theme.ink_primary));
+            let c_accent = accent.as_deref().and_then(|t| Rgba8::resolve(t, theme));
+            crate::darkroom::apply_duotone_linear_f32(
+                &mut img, c_dark, c_light, c_accent, *strength,
+            );
+            Ok(img)
+        }
+        PhotoOp::RoundedCorners { radius_px } => {
+            crate::darkroom::apply_rounded_corners_linear_f32(&mut img, *radius_px);
+            Ok(img)
+        }
+        PhotoOp::Border {
+            width_px,
+            color,
+            radius_px,
+        } => {
+            let col = Rgba8::resolve(color, theme).unwrap_or(Rgba8::from_rgb(theme.border));
+            crate::darkroom::add_border_linear_f32(&img, *width_px, col, *radius_px)
+        }
+        PhotoOp::CompositeOverlay {
+            overlay,
+            x,
+            y,
+            opacity,
+            blend_mode,
+        } => {
+            let ov_lin = crate::darkroom::rgba_overlay_to_linear(overlay);
+            crate::darkroom::composite_layer_linear_f32(
+                &mut img,
+                &ov_lin,
+                *x,
+                *y,
+                *opacity,
+                *blend_mode,
+            );
+            Ok(img)
         }
     }
 }
@@ -1743,29 +1908,26 @@ fn apply_color_grade_in_place(
         return Ok(());
     }
 
-    let (eff_lift, eff_gamma, eff_gain, sat_mul, contrast_mul): (
-        [f32; 3],
-        [f32; 3],
-        [f32; 3],
-        f32,
-        f32,
-    ) = match preset
-        .map(|p| p.trim().to_ascii_lowercase())
-        .as_deref()
+    let (eff_lift, eff_gamma, eff_gain, sat_mul, contrast_mul) = match preset
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
     {
-        Some("obsidian_cinema") => ([-0.03, -0.015, 0.025], [0.0, 0.0, 0.0], [0.06, 0.02, -0.03], 0.92, 1.12),
-        Some("vermilion_warm") => ([0.01, -0.01, -0.02], [0.03, 0.01, -0.02], [0.08, 0.03, -0.05], 1.10, 1.06),
-        Some("arctic_cool") => ([-0.02, 0.0, 0.04], [-0.02, 0.01, 0.04], [-0.03, 0.02, 0.08], 0.90, 1.08),
-        Some("matte_film") => ([0.045, 0.04, 0.038], [0.01, 0.005, 0.0], [-0.04, -0.03, -0.02], 0.84, 0.92),
-        Some("high_contrast_bw") => ([-0.02, -0.02, -0.02], [0.0, 0.0, 0.0], [0.08, 0.08, 0.08], 0.0, 1.28),
-        Some("golden_hour") => ([0.02, 0.005, -0.025], [0.04, 0.02, -0.03], [0.10, 0.05, -0.06], 1.14, 1.04),
-        Some(other) if !other.is_empty() => {
-            return Err(ZStudioError::invalid_arg(
-                format!("unknown color grade preset `{other}`"),
-                format!("Valid presets: {}", PHOTO_LUT_PRESETS.join(", ")),
-            ));
+        Some(name) => {
+            let desc = crate::darkroom::resolve_color_grade_preset(name).ok_or_else(|| {
+                ZStudioError::invalid_arg(
+                    format!("unknown color grade preset `{name}`"),
+                    format!("Valid presets: {}", PHOTO_LUT_PRESETS.join(", ")),
+                )
+            })?;
+            (
+                desc.lift,
+                desc.gamma,
+                desc.gain,
+                desc.sat_mul,
+                desc.contrast_mul,
+            )
         }
-        _ => ([0.0; 3], [0.0; 3], [0.0; 3], 1.0, 1.0),
+        None => ([0.0; 3], [0.0; 3], [0.0; 3], 1.0, 1.0),
     };
 
     let l_vec = [

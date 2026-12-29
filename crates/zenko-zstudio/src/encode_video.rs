@@ -61,7 +61,7 @@ pub fn render_studio_video(
     Ok((bytes, receipt))
 }
 
-fn ffmpeg_encoder_tag(format: StudioVideoFormat) -> &'static str {
+pub(crate) fn ffmpeg_encoder_tag(format: StudioVideoFormat) -> &'static str {
     match format {
         StudioVideoFormat::Mp4 => "ffmpeg_h264_mp4",
         StudioVideoFormat::Webm => "ffmpeg_vp9_webm",
@@ -332,7 +332,7 @@ pub(crate) fn append_ffmpeg_video_codec_args(
     }
 }
 
-fn encode_stream_with_host_ffmpeg<F>(
+pub(crate) fn encode_stream_with_host_ffmpeg<F>(
     width: u32,
     height: u32,
     fps: u16,

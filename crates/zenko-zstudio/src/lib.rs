@@ -95,15 +95,18 @@ pub use constants::{
     StudioTemplateDescriptor, StudioVideoFormat, VideoEncoderMode, resolve_canvas_preset,
 };
 pub use darkroom::{
-    ColorWheelAdjust, ColorWheelsSpec, HslBandAdjust, HslColorMixerSpec, InpaintMode,
-    InpaintRegion, LensCorrectionSpec, LinearImageF32, MaskCombineOp, MaskLayerSpec,
-    MaskShapeSpec, MaskSpec, PhotoScopesReport, ToneRecoverySpec, apply_chroma_key_despill_f32,
-    apply_clarity_and_texture, apply_color_wheels_f32, apply_crystal_grain_f32, apply_dehaze,
-    apply_denoise_2d, apply_exif_orientation, apply_highlight_vignette_f32, apply_hsl_mixer_f32,
+    COLOR_GRADE_PRESET_TABLE, ColorGradePresetDescriptor, ColorWheelAdjust, ColorWheelsSpec,
+    HslBandAdjust, HslColorMixerSpec, InpaintMode, InpaintRegion, LensCorrectionSpec,
+    LinearImageF32, MaskCombineOp, MaskLayerSpec, MaskShapeSpec, MaskSpec, PhotoScopesReport,
+    ToneRecoverySpec, apply_chroma_key_despill_f32, apply_clarity_and_texture,
+    apply_color_wheels_f32, apply_crystal_grain_f32, apply_dehaze, apply_denoise_2d,
+    apply_exif_orientation, apply_highlight_vignette_f32, apply_hsl_mixer_f32,
     apply_inpaint_regions, apply_lens_correction_f32, apply_smart_sharpen_f32,
-    apply_tone_recovery_f32, compute_photo_scopes, decode_jpeg_rgba_pure_rust, evaluate_mask_f32,
-    fuse_exposure_bracket_mertens, parse_jpeg_exif_orientation, render_scopes_rgba,
-    resize_lanczos3_f32, rotate_arbitrary_f32,
+    apply_tone_recovery_f32, bake_ops_to_cube_lut, composite_layer_linear_f32,
+    compute_photo_scopes, decode_hdr_rgbe, decode_image_linear_f32, decode_jpeg_rgba_pure_rust,
+    decode_tiff_linear_f32, encode_hdr_rgbe, encode_jpeg_baseline, encode_tiff_linear,
+    evaluate_mask_f32, fuse_exposure_bracket_mertens, parse_jpeg_exif_orientation,
+    render_scopes_rgba, resize_lanczos3_f32, resolve_color_grade_preset, rotate_arbitrary_f32,
 };
 pub use deck_video::{
     CompiledDeckVideoPlan, DeckToVideoOptions, compile_markdown_to_motion_spec,
@@ -246,6 +249,20 @@ pub fn render_studio_scene(
         StudioImageFormat::Svg => render_scene_to_svg(&resolved).into_bytes(),
         StudioImageFormat::Png => render_scene_to_png(&resolved)?,
         StudioImageFormat::Webp => render_scene_to_webp(&resolved)?,
+        StudioImageFormat::Jpeg => {
+            let pm = render_scene_to_pixmap(&resolved)?;
+            encode_jpeg_baseline(&pixmap_to_rgba_image(&pm), None)?
+        }
+        StudioImageFormat::Tiff => {
+            let pm = render_scene_to_pixmap(&resolved)?;
+            let lin = LinearImageF32::from_rgba8(&pixmap_to_rgba_image(&pm));
+            encode_tiff_linear(&lin, false)?
+        }
+        StudioImageFormat::Hdr => {
+            let pm = render_scene_to_pixmap(&resolved)?;
+            let lin = LinearImageF32::from_rgba8(&pixmap_to_rgba_image(&pm));
+            encode_hdr_rgbe(&lin)?
+        }
         StudioImageFormat::Pdf => render_scene_to_pdf(&resolved)?,
     };
     let receipt = StudioRenderReceipt {
@@ -5068,6 +5085,303 @@ LUT_3D_SIZE 2
 
         let probed_png = probe_media_metadata(&p_a.display().to_string()).expect("probe PNG");
         assert_eq!(probed_png.video.as_ref().map(|v| (v.width, v.height)), Some((64, 64)));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn phase1_true_16bit_png_and_end_to_end_linear_pipeline_zero_quantization() {
+        let theme = zenko_zcraft::constants::resolve_theme(None);
+
+        // 1. Sub-8-bit 16-bit PNG gradient (`u16` steps inside a single 8-bit bucket!)
+        let w = 64u32;
+        let h = 8u32;
+        let mut pixels = Vec::with_capacity((w * h) as usize);
+        for _y in 0..h {
+            for x in 0..w {
+                // Fine 16-bit ramp spanning u16 = 8000..8256 (all would collapse to ~1-2 8-bit codes!)
+                let s = (8000.0 + (x as f32) * 4.0) / 65535.0;
+                let lin = crate::darkroom::srgb_to_linear(s);
+                pixels.push([lin, lin, lin, 1.0]);
+            }
+        }
+        let img16 = LinearImageF32 {
+            width: w,
+            height: h,
+            pixels,
+        };
+        let png16 = img16.encode_png_16bit().expect("encode 16-bit png");
+        let dec16 = decode_image_linear_f32(&png16).expect("decode 16-bit png without STRIP_16");
+        let mut unique_r = std::collections::BTreeSet::new();
+        for x in 0..w {
+            let v = (crate::darkroom::linear_to_srgb(dec16.pixels[x as usize][0]) * 65535.0).round() as u32;
+            unique_r.insert(v);
+        }
+        assert!(
+            unique_r.len() >= 50,
+            "16-bit PNG decode must preserve sub-8-bit tonal steps (got {} unique levels)",
+            unique_r.len()
+        );
+
+        // 2. End-to-end 32-bit float HDR headroom preserved through legacy ops (Adjust + Curves + LutCube)
+        let hdr_in = LinearImageF32 {
+            width: 4,
+            height: 4,
+            pixels: vec![[2.5, 1.8, 0.5, 1.0]; 16],
+        };
+        let identity_cube = "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+        let ops = vec![
+            PhotoOp::Adjust {
+                exposure: 0.0,
+                brightness: 0.0,
+                contrast: 0.0,
+                saturation: 0.0,
+                vibrance: 0.0,
+                temperature: 0.0,
+                tint: 0.0,
+                gamma: 1.0,
+                hue_deg: 0.0,
+            },
+            PhotoOp::Curves {
+                rgb: Some(vec![[0.0, 0.0], [0.5, 0.5], [1.0, 1.0]]),
+                r: None,
+                g: None,
+                b: None,
+            },
+            PhotoOp::LutCube {
+                cube_text: identity_cube.into(),
+                strength: 1.0,
+            },
+        ];
+        let (hdr_out, _) = apply_photo_pipeline_f32(hdr_in, &ops, theme).expect("32f pipeline");
+        assert!(
+            hdr_out.pixels[0][0] > 2.2 && hdr_out.pixels[0][1] > 1.5,
+            "HDR values > 1.0 must survive Adjust + Curves + LutCube without 8-bit clipping (got {:?})",
+            hdr_out.pixels[0]
+        );
+    }
+
+    #[test]
+    fn phase1_pro_exports_jpeg_tiff16_tiff32f_hdr_and_cube_lut_bake() {
+        let theme = zenko_zcraft::constants::resolve_theme(None);
+        let w = 24u32;
+        let h = 16u32;
+        let mut pixels = Vec::with_capacity((w * h) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let r = (x as f32 / (w - 1) as f32) * 2.4;
+                let g = (y as f32 / (h - 1) as f32) * 1.2;
+                let b = 0.25;
+                pixels.push([r, g, b, 1.0]);
+            }
+        }
+        let lin = LinearImageF32 {
+            width: w,
+            height: h,
+            pixels,
+        };
+
+        // 1. Pure-Rust JPEG encode -> zune-jpeg decode round-trip
+        let u8_in = lin.to_rgba8();
+        let jpg_bytes = encode_jpeg_baseline(&u8_in, Some(95)).expect("encode baseline jpeg");
+        let jpg_dec = decode_jpeg_rgba_pure_rust(&jpg_bytes).expect("decode with zune-jpeg");
+        assert_eq!((jpg_dec.width, jpg_dec.height), (w, h));
+        let mut mae = 0.0_f64;
+        for (a, b) in u8_in.pixels.chunks_exact(4).zip(jpg_dec.pixels.chunks_exact(4)) {
+            mae += (f64::from(a[0]) - f64::from(b[0])).abs()
+                + (f64::from(a[1]) - f64::from(b[1])).abs()
+                + (f64::from(a[2]) - f64::from(b[2])).abs();
+        }
+        mae /= f64::from(w * h * 3);
+        assert!(mae < 8.0, "JPEG round-trip MAE too high: {mae:.2}");
+
+        // 2. 16-bit & 32-bit float Deflate TIFF round-trip
+        let tiff16 = encode_tiff_linear(&lin, false).expect("encode 16-bit tiff");
+        let tiff16_dec = decode_tiff_linear_f32(&tiff16).expect("decode 16-bit tiff");
+        assert_eq!((tiff16_dec.width, tiff16_dec.height), (w, h));
+
+        let tiff32 = encode_tiff_linear(&lin, true).expect("encode 32f tiff");
+        let tiff32_dec = decode_tiff_linear_f32(&tiff32).expect("decode 32f tiff");
+        assert!((tiff32_dec.pixels[(w - 1) as usize][0] - 2.4).abs() < 1e-5);
+
+        // 3. Radiance .hdr RGBE round-trip preserving >1.0 HDR radiance
+        let hdr_bytes = encode_hdr_rgbe(&lin).expect("encode hdr rgbe");
+        let hdr_dec = decode_hdr_rgbe(&hdr_bytes).expect("decode hdr rgbe");
+        assert_eq!((hdr_dec.width, hdr_dec.height), (w, h));
+        assert!(
+            (hdr_dec.pixels[(w - 1) as usize][0] - 2.4).abs() < 0.08,
+            "HDR RGBE value drift: {:?}",
+            hdr_dec.pixels[(w - 1) as usize]
+        );
+
+        // 4. `.cube` 3D LUT baking + parse + parity check
+        let grade_ops = vec![
+            PhotoOp::ColorGrade {
+                lift: [0.0; 3],
+                gamma: [0.0; 3],
+                gain: [0.0; 3],
+                preset: Some("vermilion_warm".into()),
+                strength: 0.85,
+            },
+            PhotoOp::Adjust {
+                exposure: 0.15,
+                brightness: 0.0,
+                contrast: 0.12,
+                saturation: 0.08,
+                vibrance: 0.0,
+                temperature: 0.1,
+                tint: 0.0,
+                gamma: 1.0,
+                hue_deg: 0.0,
+            },
+        ];
+        let cube_str = bake_ops_to_cube_lut(&grade_ops, theme, Some(17), "Zenko Warm Test")
+            .expect("bake .cube LUT");
+        let parsed_lut = Lut3D::parse_cube(&cube_str).expect("parse baked .cube");
+        assert_eq!(parsed_lut.size, 17);
+
+        let sdr_sample = LinearImageF32::from_rgba8(&u8_in);
+        let (direct_out, _) =
+            apply_photo_pipeline_f32(sdr_sample.clone(), &grade_ops, theme).expect("direct");
+        let mut lut_out = sdr_sample;
+        crate::darkroom::apply_lut3d_linear_f32(&mut lut_out, &parsed_lut, 1.0);
+        let mut max_diff = 0.0_f32;
+        for (a, b) in direct_out.pixels.iter().zip(lut_out.pixels.iter()) {
+            for c in 0..3 {
+                let da = crate::darkroom::linear_to_srgb(a[c]);
+                let db = crate::darkroom::linear_to_srgb(b[c]);
+                max_diff = max_diff.max((da - db).abs());
+            }
+        }
+        assert!(
+            max_diff < 0.035,
+            "baked 17^3 .cube LUT deviated from direct pipeline by {max_diff:.4}"
+        );
+    }
+
+    #[test]
+    fn phase1_unified_streaming_nle_executes_vfx_darkroom_blend_morphcut_and_reframe_on_mp4() {
+        if !ffmpeg_is_available() {
+            return;
+        }
+        let tmp = std::env::temp_dir().join(format!("zenko_phase1_nle_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+
+        // Synthesize two real H.264 .mp4 clips + one .mp4 V2 overlay clip!
+        let make_mp4 = |name: &str, rgba: [u8; 4], w: u32, h: u32| -> std::path::PathBuf {
+            let mut frames = Vec::new();
+            for f in 0..10 {
+                let mut raw = vec![0u8; (w * h * 4) as usize];
+                for y in 0..h {
+                    for x in 0..w {
+                        let i = ((y * w + x) * 4) as usize;
+                        let shift = ((f * 4) as u32).min(w.saturating_sub(16));
+                        let in_box = x >= shift && x < shift + 24 && y >= 16 && y < 48;
+                        raw[i..i + 4].copy_from_slice(&if in_box {
+                            [234, 88, 41, 255]
+                        } else {
+                            rgba
+                        });
+                    }
+                }
+                let pm = rgba8_to_premul_pixmap(w, h, &raw, w, h).expect("pm");
+                frames.push(pm);
+            }
+            let (mp4_bytes, _, _) = encode_pixmaps_to_video(
+                &frames,
+                w,
+                h,
+                12,
+                StudioVideoFormat::Mp4,
+                VideoEncoderMode::Ffmpeg,
+                None,
+            )
+            .expect("encode test mp4");
+            let p = tmp.join(name);
+            std::fs::write(&p, mp4_bytes).expect("write mp4");
+            p
+        };
+
+        let clip_a = make_mp4("clip_a.mp4", [20, 30, 50, 255], 128, 72);
+        let clip_b = make_mp4("clip_b.mp4", [50, 25, 30, 255], 128, 72);
+        let clip_v2 = make_mp4("clip_v2.mp4", [18, 90, 120, 255], 48, 32);
+
+        let spec = NleEditSpec {
+            width: Some(72),
+            height: Some(128),
+            fps: Some(12),
+            auto_reframe: true,
+            clips: vec![
+                NleClip {
+                    path: clip_a.display().to_string(),
+                    duration_sec: Some(0.6),
+                    grade: Some(NleColorGrade {
+                        tone_recovery: Some(ToneRecoverySpec {
+                            highlights: -0.25,
+                            shadows: 0.3,
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }),
+                    cinema_fx: vec![crate::compositor::CinemaFxOp::GlowHalation {
+                        threshold: 0.55,
+                        radius: 4.0,
+                        intensity: 0.45,
+                        halation_tint: Some("#ea5829".into()),
+                        halation_strength: 0.35,
+                    }],
+                    ..Default::default()
+                },
+                NleClip {
+                    path: clip_b.display().to_string(),
+                    duration_sec: Some(0.6),
+                    transition_in: NleTransitionKind::MorphCut,
+                    transition_sec: Some(0.25),
+                    ..Default::default()
+                },
+            ],
+            tracks: vec![NleVideoTrack {
+                id: "V2".into(),
+                blend_mode: BlendMode::Screen,
+                opacity: 0.75,
+                clips: vec![NleClip {
+                    path: clip_v2.display().to_string(),
+                    duration_sec: Some(0.5),
+                    timeline_start_sec: Some(0.1),
+                    x: Some(12),
+                    y: Some(12),
+                    width: Some(48),
+                    height: Some(32),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            captions: vec![CaptionCue {
+                start_sec: 0.0,
+                end_sec: 0.8,
+                text: "Unified 32f MP4 VFX".into(),
+            }],
+            caption_style: CaptionStyle::LowerThird,
+            ..Default::default()
+        };
+
+        let (out_mp4, receipt) = render_nle_edit(
+            &spec,
+            StudioVideoFormat::Mp4,
+            VideoEncoderMode::Auto,
+            None,
+        )
+        .expect("unified streaming MP4 VFX/darkroom/blend/MorphCut/reframe render");
+
+        assert!(
+            receipt.encoder_used.starts_with("unified_streaming_"),
+            "expected unified streaming Rust VFX engine on MP4 clips, got `{}`",
+            receipt.encoder_used
+        );
+        assert!(out_mp4.len() > 512);
+        assert_eq!((receipt.width, receipt.height), (72, 128));
+        assert_eq!(receipt.track_count, 2);
+        assert!(receipt.duration_sec >= 0.7);
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

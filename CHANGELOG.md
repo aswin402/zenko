@@ -4,6 +4,19 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.352] - 2026-12-29
+
+Shipped **Phase 1 of the PhotoCraft + FilmCraft Pro Precision & Unified Streaming Engine upgrade** for `zenko-zstudio`, `zenko-tools`, and `zenko-webui` (zero new external crate dependencies):
+
+### End-to-End 16-Bit / 32-Bit Linear Photo Pipeline & Pure-Rust Pro Formats (`crates/zenko-zstudio/src/darkroom/{linear_ops.rs,io_formats.rs,mod.rs}`, `photo_ops.rs`, `constants.rs`)
+- **Zero Mid-Pipeline 8-Bit Quantization (`darkroom/linear_ops.rs`, `photo_ops.rs`):** Re-implemented every legacy `PhotoOp` natively in 32-bit float scene-referred linear light (`LinearImageF32`): `Adjust`, 1024-entry Fritsch–Carlson monotone cubic `Curves`, `Levels`, 4096-bin `AutoLevels`, centralized `COLOR_GRADE_PRESET_TABLE` `ColorGrade`, 6-tetrahedra HDR-safe `LutCube`, 3-pass float `Blur`, `Sharpen`, `Vignette`, deterministic `Grain`, `Duotone`, `RoundedCorners`, `Border`, `ChromaKey`, 16-mode W3C `composite_layer_linear_f32`, and linear `Resize`/`Crop`/`Trim`/`Rotate`/`Flip`. `apply_photo_pipeline_f32` now executes end-to-end without bouncing through 8-bit sRGB buffers.
+- **True 16-Bit PNG, 16-Bit/32f TIFF, Radiance `.hdr` & Pure-Rust JPEG (`darkroom/io_formats.rs`, `zstudio_tool.rs`):** Eliminated `png::Transformations::STRIP_16` truncation via `decode_image_linear_f32`; added pure-Rust Baseline/Deflate 8/16/32f TIFF decode & 16-bit/32f Deflate TIFF encode, Radiance `.hdr` (RGBE) decode/encode preserving scene-referred values `> 1.0`, pure-Rust ITU-T T.81 Baseline YCbCr JPEG encoder, `.cube` 3D LUT baking (`bake_ops_to_cube_lut`), and `rgba64be` FFmpeg fallback decoding in `zstudio_tool.rs`.
+- **Tool & WebUI Format Support (`zstudio_tool.rs`, `zenko-zcraft/src/constants.rs`, `zenko-webui/src/api/zcraft.rs`):** Exposed `format: jpg|tiff|hdr`, `bit_depth: 8|16|32`, `jpeg_quality`, `export_lut_cube`, and `lut_size` on `edit_photo` & `patch_project`, and registered `.tif`/`.tiff`/`.hdr`/`.cube` in `DOCUMENT_MIME_TYPES` and `ZCRAFT_OPENABLE_EXTS`.
+
+### Unified Bounded-RAM Streaming Video VFX, Darkroom Grading & Optical-Flow NLE Bridge (`crates/zenko-zstudio/src/nle_ops/streaming_bridge.rs`, `nle.rs`, `encode_video.rs`)
+- **Eliminated FFmpeg-vs-Rust Feature Split (`render_nle_unified_streaming`):** Real compressed video containers (`.mp4`, `.mov`, `.webm`, `.mkv`) now run through one bounded-RAM 32-bit linear frame-streaming NLE engine (`StreamingFrameSource`, 1 active frame per clip with `Drop` child reaping) whenever any clip or sequence uses `cinema_fx`, 32-bit darkroom `NleColorGrade` (`tone_recovery`, `hsl_mixer`, `color_wheels`, `curves_rgb`), 16-mode W3C `V2..V8` track blending, pyramidal LK optical-flow `MorphCut`, or `auto_reframe`.
+- **LZ4 Transition Ring & Streaming AutoReframe:** Added a constant-RAM `160×90` streaming saliency pre-pass (`compute_streaming_reframe_crops`) with zero-phase spring smoothing, `Lz4FrameCache`-backed transition tail ring & static caption cache, lazy `V2..V8` upper-track streaming, and synchronized multi-clip + BGM 48 kHz WAV audio mixing.
+
 ## [0.1.351] - 2026-12-29
 
 ### Bug Fixes

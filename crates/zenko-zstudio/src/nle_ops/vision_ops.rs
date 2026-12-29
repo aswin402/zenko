@@ -301,7 +301,7 @@ fn read_exact_or_eof(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<bool>
 
 // ── 2. Auto Reframe (Sobel + Skin Saliency + Damped Velocity Spring) ─────────
 
-fn compute_saliency_center(frame: &RgbaImage) -> (f32, f32) {
+pub(crate) fn compute_saliency_center(frame: &RgbaImage) -> (f32, f32) {
     let w = frame.width as usize;
     let h = frame.height as usize;
     if w < 3 || h < 3 {

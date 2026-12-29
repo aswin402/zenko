@@ -16,13 +16,16 @@ use crate::constants::{
     DEFAULT_ANIM_FPS, DEFAULT_SCENE_DURATION_SEC, MAX_ANIM_DIM, MAX_ANIM_FPS, MAX_ANIM_FRAMES,
     StudioImageFormat, StudioVideoFormat, VideoEncoderMode, resolve_canvas_preset,
 };
-use crate::darkroom::LinearImageF32;
+use crate::darkroom::{
+    ColorWheelsSpec, HslColorMixerSpec, LinearImageF32, ToneRecoverySpec,
+};
 use crate::encode_video::{
     append_ffmpeg_video_codec_args, encode_pixmaps_to_video, ffmpeg_is_available,
 };
 use crate::error::{ZStudioError, ZStudioResult};
 use crate::nle_ops::{
     MAX_MULTITRACK_LANES, NleVideoTrack, apply_auto_reframe_frames, interpolate_frame_optical_flow,
+    render_nle_unified_streaming,
 };
 use crate::photo_ops::{
     BlendMode, PhotoOp, RgbaImage, apply_photo_pipeline, composite_layer, decode_image_rgba,
@@ -119,6 +122,18 @@ pub struct NleColorGrade {
     /// Blend strength in `[0.0, 1.0]` (default `1.0`).
     #[serde(default)]
     pub strength: Option<f32>,
+    /// Optional 32-bit scene-referred linear Tone Recovery (Highlights/Shadows/Whites/Blacks + parametric curve).
+    #[serde(default)]
+    pub tone_recovery: Option<ToneRecoverySpec>,
+    /// Optional 8-band OkLCh selective HSL Color Mixer with skin-tone protection.
+    #[serde(default)]
+    pub hsl_mixer: Option<HslColorMixerSpec>,
+    /// Optional 3-way Shadows/Midtones/Highlights + Global Oklab Color Wheels.
+    #[serde(default)]
+    pub color_wheels: Option<ColorWheelsSpec>,
+    /// Optional master RGB Fritsch-Carlson monotone cubic tone curve points `[[x, y], ...]`.
+    #[serde(default)]
+    pub curves_rgb: Option<Vec<[f32; 2]>>,
 }
 
 impl NleColorGrade {
@@ -130,6 +145,17 @@ impl NleColorGrade {
             && self.gamma.is_none()
             && self.lut_cube_path.is_none()
             && self.lut_cube_text.is_none()
+            && self.tone_recovery.is_none()
+            && self.hsl_mixer.is_none()
+            && self.color_wheels.is_none()
+            && self.curves_rgb.as_ref().is_none_or(Vec::is_empty)
+    }
+
+    pub fn needs_rust_darkroom(&self) -> bool {
+        self.tone_recovery.is_some()
+            || self.hsl_mixer.is_some()
+            || self.color_wheels.is_some()
+            || self.curves_rgb.as_ref().is_some_and(|c| !c.is_empty())
     }
 }
 
@@ -308,7 +334,7 @@ impl NleEditSpec {
     }
 }
 
-fn clip_requested_source_duration(clip: &NleClip) -> Option<f64> {
+pub(crate) fn clip_requested_source_duration(clip: &NleClip) -> Option<f64> {
     let start = clip.start_sec.unwrap_or(0.0).max(0.0);
     if let Some(d) = clip.duration_sec {
         return Some(d.max(0.1));
@@ -381,59 +407,84 @@ pub fn render_nle_edit(
             .filter(|t| t.visible)
             .flat_map(|t| t.clips.iter())
             .all(|c| is_pure_rust_clip_path(&c.path));
-    let needs_pure_rust_vfx = spec.auto_reframe
+    let needs_rust_video_engine = spec.auto_reframe
         || spec
-            .clips
-            .iter()
-            .any(|c| matches!(c.transition_in, NleTransitionKind::MorphCut) || !c.cinema_fx.is_empty())
+            .grade
+            .as_ref()
+            .is_some_and(NleColorGrade::needs_rust_darkroom)
+        || spec.clips.iter().any(|c| {
+            matches!(c.transition_in, NleTransitionKind::MorphCut)
+                || !c.cinema_fx.is_empty()
+                || c.grade
+                    .as_ref()
+                    .is_some_and(NleColorGrade::needs_rust_darkroom)
+        })
         || spec.tracks.iter().filter(|t| t.visible).any(|t| {
             !matches!(t.blend_mode, BlendMode::Normal)
                 || t.clips.iter().any(|c| {
                     !c.cinema_fx.is_empty()
                         || c.blend_mode
                             .is_some_and(|bm| !matches!(bm, BlendMode::Normal))
+                        || c.grade
+                            .as_ref()
+                            .is_some_and(NleColorGrade::needs_rust_darkroom)
                 })
         });
 
-    let use_ffmpeg = match encoder_mode {
+    let has_ffmpeg = ffmpeg_is_available();
+
+    // 1. Unified Streaming Rust 32-bit Linear VFX/Grading/Blend/MorphCut/AutoReframe Bridge:
+    // Works identically on compressed `.mp4`/`.mov`/`.webm`/`.mkv` AND pure-Rust media with bounded RAM!
+    if needs_rust_video_engine && !matches!(encoder_mode, VideoEncoderMode::PureRust) && has_ffmpeg {
+        match render_nle_unified_streaming(spec, width, height, fps, format, audio_wav) {
+            Ok(out) => return Ok(out),
+            Err(e) if !all_pure_rust_decodable || matches!(encoder_mode, VideoEncoderMode::Ffmpeg) => {
+                return Err(e);
+            }
+            Err(_) => {
+                // Seamless fallback to pure-Rust NLE when clips are GIF/WebP/PNG/JPEG.
+            }
+        }
+    }
+
+    // 2. Fast direct FFmpeg filtergraph DAG for simple cuts/trims/basic eq without Rust-only VFX.
+    let use_direct_ffmpeg = match encoder_mode {
         VideoEncoderMode::PureRust => false,
         VideoEncoderMode::Ffmpeg => true,
-        VideoEncoderMode::Auto => {
-            ffmpeg_is_available() && (!all_pure_rust_decodable || !needs_pure_rust_vfx)
-        }
+        VideoEncoderMode::Auto => has_ffmpeg && !needs_rust_video_engine,
     };
 
-    if use_ffmpeg {
+    if use_direct_ffmpeg {
         match render_nle_with_ffmpeg(spec, width, height, fps, format, audio_wav) {
             Ok(out) => return Ok(out),
             Err(e) if matches!(encoder_mode, VideoEncoderMode::Ffmpeg) || !all_pure_rust_decodable => {
                 return Err(e);
             }
             Err(_) => {
-                // Seamless fallback to pure-Rust NLE when clips are GIF/WebP/PNG.
+                // Seamless fallback to pure-Rust NLE when clips are GIF/WebP/PNG/JPEG.
             }
         }
     }
 
     if !all_pure_rust_decodable {
         return Err(ZStudioError::encode(
-            "editing compressed video containers (`.mp4`/`.webm`/`.mov`) requires host `ffmpeg`; pure-Rust NLE natively supports `.gif`, `.webp`, and `.png` clips",
+            "editing compressed video containers (`.mp4`/`.webm`/`.mov`) requires host `ffmpeg`; pure-Rust NLE natively supports `.gif`, `.webp`, `.png`, and `.jpg` clips",
         ));
     }
 
     render_nle_pure_rust(spec, width, height, fps, format, encoder_mode, audio_wav)
 }
 
-fn is_pure_rust_clip_path(path: &str) -> bool {
+pub(crate) fn is_pure_rust_clip_path(path: &str) -> bool {
     let ext = Path::new(path)
         .extension()
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
-    matches!(ext.as_str(), "gif" | "webp" | "png")
+    matches!(ext.as_str(), "gif" | "webp" | "png" | "jpg" | "jpeg")
 }
 
-fn is_still_image_path(path: &str) -> bool {
+pub(crate) fn is_still_image_path(path: &str) -> bool {
     let ext = Path::new(path)
         .extension()
         .and_then(|e| e.to_str())
@@ -442,7 +493,7 @@ fn is_still_image_path(path: &str) -> bool {
     matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "bmp")
 }
 
-fn prepare_overlay_canvas(canvas: &StudioCanvasSpec) -> StudioCanvasSpec {
+pub(crate) fn prepare_overlay_canvas(canvas: &StudioCanvasSpec) -> StudioCanvasSpec {
     let mut prepared = canvas.clone();
     if prepared.background.is_none() {
         prepared.background = Some(BackgroundSpec::Solid {
@@ -458,12 +509,12 @@ fn prepare_overlay_canvas(canvas: &StudioCanvasSpec) -> StudioCanvasSpec {
 // ── Path A: Structured Host FFmpeg Filtergraph DAG ───────────────────────────
 
 #[derive(Debug, Clone, Copy)]
-struct ProbedClipMeta {
-    duration_sec: f64,
-    has_audio: bool,
+pub(crate) struct ProbedClipMeta {
+    pub(crate) duration_sec: f64,
+    pub(crate) has_audio: bool,
 }
 
-fn probe_clip_meta(path: &str) -> ProbedClipMeta {
+pub(crate) fn probe_clip_meta(path: &str) -> ProbedClipMeta {
     if is_still_image_path(path) {
         return ProbedClipMeta {
             duration_sec: DEFAULT_SCENE_DURATION_SEC as f64,
@@ -977,7 +1028,7 @@ fn render_nle_with_ffmpeg(
     res
 }
 
-fn append_atempo_chain(chain: &mut Vec<String>, speed: f64) {
+pub(crate) fn append_atempo_chain(chain: &mut Vec<String>, speed: f64) {
     let mut rem = speed.clamp(0.25, 4.0);
     if (rem - 1.0).abs() < 1e-3 {
         return;
@@ -1330,7 +1381,7 @@ fn render_nle_pure_rust(
     Ok((bytes, receipt))
 }
 
-fn render_nle_caption_png(
+pub(crate) fn render_nle_caption_png(
     cue: &CaptionCue,
     t_sec: f64,
     width: u32,
@@ -1356,7 +1407,7 @@ fn render_nle_caption_png(
     Ok(Some(png))
 }
 
-fn build_clip_photo_ops_without_resize(clip: &NleClip) -> ZStudioResult<Vec<PhotoOp>> {
+pub(crate) fn build_clip_photo_ops_without_resize(clip: &NleClip) -> ZStudioResult<Vec<PhotoOp>> {
     let mut ops = Vec::new();
     if let Some([x, y, w, h]) = clip.crop
         && w > 0
@@ -1388,7 +1439,7 @@ fn build_clip_photo_ops_without_resize(clip: &NleClip) -> ZStudioResult<Vec<Phot
     Ok(ops)
 }
 
-fn decode_pure_rust_clip_frames(clip: &NleClip) -> ZStudioResult<Vec<(RgbaImage, f64)>> {
+pub(crate) fn decode_pure_rust_clip_frames(clip: &NleClip) -> ZStudioResult<Vec<(RgbaImage, f64)>> {
     let bytes = std::fs::read(&clip.path)?;
     if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         let mut opts = gif::DecodeOptions::new();
@@ -1445,7 +1496,7 @@ fn decode_pure_rust_clip_frames(clip: &NleClip) -> ZStudioResult<Vec<(RgbaImage,
     Ok(vec![(still, dur)])
 }
 
-fn sample_timed_frame(frames: &[(RgbaImage, f64)], target_sec: f64) -> RgbaImage {
+pub(crate) fn sample_timed_frame(frames: &[(RgbaImage, f64)], target_sec: f64) -> RgbaImage {
     let mut acc = 0.0_f64;
     for (img, d) in frames {
         acc += *d;
@@ -1463,7 +1514,7 @@ fn sample_timed_frame(frames: &[(RgbaImage, f64)], target_sec: f64) -> RgbaImage
         })
 }
 
-fn build_clip_photo_ops(clip: &NleClip, out_w: u32, out_h: u32) -> ZStudioResult<Vec<PhotoOp>> {
+pub(crate) fn build_clip_photo_ops(clip: &NleClip, out_w: u32, out_h: u32) -> ZStudioResult<Vec<PhotoOp>> {
     let mut ops = Vec::new();
     if let Some([x, y, w, h]) = clip.crop
         && w > 0
@@ -1500,8 +1551,27 @@ fn build_clip_photo_ops(clip: &NleClip, out_w: u32, out_h: u32) -> ZStudioResult
     Ok(ops)
 }
 
-fn grade_to_photo_ops(grade: &NleColorGrade) -> ZStudioResult<Vec<PhotoOp>> {
+pub(crate) fn grade_to_photo_ops(grade: &NleColorGrade) -> ZStudioResult<Vec<PhotoOp>> {
     let mut ops = Vec::new();
+    if let Some(ref tr) = grade.tone_recovery {
+        ops.push(PhotoOp::ToneRecovery { spec: tr.clone() });
+    }
+    if let Some(ref hsl) = grade.hsl_mixer {
+        ops.push(PhotoOp::HslMixer { spec: hsl.clone() });
+    }
+    if let Some(ref cw) = grade.color_wheels {
+        ops.push(PhotoOp::ColorWheels { spec: cw.clone() });
+    }
+    if let Some(ref pts) = grade.curves_rgb
+        && !pts.is_empty()
+    {
+        ops.push(PhotoOp::Curves {
+            rgb: Some(pts.clone()),
+            r: None,
+            g: None,
+            b: None,
+        });
+    }
     if let Some(ref preset) = grade.preset {
         ops.push(PhotoOp::ColorGrade {
             lift: [0.0; 3],

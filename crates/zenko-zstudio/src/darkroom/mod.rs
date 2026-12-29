@@ -12,9 +12,26 @@
 //! - `masking_hdr_scopes`: Composable Linear/Radial/Luminance/Color-Range/Polygon local masks,
 //!   Mertens multi-exposure HDR fusion, and RGB Parade / Waveform / Vectorscope analysis + render
 
+pub mod io_formats;
+pub mod linear_ops;
 pub mod masking_hdr_scopes;
 pub mod optics;
 pub mod tone_color;
+
+pub use io_formats::{
+    decode_hdr_rgbe, decode_image_linear_f32, decode_tiff_linear_f32, encode_hdr_rgbe,
+    encode_jpeg_baseline, encode_tiff_linear,
+};
+pub use linear_ops::{
+    COLOR_GRADE_PRESET_TABLE, ColorGradePresetDescriptor, add_border_linear_f32,
+    adjust_linear_f32, apply_auto_levels_linear_f32, apply_chroma_key_linear_f32,
+    apply_color_grade_linear_f32, apply_curves_linear_f32, apply_duotone_linear_f32,
+    apply_film_grain_linear_f32, apply_levels_linear_f32, apply_lut3d_linear_f32,
+    apply_rounded_corners_linear_f32, apply_vignette_linear_f32, bake_ops_to_cube_lut,
+    build_curve_lut_f32, composite_layer_linear_f32, crop_linear_f32, flip_linear_f32,
+    gaussian_blur_linear_f32, is_lut_bakeable_op, resize_linear_f32, resolve_color_grade_preset,
+    rgba_overlay_to_linear, rotate_90s_linear_f32, trim_linear_f32, unsharp_mask_linear_f32,
+};
 
 pub use masking_hdr_scopes::{
     MaskCombineOp, MaskLayerSpec, MaskShapeSpec, MaskSpec, PhotoScopesReport,

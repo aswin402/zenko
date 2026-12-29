@@ -56,7 +56,8 @@ const ZCRAFT_PREVIEWABLE_EXTS: &[&str] = &["pdf", "docx", "xlsx", "pptx"];
 const ZCRAFT_OPENABLE_EXTS: &[&str] = &[
     "pdf", "docx", "doc", "odt", "rtf", "xlsx", "xls", "ods", "csv", "tsv", "pptx", "ppt", "odp",
     "md", "markdown", "txt", "json", "yaml", "yml", "toml", "xml", "html", "tex", "epub", "ipynb",
-    "png", "jpg", "jpeg", "webp", "gif", "apng", "svg", "mp3", "wav", "ogg", "opus", "flac",
+    "png", "jpg", "jpeg", "webp", "gif", "apng", "svg", "tif", "tiff", "hdr", "cube", "mp3", "wav",
+    "ogg", "opus", "flac",
     "m4a", "aac", "mp4", "m4v", "webm", "mov", "mkv", "otio", "srt", "vtt", "glb", "gltf", "obj",
     "stl", "3mf", "zip",
 ];
