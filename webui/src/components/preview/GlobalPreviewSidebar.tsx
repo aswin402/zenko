@@ -62,20 +62,17 @@ import {
 } from '@/components/chat/ZCraftFileIcon'
 import { useGlobalPreview } from '@/components/preview/GlobalPreviewContext'
 import {
-  PREVIEW_CATEGORY_REGISTRY,
   PREVIEW_SHELL_CLASSES,
   PREVIEW_TAB_ACTIVE_CLASSES,
   PREVIEW_TAB_IDLE_CLASSES,
   PREVIEW_WIDTH_DESKTOP,
   createDemo3DPreviewItem,
   createFilePreviewItem,
-  createLauncherPreviewItem,
   createWebsitePreviewItem,
   getPreviewCategoryDescriptor,
   isLoopbackWebsiteUrl,
   matchesPreviewCategory,
   normalizeSafeWebsiteUrl,
-  previewKindToCategory,
   resolvePreviewSidebarConfig,
   type GlobalPreviewItem,
   type GlobalPreviewQaPayload,
@@ -236,16 +233,6 @@ const QUICK_FILTER_CATEGORIES: readonly PreviewLauncherCategory[] = [
   'sheet',
   'code',
 ]
-
-const DEMO_TAB_BY_CATEGORY: Readonly<Record<PreviewLauncherCategory, string>> = {
-  all: 'demo:3d-showcase',
-  model3d: 'demo:3d-showcase',
-  website: 'demo:web',
-  document: 'demo:deck',
-  media: 'demo:3d-showcase',
-  sheet: 'demo:sheet',
-  code: 'demo:prd',
-}
 
 const WIDE_ASPECT_EXTS: ReadonlySet<string> = new Set(['pptx', 'ppt', 'odp'])
 const PREVIEW_EAGER_PAGES = 4
@@ -1180,22 +1167,6 @@ export function GlobalPreviewSidebar({
     }
   }
 
-  const handleSelectRailCategory = (category: PreviewLauncherCategory) => {
-    if (inlinePreview) {
-      const demoId = DEMO_TAB_BY_CATEGORY[category]
-      if (demoId && demoTabs.some((t) => t.id === demoId)) {
-        setDemoActiveId(demoId)
-      }
-      return
-    }
-    ctx.openItem(createLauncherPreviewItem(category))
-  }
-
-  const activeRailCategory: PreviewLauncherCategory =
-    target.kind === 'launcher'
-      ? target.launcherCategory || 'model3d'
-      : previewKindToCategory(target.kind)
-
   const showSourceToggle =
     target.kind !== 'website' &&
     target.kind !== 'image' &&
@@ -1696,78 +1667,7 @@ export function GlobalPreviewSidebar({
   }
 
   const innerBody = (
-    <div className="flex h-full w-full min-w-[320px] flex-row overflow-hidden">
-      {/* Compact Vertical Preview Side Menu Bar (3D Preview, Web, Docs, Media, Sheets, Code & ZBrowser Fullscreen) */}
-      <nav
-        aria-label="Preview side menu bar"
-        data-slot="preview-side-menu-bar"
-        className="flex w-10 shrink-0 flex-col items-center justify-between border-r border-[var(--border)] bg-[var(--surface)]/55 py-2"
-      >
-        <div className="flex flex-col items-center gap-1">
-          {PREVIEW_CATEGORY_REGISTRY.map((cat) => {
-            const IconComp = CATEGORY_ICON_COMPONENTS[cat.iconKey]
-            const isActiveCat = activeRailCategory === cat.id
-            return (
-              <ZenkoTooltip key={cat.id} label={cat.label} side="left" disabled={inlinePreview}>
-                <button
-                  type="button"
-                  aria-label={cat.label}
-                  aria-pressed={isActiveCat}
-                  onClick={() => handleSelectRailCategory(cat.id)}
-                  className={cn(
-                    'flex size-7 cursor-pointer items-center justify-center rounded-lg transition-colors',
-                    isActiveCat
-                      ? 'bg-[var(--accent)]/15 text-[var(--accent)] shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--accent)_45%,transparent)]'
-                      : 'text-[var(--muted)] hover:bg-[var(--bg)]/80 hover:text-[var(--fg)]',
-                  )}
-                >
-                  <IconComp className="size-3.5" />
-                </button>
-              </ZenkoTooltip>
-            )
-          })}
-        </div>
-
-        <div className="flex flex-col items-center gap-1 pt-2">
-          <div className="mb-0.5 h-px w-5 bg-[var(--border)]" />
-          {!inlinePreview && target.kind !== 'launcher' ? (
-            <ZenkoTooltip label="Full screen in ZBrowser" side="left">
-              <button
-                type="button"
-                aria-label="Open full screen in ZBrowser"
-                disabled={browserLaunchBusy}
-                onClick={() => void handleOpenFullscreenInZenkoBrowser()}
-                className="flex size-7 cursor-pointer items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--bg)]/80 hover:text-[var(--accent)] disabled:opacity-50"
-              >
-                {browserLaunchBusy ? (
-                  <Loader2 className="size-3.5 animate-spin text-[var(--accent)]" />
-                ) : (
-                  <Maximize2 className="size-3.5" />
-                )}
-              </button>
-            </ZenkoTooltip>
-          ) : null}
-          {!inlinePreview && isDesktop ? (
-            <ZenkoTooltip label={expanded ? 'Split view' : 'Expand split panel'} side="left">
-              <button
-                type="button"
-                aria-label={expanded ? 'Return to split view' : 'Expand split panel'}
-                onClick={() => setExpanded((v) => !v)}
-                className={cn(
-                  'flex size-7 cursor-pointer items-center justify-center rounded-lg transition-colors',
-                  expanded
-                    ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
-                    : 'text-[var(--muted)] hover:bg-[var(--bg)]/80 hover:text-[var(--fg)]',
-                )}
-              >
-                {expanded ? <Shrink className="size-3.5" /> : <Columns2 className="size-3.5" />}
-              </button>
-            </ZenkoTooltip>
-          ) : null}
-        </div>
-      </nav>
-
-      <div className="flex min-w-0 flex-1 flex-col">
+    <div className="flex h-full w-full min-w-[320px] flex-col overflow-hidden">
       {/* Row 1: Minimal Multi-Tab Header Bar */}
       <div
         className={cn(
@@ -2359,7 +2259,6 @@ export function GlobalPreviewSidebar({
       {/* Main Content Area */}
       <div ref={setScrollEl} className="min-h-0 flex-1 overflow-y-auto">
         {renderActiveContent()}
-      </div>
       </div>
     </div>
   )

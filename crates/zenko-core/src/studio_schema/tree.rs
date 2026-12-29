@@ -1762,8 +1762,8 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "prompt_voice_mic",
                 group: "Composer & Controls",
-                label: "Voice Flow & Recorder",
-                description: "Real-time Voice Flow (live voice-to-words via native Rust WebSocket + VAD + LocalAgreement-2) and full Voice Recorder styles across Built-in Rust Whisper, Deepgram Nova-3, Groq, Sarvam, OpenAI, and Browser.",
+                label: "Voice Recorder",
+                description: "Customize the inline composer voice input: pill style, live recording animation, and idle/recording icons across Built-in Rust Whisper, Deepgram, Groq, Sarvam, OpenAI, and Browser.",
                 preview: "prompt_voice_mic",
                 controls: &[
                     toggle_ctrl(
@@ -1772,16 +1772,28 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Display the speech-to-text microphone trigger in the prompt composer.",
                     ),
                     cards_ctrl(
-                        "components.chat_page.prompt_voice_flow_style",
-                        "Voice Flow Live Strip Style",
-                        "Visual style of the docked live status bar while Voice Flow streams words directly into the prompt input.",
-                        OPT_PROMPT_VOICE_FLOW_STYLE,
-                    ),
-                    cards_ctrl(
                         "components.chat_page.prompt_voice_mic_variant",
                         "Voice Recorder Style",
-                        "Choose between compact toolbar pills, Morph Voice Input, BeUI Voice Note, Full-Composer Voice Deck, Assistant-UI Composer Voice, or Tweenly AI Recorder.",
+                        "Choose between compact toolbar pills, Morph Voice Input, Breeze Murmur, BeUI Voice Note, Full-Composer Voice Deck, Assistant-UI Composer Voice, or Tweenly AI Recorder.",
                         OPT_PROMPT_VOICE_MIC_VARIANT,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.prompt_voice_mic_animation",
+                        "Recording Animation",
+                        "Live visual animation rendered inside the voice pill while capturing audio.",
+                        OPT_PROMPT_VOICE_MIC_ANIMATION,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.prompt_voice_mic_idle_icon",
+                        "Idle Trigger Icon",
+                        "Icon shown inside the composer voice button when ready to record.",
+                        OPT_PROMPT_VOICE_MIC_IDLE_ICON,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.prompt_voice_mic_active_icon",
+                        "Recording / Stop Icon",
+                        "Icon shown inside the voice button while actively recording.",
+                        OPT_PROMPT_VOICE_MIC_ACTIVE_ICON,
                     ),
                     surface_chrome("components.chat_page.component_chrome.prompt_voice_mic"),
                 ],

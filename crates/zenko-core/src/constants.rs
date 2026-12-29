@@ -1147,8 +1147,26 @@ pub const ZCRAWL_SKIP_EXTENSIONS: &[&str] = &[
     ".wasm", ".dmg", ".exe", ".msi", ".deb", ".rpm", ".apk",
 ];
 
-/// WebUI HTTP request body cap (bounded for pasted screenshots & document uploads).
-pub const WEBUI_MAX_REQUEST_BODY_BYTES: usize = 24 * 1024 * 1024;
+/// WebUI HTTP request body cap (bounded for multi-image & PDF uploads).
+pub const WEBUI_MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum wall-clock timeout for reading the local desktop clipboard bridge.
+pub const CLIPBOARD_BRIDGE_TIMEOUT_SECS: u64 = 2;
+/// Ordered clipboard file-URI MIME targets produced by Linux file managers (Nautilus, Dolphin, Thunar).
+pub const CLIPBOARD_URI_TARGETS: &[&str] = &["x-special/gnome-copied-files", "text/uri-list"];
+/// Ordered clipboard raster image MIME targets and default file extensions.
+pub const CLIPBOARD_IMAGE_MIMES: &[(&str, &str)] = &[
+    ("image/png", "png"),
+    ("image/jpeg", "jpg"),
+    ("image/webp", "webp"),
+    ("image/gif", "gif"),
+];
+/// Proxy forwarding headers that disqualify a request from loopback-only desktop host endpoints.
+pub const HTTP_PROXY_FORWARD_HEADERS: &[&str] = &[
+    "x-forwarded-for",
+    "x-real-ip",
+    "forwarded",
+    "cf-connecting-ip",
+];
 /// Maximum number of attachments accepted per user chat turn.
 pub const COMPOSER_MAX_ATTACHMENTS: usize = 8;
 /// Maximum raw byte size accepted per individual composer attachment (10 MiB).

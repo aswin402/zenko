@@ -1,7 +1,8 @@
 'use client'
 
+import type { ReactNode } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { Check, CircleStop, Loader2, Mic, Square, X } from 'lucide-react'
+import { AudioLines, Check, CircleStop, Loader2, Mic, Pause, Sparkles, Square, X } from 'lucide-react'
 import { Tooltip } from '@/components/ui/chatcn/tooltip'
 import { cn } from '@/lib/utils'
 import {
@@ -42,6 +43,31 @@ export type VoiceMicVariant =
   | 'assistant_ui_composer_voice'
   | 'tweenly_ai_recorder'
   | 'breeze_murmur'
+
+export type VoiceMicAnimation =
+  | 'eq_bars'
+  | 'ribbon_wave'
+  | 'dot_matrix'
+  | 'pulse_rings'
+  | 'mirror_wave'
+  | 'orbit_halo'
+  | 'minimal_pulse'
+
+export type VoiceMicIdleIcon =
+  | 'mic'
+  | 'audio_lines'
+  | 'waveform'
+  | 'broadcast'
+  | 'sparkle_mic'
+  | 'record_dot'
+
+export type VoiceMicActiveIcon =
+  | 'rotating_square'
+  | 'solid_square'
+  | 'stop_circle'
+  | 'pulsing_dot'
+  | 'pause_bars'
+  | 'check_done'
 
 interface VoiceVariantDescriptor {
   usesComposerDeck: boolean
@@ -139,11 +165,256 @@ const VOICE_VARIANT_TABLE: Record<VoiceMicVariant, VoiceVariantDescriptor> = {
   },
 }
 
+const VOICE_IDLE_ICON_RENDERERS: Readonly<Record<VoiceMicIdleIcon, (cls?: string) => ReactNode>> = {
+  mic: (cls = 'size-4') => <Mic className={cls} />,
+  audio_lines: (cls = 'size-4') => <AudioLines className={cls} />,
+  waveform: (cls = 'size-4') => (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" className={cls} aria-hidden="true">
+      <line x1="4" y1="10" x2="4" y2="14" />
+      <line x1="8" y1="7" x2="8" y2="17" />
+      <line x1="12" y1="4" x2="12" y2="20" />
+      <line x1="16" y1="7" x2="16" y2="17" />
+      <line x1="20" y1="10" x2="20" y2="14" />
+    </svg>
+  ),
+  broadcast: (cls = 'size-4') => (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" className={cls} aria-hidden="true">
+      <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none" />
+      <path d="M8.5 8.5a5 5 0 0 0 0 7" />
+      <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+      <path d="M5.6 5.6a9 9 0 0 0 0 12.8" />
+      <path d="M18.4 5.6a9 9 0 0 1 0 12.8" />
+    </svg>
+  ),
+  sparkle_mic: (cls = 'size-4') => <Sparkles className={cls} />,
+  record_dot: (cls = 'size-4') => (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className={cls} aria-hidden="true">
+      <circle cx="12" cy="12" r="8" />
+      <circle cx="12" cy="12" r="3.6" fill="currentColor" stroke="none" />
+    </svg>
+  ),
+}
+
+const VOICE_ACTIVE_ICON_RENDERERS: Readonly<
+  Record<VoiceMicActiveIcon, (reduce: boolean, compact?: boolean) => ReactNode>
+> = {
+  rotating_square: (reduce, compact) => (
+    <motion.span
+      className={cn('block rounded-[3px] bg-[var(--accent)]', compact ? 'size-2.5' : 'size-3')}
+      animate={reduce ? undefined : { rotate: [0, 180, 360] }}
+      transition={{ duration: 2, repeat: Number.POSITIVE_INFINITY, ease: 'easeInOut' }}
+    />
+  ),
+  solid_square: (_reduce, compact) => (
+    <Square className={cn('fill-current text-[var(--accent)]', compact ? 'size-2.5' : 'size-3')} />
+  ),
+  stop_circle: (_reduce, compact) => (
+    <CircleStop className={cn('text-[var(--accent)]', compact ? 'size-3.5' : 'size-4')} />
+  ),
+  pulsing_dot: (reduce, compact) => (
+    <span className={cn('relative inline-flex items-center justify-center', compact ? 'size-3.5' : 'size-4')}>
+      {!reduce ? (
+        <span className="zenko-voice-pulse-ring pointer-events-none absolute inset-0 rounded-full bg-[var(--accent)]/40" />
+      ) : null}
+      <span className={cn('relative rounded-full bg-[var(--accent)]', compact ? 'size-2' : 'size-2.5')} />
+    </span>
+  ),
+  pause_bars: (_reduce, compact) => (
+    <Pause className={cn('fill-current text-[var(--accent)]', compact ? 'size-3' : 'size-3.5')} />
+  ),
+  check_done: (_reduce, compact) => (
+    <Check className={cn('text-[var(--accent)]', compact ? 'size-3.5' : 'size-4')} />
+  ),
+}
+
+interface VoiceAnimRenderCtx {
+  bars: number[]
+  reduce: boolean
+  previewMode: boolean
+  compact?: boolean
+}
+
+const VOICE_ANIMATION_RENDERERS: Readonly<Record<VoiceMicAnimation, (ctx: VoiceAnimRenderCtx) => ReactNode>> = {
+  eq_bars: ({ bars, reduce, previewMode, compact }) => {
+    const slice = compact ? bars.slice(0, 6) : bars
+    return (
+      <span className={cn('flex items-center gap-[2px]', compact ? 'h-3.5' : 'h-4')} aria-hidden="true">
+        {slice.map((level, i) => (
+          <span
+            key={i}
+            className={cn(
+              'w-[2px] rounded-full bg-[var(--accent)] transition-[height] duration-150 motion-reduce:transition-none',
+              previewMode && !reduce && 'zenko-waveform-bar',
+            )}
+            style={
+              previewMode && !reduce
+                ? {
+                    height: `${Math.round(4 + level * (compact ? 8 : 10))}px`,
+                    animationDelay: `${(i * 95) % 680}ms`,
+                  }
+                : { height: `${Math.round(3 + level * (compact ? 9 : 11))}px` }
+            }
+          />
+        ))}
+      </span>
+    )
+  },
+  ribbon_wave: ({ reduce, compact }) => (
+    <span
+      className={cn('relative inline-flex items-center overflow-hidden', compact ? 'h-3.5 w-8' : 'h-4 w-12')}
+      aria-hidden="true"
+    >
+      <svg
+        viewBox="0 0 72 16"
+        className={cn('h-full w-[72px] shrink-0 text-[var(--accent)]', !reduce && 'zenko-voice-ribbon-path')}
+        fill="none"
+      >
+        <path
+          d="M0 8 Q6 2 12 8 T24 8 T36 8 T48 8 T60 8 T72 8"
+          stroke="currentColor"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+        />
+        <path
+          d="M0 8 Q6 13 12 8 T24 8 T36 8 T48 8 T60 8 T72 8"
+          stroke="currentColor"
+          strokeOpacity="0.35"
+          strokeWidth="1.3"
+          strokeLinecap="round"
+        />
+      </svg>
+    </span>
+  ),
+  dot_matrix: ({ bars, reduce, compact }) => {
+    const count = compact ? 5 : 8
+    return (
+      <span className="inline-flex h-4 items-center gap-[3px]" aria-hidden="true">
+        {Array.from({ length: count }, (_, i) => {
+          const level = bars[Math.floor((i / count) * bars.length)] ?? 0.5
+          return (
+            <span
+              key={i}
+              className={cn(
+                'size-[3.5px] rounded-full bg-[var(--accent)]',
+                !reduce && 'zenko-voice-dot',
+              )}
+              style={{
+                opacity: 0.45 + level * 0.55,
+                animationDelay: `${i * 95}ms`,
+              }}
+            />
+          )
+        })}
+      </span>
+    )
+  },
+  pulse_rings: ({ reduce, compact }) => (
+    <span
+      className={cn('relative inline-flex items-center justify-center', compact ? 'size-4' : 'size-5')}
+      aria-hidden="true"
+    >
+      {!reduce ? (
+        <>
+          <span className="zenko-voice-pulse-ring pointer-events-none absolute inset-0 rounded-full border border-[var(--accent)]" />
+          <span
+            className="zenko-voice-pulse-ring pointer-events-none absolute inset-0 rounded-full border border-[var(--accent)]"
+            style={{ animationDelay: '700ms' }}
+          />
+        </>
+      ) : null}
+      <span className="relative size-1.5 rounded-full bg-[var(--accent)]" />
+    </span>
+  ),
+  mirror_wave: ({ bars, reduce, previewMode, compact }) => {
+    const half = compact ? 3 : 6
+    const mirrored = Array.from({ length: half * 2 }, (_, idx) => {
+      const dist = Math.abs(idx - (half - 0.5))
+      const env = Math.max(0.25, 1 - dist / half)
+      const amp = bars[idx % bars.length] ?? 0.55
+      return Math.min(1, (0.28 + amp * 0.72) * (0.45 + env * 0.65))
+    })
+    return (
+      <span className={cn('flex items-center gap-[2px]', compact ? 'h-3.5' : 'h-4')} aria-hidden="true">
+        {mirrored.map((level, i) => (
+          <span
+            key={i}
+            className={cn(
+              'w-[2px] rounded-full bg-[var(--accent)] transition-[height] duration-150 motion-reduce:transition-none',
+              previewMode && !reduce && 'zenko-waveform-bar',
+            )}
+            style={{
+              height: `${Math.round(3 + level * (compact ? 9 : 11))}px`,
+              animationDelay: `${Math.abs(i - half) * 110}ms`,
+            }}
+          />
+        ))}
+      </span>
+    )
+  },
+  orbit_halo: ({ reduce, compact }) => (
+    <span
+      className={cn('relative inline-flex items-center justify-center', compact ? 'size-4' : 'size-5')}
+      aria-hidden="true"
+    >
+      <span className="absolute inset-0.5 rounded-full border border-[var(--accent)]/40" />
+      <span className={cn('absolute inset-0', !reduce && 'zenko-voice-orbit-spin')}>
+        <span className="absolute top-0 left-1/2 size-[3px] -translate-x-1/2 rounded-full bg-[var(--accent)]" />
+        <span className="absolute bottom-0 left-1/2 size-[2.5px] -translate-x-1/2 rounded-full bg-[var(--accent)]/60" />
+      </span>
+      <span className={cn('relative size-1.5 rounded-full bg-[var(--accent)]', !reduce && 'zenko-voice-breathe')} />
+    </span>
+  ),
+  minimal_pulse: ({ reduce }) => (
+    <span className="inline-flex items-center gap-1.5" aria-hidden="true">
+      <span
+        className={cn(
+          'size-2 rounded-full bg-[var(--accent)]',
+          !reduce && 'zenko-voice-breathe',
+        )}
+      />
+      <span className="h-[1.5px] w-4 rounded-full bg-[var(--accent)]/45" />
+    </span>
+  ),
+}
+
 export function normalizeVoiceMicVariant(variant?: string): VoiceMicVariant {
   if (variant && Object.prototype.hasOwnProperty.call(VOICE_VARIANT_TABLE, variant)) {
     return variant as VoiceMicVariant
   }
   return 'ghost_icon'
+}
+
+export function normalizeVoiceMicAnimation(animation?: string): VoiceMicAnimation {
+  if (animation && Object.prototype.hasOwnProperty.call(VOICE_ANIMATION_RENDERERS, animation)) {
+    return animation as VoiceMicAnimation
+  }
+  return 'eq_bars'
+}
+
+export function normalizeVoiceMicIdleIcon(icon?: string): VoiceMicIdleIcon {
+  if (icon && Object.prototype.hasOwnProperty.call(VOICE_IDLE_ICON_RENDERERS, icon)) {
+    return icon as VoiceMicIdleIcon
+  }
+  return 'mic'
+}
+
+export function normalizeVoiceMicActiveIcon(icon?: string): VoiceMicActiveIcon {
+  if (icon && Object.prototype.hasOwnProperty.call(VOICE_ACTIVE_ICON_RENDERERS, icon)) {
+    return icon as VoiceMicActiveIcon
+  }
+  return 'rotating_square'
+}
+
+export function renderVoiceIdleIcon(icon?: string, className = 'size-4'): ReactNode {
+  return VOICE_IDLE_ICON_RENDERERS[normalizeVoiceMicIdleIcon(icon)](className)
+}
+
+export function renderVoiceActiveIcon(
+  icon?: string,
+  reduce = false,
+  compact = false,
+): ReactNode {
+  return VOICE_ACTIVE_ICON_RENDERERS[normalizeVoiceMicActiveIcon(icon)](reduce, compact)
 }
 
 export function isComposerDeckVoiceVariant(variant?: string): variant is ComposerDeckVoiceVariant {
@@ -162,13 +433,14 @@ const MORPH_PREVIEW_WAVE = deterministicWaveArray(MORPH_BAR_COUNT, 1.35)
 /**
  * Dual-engine Chat Composer Speech-to-Text trigger & inline morphing voice input.
  *
- * Supports 9 themed variants:
- * - Inline toolbar pills: `ghost_icon`, `soft_pill`, `accent_orb`, `waveform_pill`, `morph_voice_pill`
- * - Full-composer recording decks (paired with `<VoiceComposerDeck>`):
- *   `beui_voice_note`, `composer_deck_recorder`, `assistant_ui_composer_voice`, `tweenly_ai_recorder`
+ * Supports 11 themed style variants, 7 live recording animation variants, and customizable
+ * idle & recording/stop icons — all driven by declarative lookup tables & 60/30/10 theme tokens.
  */
 export function VoiceMicButton({
   variant = 'ghost_icon',
+  animation = 'eq_bars',
+  idleIcon = 'mic',
+  activeIcon = 'rotating_square',
   className,
   disabled = false,
   previewRecording = false,
@@ -179,6 +451,9 @@ export function VoiceMicButton({
   onNotify,
 }: {
   variant?: VoiceMicVariant | string
+  animation?: VoiceMicAnimation | string
+  idleIcon?: VoiceMicIdleIcon | string
+  activeIcon?: VoiceMicActiveIcon | string
   className?: string
   disabled?: boolean
   previewRecording?: boolean
@@ -190,6 +465,9 @@ export function VoiceMicButton({
 }) {
   const reduce = useReducedMotion() ?? false
   const normalizedVariant = normalizeVoiceMicVariant(variant)
+  const normalizedAnim = normalizeVoiceMicAnimation(animation)
+  const normalizedIdleIcon = normalizeVoiceMicIdleIcon(idleIcon)
+  const normalizedActiveIcon = normalizeVoiceMicActiveIcon(activeIcon)
   const spec = VOICE_VARIANT_TABLE[normalizedVariant]
 
   const internalRecorder = useVoiceRecorder({
@@ -234,17 +512,31 @@ export function VoiceMicButton({
       : rec.elapsedMs
   const tipLabel = isTranscribing
     ? usingLiveFlow
-      ? `Finalizing Voice Flow (${activeProviderLabel})…`
+      ? `Finalizing Voice (${activeProviderLabel})…`
       : `Transcribing via ${activeProviderLabel}…`
     : isReview
       ? 'Transcribe recorded voice note'
       : isRecording
-        ? usingLiveFlow
-          ? 'Stop Voice Flow'
-          : 'Stop voice recording'
-        : usingLiveFlow
-          ? `Voice Flow (${activeProviderLabel})`
-          : `Voice Recorder (${activeProviderLabel})`
+        ? 'Stop voice recording'
+        : `Voice Recorder (${activeProviderLabel})`
+
+  const liveBars = previewRecording
+    ? MORPH_PREVIEW_WAVE
+    : Array.from({ length: MORPH_BAR_COUNT }, (_, i) => {
+        const idx = Math.floor((i / MORPH_BAR_COUNT) * activeBins.length)
+        return activeBins[idx] ?? MORPH_PREVIEW_WAVE[i]
+      })
+
+  const renderAnim = (compact = false) =>
+    VOICE_ANIMATION_RENDERERS[normalizedAnim]({
+      bars: liveBars,
+      reduce,
+      previewMode: previewRecording,
+      compact,
+    })
+
+  const renderIdle = (cls = 'size-4') => VOICE_IDLE_ICON_RENDERERS[normalizedIdleIcon](cls)
+  const renderStop = (compact = false) => VOICE_ACTIVE_ICON_RENDERERS[normalizedActiveIcon](reduce, compact)
 
   // Variant: ChatCN Dictation Button (`chatcn.dev/r/dictation-button.json`)
   if (normalizedVariant === 'chatcn_dictation_button') {
@@ -252,6 +544,7 @@ export function VoiceMicButton({
       <div
         data-slot="prompt-voice-mic"
         data-mic-variant="chatcn_dictation_button"
+        data-mic-animation={normalizedAnim}
         data-voice-mode={voiceMode}
         data-recording={isRecording ? 'true' : undefined}
         className="inline-flex shrink-0 items-center"
@@ -279,10 +572,8 @@ export function VoiceMicButton({
               <Loader2 className="size-3.5 animate-spin text-[var(--accent)]" />
             ) : isRecording ? (
               <>
-                <span className="relative flex size-4 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--primary-fg)]">
-                  <Square className="size-2 fill-current" />
-                </span>
-                <span className="text-[11.5px] font-medium text-[var(--fg)]">Listening</span>
+                <span className="flex size-4 items-center justify-center">{renderStop(true)}</span>
+                {renderAnim(true)}
                 <span className="font-mono text-[10.5px] tabular-nums text-[var(--muted)]">
                   {formatVoiceClock(elapsedMs)}
                 </span>
@@ -290,7 +581,7 @@ export function VoiceMicButton({
             ) : isSent ? (
               <Check className="size-3.5 text-[var(--accent)]" />
             ) : (
-              <Mic className="size-4" />
+              renderIdle('size-4')
             )}
           </button>
         </Tooltip>
@@ -300,17 +591,11 @@ export function VoiceMicButton({
 
   // Variant: Expanding Morph Pill (`voice-input.tsx`)
   if (normalizedVariant === 'morph_voice_pill') {
-    const morphBars = previewRecording
-      ? MORPH_PREVIEW_WAVE
-      : Array.from({ length: MORPH_BAR_COUNT }, (_, i) => {
-          const idx = Math.floor((i / MORPH_BAR_COUNT) * activeBins.length)
-          return activeBins[idx] ?? MORPH_PREVIEW_WAVE[i]
-        })
-
     return (
       <div
         data-slot="prompt-voice-mic"
         data-mic-variant={normalizedVariant}
+        data-mic-animation={normalizedAnim}
         data-voice-mode={voiceMode}
         data-recording={isRecording ? 'true' : undefined}
         className="inline-flex shrink-0 items-center gap-1"
@@ -334,15 +619,11 @@ export function VoiceMicButton({
               {isTranscribing ? (
                 <Loader2 className="size-3.5 animate-spin text-[var(--accent)]" />
               ) : isRecording ? (
-                <motion.span
-                  className="size-3 rounded-[3px] bg-[var(--accent)]"
-                  animate={reduce ? undefined : { rotate: [0, 180, 360] }}
-                  transition={{ duration: 2, repeat: Number.POSITIVE_INFINITY, ease: 'easeInOut' }}
-                />
+                renderStop(false)
               ) : isSent ? (
                 <Check className="size-3.5 text-[var(--accent)]" />
               ) : (
-                <Mic className="size-4" />
+                renderIdle('size-4')
               )}
             </span>
 
@@ -356,15 +637,7 @@ export function VoiceMicButton({
                   transition={{ duration: reduce ? 0.1 : 0.3 }}
                   className="flex items-center gap-2 overflow-hidden"
                 >
-                  <span className="flex h-4 items-center gap-[2px]" aria-hidden="true">
-                    {morphBars.map((level, i) => (
-                      <span
-                        key={i}
-                        className="w-[2px] rounded-full bg-[var(--accent)] transition-[height] duration-150 motion-reduce:transition-none"
-                        style={{ height: `${Math.round(3 + level * 11)}px` }}
-                      />
-                    ))}
-                  </span>
+                  {renderAnim(false)}
                   <span className="w-10 text-center font-mono text-[11px] tabular-nums text-[var(--muted)]">
                     {formatVoiceClock(elapsedMs, true)}
                   </span>
@@ -390,18 +663,13 @@ export function VoiceMicButton({
     )
   }
 
-  // Breeze Murmur (`@breeze/murmur`): serene acoustic murmur pill with concentric soft halo & live waveform
+  // Breeze Murmur (`@breeze/murmur`): serene acoustic murmur pill with concentric soft halo & live animation
   if (normalizedVariant === 'breeze_murmur') {
-    const murmurBars = previewRecording
-      ? deterministicWaveArray(9, elapsedMs / 400)
-      : Array.from({ length: 9 }, (_, i) => {
-          const idx = Math.floor((i / 9) * activeBins.length)
-          return activeBins[idx] ?? 0.28
-        })
     return (
       <div
         className="inline-flex items-center gap-1"
         data-slot="breeze-murmur"
+        data-mic-animation={normalizedAnim}
         data-voice-mode={voiceMode}
         data-recording={isRecording ? 'true' : undefined}
       >
@@ -414,6 +682,7 @@ export function VoiceMicButton({
             aria-pressed={isRecording}
             data-slot="prompt-voice-mic"
             data-mic-variant="breeze_murmur"
+            data-mic-animation={normalizedAnim}
             data-recording={isRecording ? 'true' : undefined}
             onClick={handleToggle}
             transition={{ type: 'spring', stiffness: 420, damping: 32 }}
@@ -438,35 +707,18 @@ export function VoiceMicButton({
             ) : isRecording ? (
               <>
                 <span className="relative z-10 flex size-4 items-center justify-center">
-                  <span className="absolute inset-0 rounded-full bg-[var(--accent)]/30 animate-ping" />
-                  <span className="relative size-2 rounded-full bg-[var(--accent)]" />
+                  {renderStop(true)}
                 </span>
-                <span
-                  aria-hidden="true"
-                  className="relative z-10 inline-flex h-4 items-center gap-[2px]"
-                >
-                  {murmurBars.map((amp, i) => {
-                    const bell = Math.sin(((i + 0.5) / murmurBars.length) * Math.PI)
-                    const scale = Math.max(0.22, Math.min(1, (0.25 + amp * 0.85) * (0.55 + bell * 0.55)))
-                    return (
-                      <span
-                        key={i}
-                        className="h-full w-[2px] origin-center rounded-full bg-[var(--accent)] transition-transform duration-100 will-change-transform motion-reduce:transition-none"
-                        style={{ transform: `scaleY(${scale.toFixed(3)})` }}
-                      />
-                    )
-                  })}
-                </span>
+                <span className="relative z-10 inline-flex items-center">{renderAnim(false)}</span>
                 <span className="relative z-10 font-mono text-[10.5px] tabular-nums text-[var(--fg)]">
                   {formatVoiceClock(elapsedMs)}
                 </span>
-                <Square className="relative z-10 size-2.5 fill-current text-[var(--accent)]" />
               </>
             ) : isSent ? (
               <Check className="size-3.5 text-[var(--accent)]" />
             ) : (
               <>
-                <Mic className="size-3.5 text-[var(--accent)]" />
+                <span className="text-[var(--accent)]">{renderIdle('size-3.5')}</span>
                 <span className="inline-flex h-3 items-center gap-[2px] opacity-65" aria-hidden="true">
                   <span className="h-[38%] w-[1.8px] rounded-full bg-current" />
                   <span className="h-[78%] w-[1.8px] rounded-full bg-current" />
@@ -504,6 +756,7 @@ export function VoiceMicButton({
           aria-pressed={isActive}
           data-slot="prompt-voice-mic"
           data-mic-variant={normalizedVariant}
+          data-mic-animation={normalizedAnim}
           data-voice-mode={voiceMode}
           data-recording={isActive ? 'true' : undefined}
           onClick={handleToggle}
@@ -517,15 +770,11 @@ export function VoiceMicButton({
           {isTranscribing ? (
             <Loader2 className="size-3.5 animate-spin text-[var(--accent)]" />
           ) : isActive ? (
-            normalizedVariant === 'composer_deck_recorder' ? (
-              <CircleStop className="size-4" />
-            ) : (
-              <Square className="size-3 fill-current" />
-            )
+            renderStop(false)
           ) : isSent ? (
             <Check className="size-4 text-[var(--accent)]" />
           ) : (
-            <Mic className="size-4" />
+            renderIdle('size-4')
           )}
         </button>
       </Tooltip>
@@ -542,6 +791,7 @@ export function VoiceMicButton({
         aria-pressed={isRecording}
         data-slot="prompt-voice-mic"
         data-mic-variant={normalizedVariant}
+        data-mic-animation={normalizedAnim}
         data-voice-mode={voiceMode}
         data-recording={isRecording ? 'true' : undefined}
         onClick={handleToggle}
@@ -555,27 +805,17 @@ export function VoiceMicButton({
           <Loader2 className="size-3.5 animate-spin text-[var(--accent)]" />
         ) : isRecording ? (
           <>
-            <span className="inline-flex h-3 items-end gap-[2px]" aria-hidden="true">
-              <span className="zenko-waveform-bar h-full w-[2px] rounded-full bg-[var(--accent)]" />
-              <span
-                className="zenko-waveform-bar h-full w-[2px] rounded-full bg-[var(--accent)]"
-                style={{ animationDelay: '150ms' }}
-              />
-              <span
-                className="zenko-waveform-bar h-full w-[2px] rounded-full bg-[var(--accent)]"
-                style={{ animationDelay: '300ms' }}
-              />
-            </span>
+            <span className="flex size-4 items-center justify-center">{renderStop(true)}</span>
+            {renderAnim(true)}
             <span className="font-mono text-[10.5px] tabular-nums">
               {formatVoiceClock(elapsedMs)}
             </span>
-            <Square className="size-2.5 fill-current" />
           </>
         ) : isSent ? (
           <Check className="size-4 text-[var(--accent)]" />
         ) : (
           <>
-            <Mic className="size-4" />
+            {renderIdle('size-4')}
             {normalizedVariant === 'soft_pill' ? <span>Voice</span> : null}
             {normalizedVariant === 'waveform_pill' ? (
               <span className="inline-flex h-2.5 items-end gap-[2px] opacity-65" aria-hidden="true">

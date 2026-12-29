@@ -1197,11 +1197,32 @@ pub(crate) const OPT_PROMPT_VOICE_MIC_VARIANT: &[StudioOption] = &[
     StudioOption { value: "breeze_murmur", label: "Breeze Murmur", hint: "@breeze/murmur serene breathing acoustic murmur pill with soft harmonic ripple rings & live cosine waveform" },
 ];
 
-pub(crate) const OPT_PROMPT_VOICE_FLOW_STYLE: &[StudioOption] = &[
-    StudioOption { value: "minimal_strip", label: "Minimal Live Strip (Default)", hint: "Hairline docked live status row with VAD pulse, mini spectrum, latency & quick Recorder toggle" },
-    StudioOption { value: "pulse_pill", label: "Floating Pulse Pill", hint: "Compact rounded live voice capsule with breathing accent dot & timer while words stream into the input" },
-    StudioOption { value: "waveform_bar", label: "Reactive Waveform Bar", hint: "16-bar live acoustic meter with speaking indicator, provider badge & instant stop" },
-    StudioOption { value: "mono_hud", label: "Monospace Telemetry HUD", hint: "Crisp terminal-grade status line (`FLOW · 16kHz · VAD · ms`) for engineering workspaces" },
+pub(crate) const OPT_PROMPT_VOICE_MIC_ANIMATION: &[StudioOption] = &[
+    StudioOption { value: "eq_bars", label: "Frequency Bars (Default)", hint: "Live 12-bar reactive acoustic equalizer responding to voice volume" },
+    StudioOption { value: "ribbon_wave", label: "Sine Ribbon", hint: "Fluid harmonic SVG wave gliding smoothly across the recording pill" },
+    StudioOption { value: "dot_matrix", label: "Acoustic Dots", hint: "Rhythmic 8-dot bouncing equalizer pulsing in sync with speech" },
+    StudioOption { value: "pulse_rings", label: "Pulse Rings", hint: "Concentric expanding accent radar ripples radiating from the mic core" },
+    StudioOption { value: "mirror_wave", label: "Center Mirror", hint: "Symmetric center-out acoustic spectrum expanding from the midpoint" },
+    StudioOption { value: "orbit_halo", label: "Orbit Halo", hint: "Breathing accent halo with dual orbiting acoustic nodes" },
+    StudioOption { value: "minimal_pulse", label: "Minimal Pulse", hint: "Quiet breathing accent indicator dot paired with a crisp timer" },
+];
+
+pub(crate) const OPT_PROMPT_VOICE_MIC_IDLE_ICON: &[StudioOption] = &[
+    StudioOption { value: "mic", label: "Microphone (Default)", hint: "Classic condenser microphone icon" },
+    StudioOption { value: "audio_lines", label: "Audio Lines", hint: "Vertical live voice waveform lines" },
+    StudioOption { value: "waveform", label: "Soundwave Bars", hint: "Compact symmetric 5-bar acoustic icon" },
+    StudioOption { value: "broadcast", label: "Broadcast Waves", hint: "Concentric studio voice emission arcs" },
+    StudioOption { value: "sparkle_mic", label: "Voice Spark", hint: "Expressive AI voice sparkle trigger" },
+    StudioOption { value: "record_dot", label: "Record Orb", hint: "Minimal studio record circle glyph" },
+];
+
+pub(crate) const OPT_PROMPT_VOICE_MIC_ACTIVE_ICON: &[StudioOption] = &[
+    StudioOption { value: "rotating_square", label: "Spinning Square (Default)", hint: "Smoothly rotating rounded accent stop square" },
+    StudioOption { value: "solid_square", label: "Solid Stop Square", hint: "Crisp static stop square glyph" },
+    StudioOption { value: "stop_circle", label: "Stop Circle", hint: "Outlined circular stop control" },
+    StudioOption { value: "pulsing_dot", label: "Live Record Dot", hint: "Breathing live recording dot with soft accent halo" },
+    StudioOption { value: "pause_bars", label: "Pause Bars", hint: "Clean dual vertical pause bars" },
+    StudioOption { value: "check_done", label: "Done Check", hint: "Completion checkmark to finish dictation" },
 ];
 
 pub(crate) const OPT_CHATCN_AGENT_CARD_VARIANT: &[StudioOption] = &[

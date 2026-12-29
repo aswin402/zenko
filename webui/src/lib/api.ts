@@ -420,6 +420,9 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     composer_autocomplete_hint: 'tab_pill',
     chatcn_show_voice_mic: true,
     prompt_voice_mic_variant: 'morph_voice_pill',
+    prompt_voice_mic_animation: 'eq_bars',
+    prompt_voice_mic_idle_icon: 'mic',
+    prompt_voice_mic_active_icon: 'rotating_square',
     prompt_voice_flow_style: 'minimal_strip',
     agent_phase_vocabulary: 'zenko_default',
     agent_phase_custom_words: {},
@@ -758,6 +761,12 @@ export async function api<T = any>(url: string, opts: RequestInit = {}): Promise
     data = { raw: text }
   }
   if (!res.ok) {
+    if (res.status === 413) {
+      throw new Error(
+        data.error ||
+          'Attachment payload exceeds the 32 MB request limit. Try smaller or fewer files.',
+      )
+    }
     throw new Error(data.error || `Request failed (${res.status})`)
   }
   return data as T

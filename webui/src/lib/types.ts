@@ -1993,6 +1993,28 @@ export interface ComponentSlots {
       | 'assistant_ui_composer_voice'
       | 'tweenly_ai_recorder'
       | 'breeze_murmur'
+    prompt_voice_mic_animation?:
+      | 'eq_bars'
+      | 'ribbon_wave'
+      | 'dot_matrix'
+      | 'pulse_rings'
+      | 'mirror_wave'
+      | 'orbit_halo'
+      | 'minimal_pulse'
+    prompt_voice_mic_idle_icon?:
+      | 'mic'
+      | 'audio_lines'
+      | 'waveform'
+      | 'broadcast'
+      | 'sparkle_mic'
+      | 'record_dot'
+    prompt_voice_mic_active_icon?:
+      | 'rotating_square'
+      | 'solid_square'
+      | 'stop_circle'
+      | 'pulsing_dot'
+      | 'pause_bars'
+      | 'check_done'
     prompt_voice_flow_style?: 'minimal_strip' | 'pulse_pill' | 'waveform_bar' | 'mono_hud'
     prompt_voice_mode_toggle?: boolean
     agent_phase_vocabulary?:

@@ -456,6 +456,120 @@ export const PromptComposer = memo(function PromptComposer({
     [onNotify, setStagedAttachments, stagedAttachments],
   )
 
+  const handleClipboardFallback = useCallback(
+    async (hints: { uriList: string[]; plainText: string }) => {
+      const remaining = Math.max(0, COMPOSER_MAX_ATTACHMENTS - stagedAttachments.length)
+      if (remaining <= 0) {
+        onNotify?.(`Limit of ${COMPOSER_MAX_ATTACHMENTS} attachments reached.`, 'error')
+        return
+      }
+      try {
+        const res = await api<{ items?: ComposerAttachmentItem[]; rejected?: string[] }>(
+          '/api/attachments/clipboard',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              max_items: remaining,
+              uri_hints: hints.uriList,
+            }),
+          },
+        )
+        const items = Array.isArray(res.items) ? res.items : []
+        if (items.length > 0) {
+          setStagedAttachments((prev) => {
+            const room = Math.max(0, COMPOSER_MAX_ATTACHMENTS - prev.length)
+            return room > 0 ? [...prev, ...items.slice(0, room)] : prev
+          })
+          return
+        }
+        if (Array.isArray(res.rejected) && res.rejected.length > 0) {
+          onNotify?.(res.rejected[0], 'error')
+          return
+        }
+        if (hints.plainText) {
+          const cur = latestValueRef.current
+          const ta = composerRootRef.current?.querySelector('textarea')
+          if (ta && typeof ta.selectionStart === 'number' && typeof ta.selectionEnd === 'number') {
+            const start = ta.selectionStart
+            const end = ta.selectionEnd
+            const next = `${cur.slice(0, start)}${hints.plainText}${cur.slice(end)}`
+            const nextCaret = start + hints.plainText.length
+            latestValueRef.current = next
+            onChange(next)
+            requestAnimationFrame(() => {
+              try {
+                ta.setSelectionRange(nextCaret, nextCaret)
+              } catch {
+                // ignore
+              }
+            })
+          } else {
+            onChange(cur ? `${cur}${hints.plainText}` : hints.plainText)
+          }
+        }
+      } catch {
+        if (hints.plainText) {
+          const cur = latestValueRef.current
+          onChange(cur ? `${cur}${hints.plainText}` : hints.plainText)
+        }
+      }
+    },
+    [onChange, onNotify, setStagedAttachments, stagedAttachments.length],
+  )
+
+  useEffect(() => {
+    if (compactWrapper) return
+    const onWindowPaste = (event: ClipboardEvent) => {
+      if (event.defaultPrevented) return
+      const active = document.activeElement as HTMLElement | null
+      if (
+        active &&
+        (active.tagName === 'INPUT' ||
+          active.tagName === 'TEXTAREA' ||
+          active.tagName === 'SELECT' ||
+          active.isContentEditable ||
+          Boolean(active.closest('[role="dialog"],[data-slot="prompt-input"]')))
+      ) {
+        return
+      }
+      const data = event.clipboardData
+      if (!data) return
+      const files: File[] = []
+      const seen = new Set<string>()
+      const addFile = (f: File | null) => {
+        if (!f) return
+        const key = `${f.name}:${f.size}:${f.type}:${f.lastModified}`
+        if (seen.has(key)) return
+        seen.add(key)
+        files.push(f)
+      }
+      for (const f of Array.from(data.files ?? [])) addFile(f)
+      for (const item of Array.from(data.items ?? [])) {
+        if (item.kind === 'file') addFile(item.getAsFile())
+      }
+      if (files.length > 0) {
+        event.preventDefault()
+        void handleIncomingFiles(files, 'paste')
+        return
+      }
+      const uriRaw =
+        data.getData('text/uri-list') || data.getData('x-special/gnome-copied-files') || ''
+      const plain = data.getData('text/plain') || ''
+      const uriLines = uriRaw
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l.startsWith('file:///') || l.startsWith('file://localhost/'))
+      if (uriLines.length > 0) {
+        event.preventDefault()
+        void handleClipboardFallback({ uriList: uriLines, plainText: '' })
+      } else if (plain.length === 0) {
+        void handleClipboardFallback({ uriList: [], plainText: '' })
+      }
+    }
+    window.addEventListener('paste', onWindowPaste)
+    return () => window.removeEventListener('paste', onWindowPaste)
+  }, [compactWrapper, handleClipboardFallback, handleIncomingFiles])
+
   const handleAttachWorkspaceHit = useCallback(
     (hit: WorkspaceAttachHit) => {
       if (stagedAttachments.some((a) => a.workspace_path === hit.path)) {
@@ -849,6 +963,9 @@ export const PromptComposer = memo(function PromptComposer({
   const showContextMeter = chatSlot?.chatcn_show_context_meter !== false
   const showVoiceMic = chatSlot?.chatcn_show_voice_mic !== false
   const voiceMicVariant = chatSlot?.prompt_voice_mic_variant || 'ghost_icon'
+  const voiceMicAnimation = chatSlot?.prompt_voice_mic_animation || 'eq_bars'
+  const voiceMicIdleIcon = chatSlot?.prompt_voice_mic_idle_icon || 'mic'
+  const voiceMicActiveIcon = chatSlot?.prompt_voice_mic_active_icon || 'rotating_square'
   const voiceMicChrome = resolveComponentChrome(chatSlot, 'prompt_voice_mic')
   const latestValueRef = useRef(value)
   latestValueRef.current = value
@@ -1233,6 +1350,9 @@ export const PromptComposer = memo(function PromptComposer({
             ) : (
               <VoiceMicButton
                 variant={voiceMicVariant}
+                animation={voiceMicAnimation}
+                idleIcon={voiceMicIdleIcon}
+                activeIcon={voiceMicActiveIcon}
                 recorder={voiceRecorder}
                 liveFlow={voiceFlow}
                 voiceMode={voiceInputMode === 'recorder' ? 'recorder' : 'live_flow'}
@@ -1265,6 +1385,7 @@ export const PromptComposer = memo(function PromptComposer({
           }}
           onStop={onStop}
           onFiles={(files, source) => void handleIncomingFiles(files, source)}
+          onClipboardFallback={handleClipboardFallback}
           onFilesRejected={(rejections) => {
             if (rejections[0]) {
               onNotify?.(

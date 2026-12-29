@@ -4,6 +4,16 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.351] - 2026-12-29
+
+### Bug Fixes
+- **Fixed Image & Attachment Prompt Upload `"Load failed"` (`HTTP 413`) (`crates/zenko-webui/src/lib.rs`, `crates/zenko-core/src/constants.rs`, `webui/src/lib/api.ts`):** Added Axum `DefaultBodyLimit::max(WEBUI_MAX_REQUEST_BODY_BYTES)` alongside `RequestBodyLimitLayer` (previously Axum's 2 MiB default JSON body cap rejected base64-encoded images > ~1.48 MiB with `413 Payload Too Large`, surfacing in WebKitGTK as `"Load failed"`), bumped `WEBUI_MAX_REQUEST_BODY_BYTES` to `32 MiB`, added clear client-side `413` error copy, and added a >2 MiB attachment upload regression test (`sessions_messages_accepts_large_json_attachment_over_2mib`).
+- **Fixed `Ctrl+V` Paste for PDFs, Images & Copied Desktop Files (`crates/zenko-webui/src/api/attachments.rs`, `webui/src/components/ui/chatcn/prompt-input.tsx`, `webui/src/components/chat/PromptComposer.tsx`):** Added a strictly loopback-guarded `POST /api/attachments/clipboard` bridge supporting Wayland (`wl-paste`) and X11 (`xclip`) `x-special/gnome-copied-files`, `text/uri-list`, and raster image clipboard targets (`image/png`, `image/jpeg`, `image/webp`, `image/gif`), paired with upgraded `PromptInput` + composer `Ctrl+V` paste handling (direct `clipboardData.files`, `navigator.clipboard.read()`, file-URI/path detection with lossless plain-text caret fallback, and window-level chat paste).
+
+### UI & Customization Improvements
+- **Cleaner Right Dock & Minimal Preview Sidebar (`webui/src/components/beui/FloatingDock.tsx`, `webui/src/components/preview/GlobalPreviewSidebar.tsx`):** Removed the Preview Sidebar button (`preview_hub`) from all Right Dock layouts and removed the left vertical category icon rail (`preview-side-menu-bar`) from `GlobalPreviewSidebar`, keeping the preview pane minimal with full `+` quick-open, ZBrowser fullscreen, split-expand, and close controls in the top tab bar.
+- **Voice Recorder Customization Overhaul (`crates/zenko-core/src/ui.rs`, `crates/zenko-core/src/studio_schema/{mod,tree}.rs`, `webui/src/components/chat/VoiceMicButton.tsx`, `webui/src/components/views/ChatCnStudioPreviews.tsx`, `webui/src/index.css`):** Removed the unused top Voice Flow live-strip setting & preview card from Appearance Studio and upgraded the inline Voice Recorder customizer with 7 GPU-composited recording animation variants (`eq_bars`, `ribbon_wave`, `dot_matrix`, `pulse_rings`, `mirror_wave`, `orbit_halo`, `minimal_pulse`), 6 customizable idle trigger icons (`mic`, `audio_lines`, `waveform`, `broadcast`, `sparkle_mic`, `record_dot`), and 6 customizable recording/stop icons (`rotating_square`, `solid_square`, `stop_circle`, `pulsing_dot`, `pause_bars`, `check_done`) following strict 60/30/10 theme tokens.
+
 ## [0.1.350] - 2026-12-29
 
 ### Bug Fixes

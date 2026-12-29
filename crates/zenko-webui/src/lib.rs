@@ -4,6 +4,7 @@ pub mod middleware;
 
 use axum::Router;
 use axum::body::Body;
+use axum::extract::DefaultBodyLimit;
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Response};
@@ -286,6 +287,10 @@ pub fn build_router(state: WebState) -> Router {
             get(api::api_get_session_attachment),
         )
         .route("/api/workspace/files", get(api::api_search_workspace_files))
+        .route(
+            "/api/attachments/clipboard",
+            post(api::api_read_clipboard_attachments),
+        )
         .route("/api/suggest", post(api::api_suggest))
         .route(
             "/api/suggest/config",
@@ -772,6 +777,9 @@ pub fn build_router(state: WebState) -> Router {
         .layer(from_fn_with_state(
             state.clone(),
             middleware::hono_logger_middleware,
+        ))
+        .layer(DefaultBodyLimit::max(
+            zenko_core::WEBUI_MAX_REQUEST_BODY_BYTES,
         ))
         .layer(RequestBodyLimitLayer::new(
             zenko_core::WEBUI_MAX_REQUEST_BODY_BYTES,
@@ -2305,6 +2313,76 @@ mod tests {
             .await
             .expect("del resp");
         assert_eq!(del.status(), StatusCode::OK);
+
+        shutdown.cancel();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn sessions_messages_accepts_large_json_attachment_over_2mib() {
+        let dir = std::env::temp_dir().join(format!("zenko-big-att-{}", zenko_core::new_id()));
+        let ws = dir.join("ws");
+        std::fs::create_dir_all(&ws).expect("mkdir ws");
+        let mut cfg = zenko_core::ZenkoConfig::default();
+        cfg.general.data_dir = dir.join("data").display().to_string();
+        cfg.general.hub_dir = dir.join("hub").display().to_string();
+        cfg.general.workspace_dir = ws.display().to_string();
+        cfg.general.setup_completed = true;
+        cfg.webui.require_auth = false;
+        let (rt, _) =
+            zenko_runtime::AgentRuntime::build(dir.join("zenko.toml"), cfg).expect("build rt");
+        let session = rt
+            .store
+            .create_session(
+                "Large Image Attachment",
+                "webui",
+                None,
+                None,
+                zenko_core::PermissionMode::Autonomous,
+            )
+            .expect("sess");
+
+        let shutdown = CancellationToken::new();
+        let app = build_router(WebState {
+            runtime: rt,
+            telegram_reload: Arc::new(Notify::new()),
+            shutdown: shutdown.clone(),
+            oauth: api::OpenAiOAuthFlowManager::default(),
+        });
+
+        // 2.4 MiB raw image => ~3.2 MiB base64 JSON body (exceeds Axum's 2 MiB default limit!).
+        let mut raw_png = vec![0u8; 2_400_000];
+        raw_png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &raw_png);
+        let payload = serde_json::json!({
+            "text": "describe this screenshot",
+            "attachments": [{
+                "name": "large-screenshot.png",
+                "mime_type": "image/png",
+                "size_bytes": raw_png.len(),
+                "kind": "image",
+                "data_base64": b64,
+            }]
+        });
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/sessions/{}/messages", session.id))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+
+        assert_ne!(
+            resp.status(),
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "DefaultBodyLimit must match WEBUI_MAX_REQUEST_BODY_BYTES so >2 MiB image uploads succeed"
+        );
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
 
         shutdown.cancel();
         let _ = std::fs::remove_dir_all(dir);

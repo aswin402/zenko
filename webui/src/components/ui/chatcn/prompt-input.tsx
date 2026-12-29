@@ -78,6 +78,8 @@ interface PromptInputProps
   variant?: PromptInputVariant
   /** Files from paste, drop or the attach button, already filtered by `accept` and limits. */
   onFiles?: (files: File[], source: FileSource) => void
+  /** Native desktop clipboard fallback when WebKitGTK omits copied file/image blobs from `clipboardData.files`. */
+  onClipboardFallback?: (hints: { uriList: string[]; plainText: string }) => void | Promise<void>
   /** Files refused by `accept`, `maxFileSize` or `maxFiles`, with the reason. */
   onFilesRejected?: (rejections: FileRejection[]) => void
   /** Same syntax as `<input accept>`. */
@@ -121,6 +123,81 @@ const focusRing =
  * sends, Escape stops a streaming response. Images pasted or dropped become files, never a lost
  * paste.
  */
+/** Extracts `file://` URIs from `text/uri-list` or file-manager `text/plain` payloads without regex. */
+function extractClipboardFileUris(uriListRaw: string, plainText: string): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  const pushUri = (line: string) => {
+    const t = line.trim()
+    if (!t || t.startsWith("#")) return
+    if (t.startsWith("file:///") || t.startsWith("file://localhost/")) {
+      if (!seen.has(t)) {
+        seen.add(t)
+        out.push(t)
+      }
+    }
+  }
+  for (const line of uriListRaw.split(/\r?\n/)) {
+    pushUri(line)
+  }
+  if (out.length === 0 && plainText.trim().length > 0) {
+    const lines = plainText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0 && !l.startsWith("#"))
+    const filtered = lines.filter((l) => l !== "copy" && l !== "cut")
+    if (
+      filtered.length > 0 &&
+      filtered.every((l) => l.startsWith("file:///") || l.startsWith("file://localhost/"))
+    ) {
+      for (const l of filtered) pushUri(l)
+    }
+  }
+  return out
+}
+
+/** True when `text/plain` looks like local path lines emitted by Linux file managers (e.g. Nautilus). */
+function looksLikeLocalPathList(plainText: string): boolean {
+  const trimmed = plainText.trim()
+  if (!trimmed || trimmed.length > 4096) return false
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0)
+  if (lines.length === 0 || lines.length > 16) return false
+  return lines.every(
+    (line) =>
+      line.startsWith("/") &&
+      !line.startsWith("//") &&
+      !line.includes("\t") &&
+      line.length >= 2,
+  )
+}
+
+async function readAsyncClipboardImageFiles(): Promise<File[]> {
+  if (typeof navigator === "undefined" || typeof navigator.clipboard?.read !== "function") {
+    return []
+  }
+  try {
+    const items = await navigator.clipboard.read()
+    const files: File[] = []
+    let seq = 1
+    for (const item of items) {
+      const imageType = item.types.find((t) => t.startsWith("image/"))
+      if (!imageType) continue
+      const blob = await item.getType(imageType)
+      if (blob.size > 0) {
+        const ext = imageType.split("/")[1]?.split(";")[0] || "png"
+        files.push(new File([blob], `pasted-image-${seq}.${ext}`, { type: imageType }))
+        seq += 1
+      }
+    }
+    return files
+  } catch {
+    return []
+  }
+}
+
 function PromptInput({
   value: valueProp,
   defaultValue = "",
@@ -131,6 +208,7 @@ function PromptInput({
   disabled = false,
   variant = "default",
   onFiles,
+  onClipboardFallback,
   onFilesRejected,
   accept,
   maxFileSize,
@@ -189,9 +267,10 @@ function PromptInput({
     onReject: onFilesRejected,
   })
 
-  const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    if (!onFiles) return
+  const handlePaste = (event: React.ClipboardEvent<HTMLElement>) => {
+    if (!onFiles && !onClipboardFallback) return
     const data = event.clipboardData
+    if (!data) return
     const seen = new Set<string>()
     const collected: File[] = []
     const pushUnique = (f: File | null) => {
@@ -206,12 +285,38 @@ function PromptInput({
       if (item.kind === "file") pushUnique(item.getAsFile())
     }
     const text = data.getData("text/plain")
-    // Attach pasted screenshots, images, or files immediately (even if the clipboard also carries
-    // an image URL or filename caption in text/plain). Plain text pastes remain completely native.
+    const uriListRaw =
+      data.getData("text/uri-list") || data.getData("x-special/gnome-copied-files") || ""
+    const uriHints = extractClipboardFileUris(uriListRaw, text)
+
+    // 1. Direct browser File / Image paste (screenshots, copied files in Chromium/Firefox).
     if (collected.length > 0) {
       event.preventDefault()
       deliver(collected, "paste")
-    } else if (pasteTextAsFileAt !== undefined && text.length >= pasteTextAsFileAt) {
+      return
+    }
+
+    // 2. Copied desktop files exposing `file://` URIs or Linux file-manager path lines (Nautilus / Dolphin / Thunar).
+    if ((uriHints.length > 0 || looksLikeLocalPathList(text)) && onClipboardFallback) {
+      event.preventDefault()
+      void onClipboardFallback({ uriList: uriHints, plainText: text })
+      return
+    }
+
+    // 3. Empty text payload on paste (e.g. WebKitGTK screenshot or copied PDF where clipboardData.files is empty).
+    if (text.length === 0) {
+      void (async () => {
+        const asyncImages = await readAsyncClipboardImageFiles()
+        if (asyncImages.length > 0) {
+          deliver(asyncImages, "paste")
+        } else if (onClipboardFallback) {
+          await onClipboardFallback({ uriList: [], plainText: "" })
+        }
+      })()
+      return
+    }
+
+    if (pasteTextAsFileAt !== undefined && text.length >= pasteTextAsFileAt) {
       event.preventDefault()
       deliver([new File([text], "Pasted text.txt", { type: "text/plain" })], "paste")
     }
@@ -263,6 +368,10 @@ function PromptInput({
           event.preventDefault()
           if (status === "streaming") return
           submit()
+        }}
+        onPaste={(event) => {
+          if (event.defaultPrevented || event.target === textareaRef.current) return
+          handlePaste(event)
         }}
         onKeyDown={(event) => {
           onKeyDown?.(event)

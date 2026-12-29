@@ -81,7 +81,6 @@ import {
   deterministicWaveArray,
   isComposerDeckVoiceVariant,
 } from '@/components/chat/VoiceMicButton'
-import { VoiceFlowStrip } from '@/components/chat/voice/VoiceFlowStrip'
 import { ComposerRimLoader } from '@/components/chat/ComposerRimLoader'
 import { SmoothCaretTextarea } from '@/components/chat/SmoothCaretTextarea'
 import { ModelPicker } from '@/components/chat/ModelPicker'
@@ -2894,25 +2893,16 @@ export function renderChatCnStudioPreview(
     prompt_menu_panel: () => <PromptMenuPanelPreview ui={ui} replayTick={replayTick} />,
     chatcn_send_button: () => <ChatCnSendButtonPreview ui={ui} />,
     prompt_voice_mic: () => {
-      const micVariant = chatSlot.prompt_voice_mic_variant || 'ghost_icon'
-      const flowStyle = chatSlot.prompt_voice_flow_style || 'minimal_strip'
+      const micVariant = chatSlot.prompt_voice_mic_variant || 'morph_voice_pill'
+      const micAnimation = chatSlot.prompt_voice_mic_animation || 'eq_bars'
+      const micIdleIcon = chatSlot.prompt_voice_mic_idle_icon || 'mic'
+      const micActiveIcon = chatSlot.prompt_voice_mic_active_icon || 'rotating_square'
       const micChrome = resolveComponentChrome(chatSlot, 'prompt_voice_mic')
       const micVisible = chatSlot.chatcn_show_voice_mic !== false
       const isDeck = isComposerDeckVoiceVariant(micVariant)
       const sampleBins = deterministicWaveArray(32, 1.9)
       const sampleHistory = deterministicWaveArray(44, 2.3)
       const samplePeaks = deterministicWaveArray(28, 2.7)
-      const sampleFlow = {
-        phase: 'listening' as const,
-        speaking: true,
-        elapsedMs: 6000,
-        bins: sampleBins.slice(0, 16),
-        committedWordCount: 8,
-        latencyMs: 178,
-        transport: 'native_rust_pcm',
-        providerLabel: 'Local Rust Whisper',
-        stop: () => {},
-      }
 
       const deckPreviewMap: Record<string, () => React.ReactNode> = {
         beui_voice_note: () => (
@@ -3016,40 +3006,37 @@ export function renderChatCnStudioPreview(
           <div className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[var(--muted)]">
               <span>
-                flow: <strong style={{ color: 'var(--accent)' }}>{flowStyle}</strong> · recorder:{' '}
-                <strong style={{ color: 'var(--accent)' }}>{micVariant}</strong>
+                style: <strong style={{ color: 'var(--accent)' }}>{micVariant}</strong> · anim:{' '}
+                <strong style={{ color: 'var(--accent)' }}>{micAnimation}</strong> · icons:{' '}
+                <strong style={{ color: 'var(--accent)' }}>
+                  {micIdleIcon}/{micActiveIcon}
+                </strong>
               </span>
               <span>{micVisible ? 'visible in composer' : 'hidden'}</span>
             </div>
 
             <div className={cn('flex flex-col gap-3', !micVisible && 'opacity-40')}>
-              <div className="flex flex-col gap-1.5 rounded-[var(--radius)] border border-[var(--border)]/80 bg-[var(--bg)]/60 pt-2.5 pb-1">
-                <div className="px-3 text-[13px] leading-relaxed text-[var(--fg)]">
-                  <span>Refactor the SQLite memory pool</span>
-                  <span className="text-[var(--muted)]/65"> and run the workspace tests</span>
-                </div>
-                <VoiceFlowStrip
-                  flow={sampleFlow}
-                  styleVariant={flowStyle}
-                  chromeClassName={micChrome}
-                />
-              </div>
-
-              <div className="flex flex-wrap items-center gap-4">
-                <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-5 rounded-[var(--radius)] border border-[var(--border)]/75 bg-[var(--bg)]/55 px-4 py-3.5">
+                <div className="flex items-center gap-2.5">
                   <span className="font-mono text-[10.5px] text-[var(--muted)]">Idle:</span>
                   <VoiceMicButton
                     variant={micVariant}
+                    animation={micAnimation}
+                    idleIcon={micIdleIcon}
+                    activeIcon={micActiveIcon}
                     className={micChrome}
                     onTranscript={() => {}}
                   />
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2.5">
                   <span className="font-mono text-[10.5px] text-[var(--muted)]">
                     {isDeck ? 'Active Trigger:' : 'Recording:'}
                   </span>
                   <VoiceMicButton
                     variant={micVariant}
+                    animation={micAnimation}
+                    idleIcon={micIdleIcon}
+                    activeIcon={micActiveIcon}
                     className={micChrome}
                     previewRecording
                     onTranscript={() => {}}

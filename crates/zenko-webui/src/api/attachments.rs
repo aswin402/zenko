@@ -1,12 +1,16 @@
 use super::*;
+use axum::extract::ConnectInfo;
+use axum::http::Extensions;
 use base64::Engine as _;
 use std::collections::VecDeque;
+use std::net::SocketAddr;
 use std::path::{Path as FsPath, PathBuf};
 use zenko_core::{
+    CLIPBOARD_BRIDGE_TIMEOUT_SECS, CLIPBOARD_IMAGE_MIMES, CLIPBOARD_URI_TARGETS,
     COMPOSER_MAX_ATTACHMENTS, COMPOSER_MAX_FILE_BYTES, COMPOSER_MAX_INLINE_TEXT_CHARS,
-    UserAttachment, UserAttachmentKind, WORKSPACE_FILE_SEARCH_DEFAULT_LIMIT,
-    WORKSPACE_FILE_SEARCH_IGNORED_DIRS, WORKSPACE_FILE_SEARCH_MAX_LIMIT,
-    WORKSPACE_FILE_SEARCH_MAX_SCAN, ZenkoConfig,
+    HTTP_PROXY_FORWARD_HEADERS, UserAttachment, UserAttachmentKind,
+    WORKSPACE_FILE_SEARCH_DEFAULT_LIMIT, WORKSPACE_FILE_SEARCH_IGNORED_DIRS,
+    WORKSPACE_FILE_SEARCH_MAX_LIMIT, WORKSPACE_FILE_SEARCH_MAX_SCAN, ZenkoConfig,
 };
 
 const CODE_EXTENSIONS: &[&str] = &[
@@ -575,6 +579,366 @@ fn scan_workspace_files(
     hits
 }
 
+// ─── Loopback-Guarded Native Desktop Clipboard Bridge (PDFs, Images, Files) ──
+
+#[derive(Deserialize, Default)]
+pub struct ClipboardReadReq {
+    #[serde(default)]
+    pub max_items: Option<usize>,
+    #[serde(default)]
+    pub uri_hints: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ClipboardAttachmentPayload {
+    pub id: String,
+    pub name: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    pub kind: &'static str,
+    pub data_base64: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_url: Option<String>,
+    pub source: &'static str,
+}
+
+#[derive(Debug, Default, serde::Serialize)]
+struct ClipboardReadOutcome {
+    items: Vec<ClipboardAttachmentPayload>,
+    rejected: Vec<String>,
+}
+
+struct ClipboardBackend {
+    program: &'static str,
+    list_args: &'static [&'static str],
+    read_prefix: &'static [&'static str],
+}
+
+const WAYLAND_CLIPBOARD_BACKEND: ClipboardBackend = ClipboardBackend {
+    program: "wl-paste",
+    list_args: &["--list-types"],
+    read_prefix: &["--type"],
+};
+
+const X11_CLIPBOARD_BACKEND: ClipboardBackend = ClipboardBackend {
+    program: "xclip",
+    list_args: &["-selection", "clipboard", "-o", "-t", "TARGETS"],
+    read_prefix: &["-selection", "clipboard", "-o", "-t"],
+};
+
+fn is_loopback_clipboard_request(connect_info: Option<SocketAddr>, headers: &HeaderMap) -> bool {
+    if HTTP_PROXY_FORWARD_HEADERS
+        .iter()
+        .any(|h| headers.contains_key(*h))
+    {
+        return false;
+    }
+    match connect_info {
+        Some(addr) => addr.ip().is_loopback(),
+        #[cfg(test)]
+        None => headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .map(|raw| {
+                let host = raw
+                    .trim()
+                    .strip_prefix('[')
+                    .and_then(|s| s.split(']').next())
+                    .unwrap_or_else(|| raw.trim().split(':').next().unwrap_or(""));
+                matches!(
+                    host.to_ascii_lowercase().as_str(),
+                    "localhost" | "127.0.0.1" | "::1"
+                )
+            })
+            .unwrap_or(false),
+        #[cfg(not(test))]
+        None => false,
+    }
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decode_percent_uri_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    let rest = trimmed
+        .strip_prefix("file://localhost/")
+        .map(|s| format!("/{s}"))
+        .or_else(|| trimmed.strip_prefix("file:///").map(|s| format!("/{s}")))?;
+    let bytes = rest.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            decoded.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        decoded.push(bytes[i]);
+        i += 1;
+    }
+    let path_str = String::from_utf8(decoded).ok()?;
+    let path = PathBuf::from(path_str);
+    match path.is_absolute() {
+        true => Some(path),
+        false => None,
+    }
+}
+
+fn parse_clipboard_uri_payload(raw_bytes: &[u8]) -> Vec<PathBuf> {
+    let text = String::from_utf8_lossy(raw_bytes);
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('#')
+            || matches!(trimmed, "copy" | "cut")
+        {
+            continue;
+        }
+        if let Some(path) = decode_percent_uri_path(trimmed)
+            && !out.contains(&path)
+        {
+            out.push(path);
+        }
+    }
+    out
+}
+
+fn attachment_kind_str(kind: UserAttachmentKind) -> &'static str {
+    match kind {
+        UserAttachmentKind::Image => "image",
+        UserAttachmentKind::Code => "code",
+        UserAttachmentKind::Document => "document",
+        UserAttachmentKind::WorkspaceFile => "workspace_file",
+        UserAttachmentKind::WorkspaceFolder => "workspace_folder",
+    }
+}
+
+fn read_local_files_to_clipboard_payloads(
+    paths: &[PathBuf],
+    max_items: usize,
+) -> ClipboardReadOutcome {
+    let mut outcome = ClipboardReadOutcome::default();
+    let limit = max_items.clamp(1, COMPOSER_MAX_ATTACHMENTS);
+
+    for path in paths {
+        if outcome.items.len() >= limit {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file");
+            outcome.rejected.push(format!(
+                "Limit of {COMPOSER_MAX_ATTACHMENTS} attachments reached ({name} skipped)."
+            ));
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("pasted-file")
+            .to_string();
+        if meta.len() as usize > COMPOSER_MAX_FILE_BYTES {
+            outcome.rejected.push(format!(
+                "{name} exceeds {} MB limit.",
+                COMPOSER_MAX_FILE_BYTES / (1024 * 1024)
+            ));
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(path) else {
+            outcome.rejected.push(format!("Could not read {name}."));
+            continue;
+        };
+        let mime_type = mime_guess::from_path(path)
+            .first_or_octet_stream()
+            .essence_str()
+            .to_string();
+        let kind = classify_kind(None, &mime_type, &name);
+        let data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let preview_url = match kind == UserAttachmentKind::Image {
+            true => Some(format!("data:{mime_type};base64,{data_base64}")),
+            false => None,
+        };
+        let text_content = match kind != UserAttachmentKind::Image
+            && is_inline_text_eligible(&mime_type, &name)
+        {
+            true => std::str::from_utf8(&bytes)
+                .ok()
+                .map(|s| truncate_chars(s, COMPOSER_MAX_INLINE_TEXT_CHARS)),
+            false => None,
+        };
+        outcome.items.push(ClipboardAttachmentPayload {
+            id: format!("clip_{}", new_id()),
+            name,
+            mime_type,
+            size_bytes: bytes.len() as u64,
+            kind: attachment_kind_str(kind),
+            data_base64,
+            text_content,
+            preview_url,
+            source: "paste",
+        });
+    }
+
+    outcome
+}
+
+async fn run_clipboard_cmd(program: &str, args: &[&str]) -> Option<Vec<u8>> {
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(
+        Duration::from_secs(CLIPBOARD_BRIDGE_TIMEOUT_SECS),
+        cmd.output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    match output.status.success() && !output.stdout.is_empty() {
+        true => Some(output.stdout),
+        false => None,
+    }
+}
+
+async fn read_native_clipboard_attachments(max_items: usize) -> ClipboardReadOutcome {
+    let backends: [&ClipboardBackend; 2] = match std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        true => [&WAYLAND_CLIPBOARD_BACKEND, &X11_CLIPBOARD_BACKEND],
+        false => [&X11_CLIPBOARD_BACKEND, &WAYLAND_CLIPBOARD_BACKEND],
+    };
+
+    for backend in backends {
+        let Some(targets_raw) = run_clipboard_cmd(backend.program, backend.list_args).await else {
+            continue;
+        };
+        let targets: Vec<String> = String::from_utf8_lossy(&targets_raw)
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+
+        // 1. Copied local files from Linux file managers (PDFs, images, docs, code)
+        for uri_target in CLIPBOARD_URI_TARGETS {
+            if targets.iter().any(|t| t.eq_ignore_ascii_case(uri_target)) {
+                let mut args: Vec<&str> = backend.read_prefix.to_vec();
+                args.push(uri_target);
+                if let Some(raw) = run_clipboard_cmd(backend.program, &args).await {
+                    let paths = parse_clipboard_uri_payload(&raw);
+                    if !paths.is_empty() {
+                        let outcome = tokio::task::spawn_blocking(move || {
+                            read_local_files_to_clipboard_payloads(&paths, max_items)
+                        })
+                        .await
+                        .unwrap_or_default();
+                        if !outcome.items.is_empty() || !outcome.rejected.is_empty() {
+                            return outcome;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Copied screenshots / raster images when WebKitGTK omits `clipboardData.files`
+        for (mime, ext) in CLIPBOARD_IMAGE_MIMES {
+            if targets.iter().any(|t| t.eq_ignore_ascii_case(mime)) {
+                let mut args: Vec<&str> = backend.read_prefix.to_vec();
+                args.push(mime);
+                if let Some(bytes) = run_clipboard_cmd(backend.program, &args).await {
+                    if bytes.len() > COMPOSER_MAX_FILE_BYTES {
+                        return ClipboardReadOutcome {
+                            items: Vec::new(),
+                            rejected: vec![format!(
+                                "Pasted image exceeds {} MB limit.",
+                                COMPOSER_MAX_FILE_BYTES / (1024 * 1024)
+                            )],
+                        };
+                    }
+                    let data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                    let preview_url = format!("data:{mime};base64,{data_base64}");
+                    return ClipboardReadOutcome {
+                        items: vec![ClipboardAttachmentPayload {
+                            id: format!("clip_{}", new_id()),
+                            name: format!("pasted-image.{ext}"),
+                            mime_type: (*mime).to_string(),
+                            size_bytes: bytes.len() as u64,
+                            kind: "image",
+                            data_base64,
+                            text_content: None,
+                            preview_url: Some(preview_url),
+                            source: "paste",
+                        }],
+                        rejected: Vec::new(),
+                    };
+                }
+            }
+        }
+    }
+
+    ClipboardReadOutcome::default()
+}
+
+pub async fn api_read_clipboard_attachments(
+    extensions: Extensions,
+    headers: HeaderMap,
+    Json(req): Json<ClipboardReadReq>,
+) -> Response {
+    let peer_addr = extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
+    if !is_loopback_clipboard_request(peer_addr, &headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "clipboard bridge is restricted to local desktop sessions" })),
+        )
+            .into_response();
+    }
+
+    let max_items = req
+        .max_items
+        .unwrap_or(COMPOSER_MAX_ATTACHMENTS)
+        .clamp(1, COMPOSER_MAX_ATTACHMENTS);
+
+    // Priority 1: If the WebView already supplied `file://` URI hints from `text/uri-list`, read them directly.
+    let hinted_paths: Vec<PathBuf> = req
+        .uri_hints
+        .iter()
+        .filter_map(|u| decode_percent_uri_path(u))
+        .collect();
+    if !hinted_paths.is_empty() {
+        let outcome = tokio::task::spawn_blocking(move || {
+            read_local_files_to_clipboard_payloads(&hinted_paths, max_items)
+        })
+        .await
+        .unwrap_or_default();
+        if !outcome.items.is_empty() || !outcome.rejected.is_empty() {
+            return Json(outcome).into_response();
+        }
+    }
+
+    // Priority 2: Read native OS clipboard (Wayland `wl-paste` / X11 `xclip`) for copied files or screenshots.
+    let outcome = read_native_clipboard_attachments(max_items).await;
+    Json(outcome).into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -651,6 +1015,48 @@ mod tests {
         // 3. Workspace file search finds src and src/app.ts
         let hits = scan_workspace_files(&ws, "app", "all", 20);
         assert!(hits.iter().any(|h| h.path == "src/app.ts" && !h.is_dir));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clipboard_uri_decoding_and_local_file_payload_materialization() {
+        let dir = std::env::temp_dir().join(format!("zenko_clip_test_{}", new_id()));
+        let sub = dir.join("my docs");
+        std::fs::create_dir_all(&sub).expect("mkdir");
+        let pdf = sub.join("report final.pdf");
+        let png = sub.join("shot.png");
+        let rs = sub.join("demo.rs");
+        std::fs::write(&pdf, b"%PDF-1.7\nfake-pdf-body").expect("write pdf");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nfake-png").expect("write png");
+        std::fs::write(&rs, "fn main() {}\n").expect("write rs");
+
+        let enc_dir = dir.display().to_string();
+        let gnome_payload = format!(
+            "copy\nfile://{enc_dir}/my%20docs/report%20final.pdf\r\nfile://localhost{enc_dir}/my%20docs/shot.png\n# comment\nhttps://example.com/skip.pdf\nfile://{enc_dir}/my%20docs/demo.rs\n"
+        );
+        let parsed = parse_clipboard_uri_payload(gnome_payload.as_bytes());
+        assert_eq!(parsed, vec![pdf.clone(), png.clone(), rs.clone()]);
+        assert!(decode_percent_uri_path("https://example.com/a.pdf").is_none());
+
+        let outcome = read_local_files_to_clipboard_payloads(&parsed, 8);
+        assert!(outcome.rejected.is_empty());
+        assert_eq!(outcome.items.len(), 3);
+        assert_eq!(outcome.items[0].name, "report final.pdf");
+        assert_eq!(outcome.items[0].mime_type, "application/pdf");
+        assert_eq!(outcome.items[0].kind, "document");
+        assert!(outcome.items[0].preview_url.is_none());
+        assert_eq!(outcome.items[1].name, "shot.png");
+        assert_eq!(outcome.items[1].kind, "image");
+        assert!(outcome.items[1]
+            .preview_url
+            .as_deref()
+            .is_some_and(|u| u.starts_with("data:image/png;base64,")));
+        assert_eq!(outcome.items[2].kind, "code");
+        assert!(outcome.items[2]
+            .text_content
+            .as_deref()
+            .is_some_and(|s| s.contains("fn main()")));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

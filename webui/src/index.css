@@ -3909,13 +3909,58 @@
   animation-delay: calc(var(--rail-step-idx, 0) * 210ms);
 }
 
-/* ChatCN Dictation Button acoustic ring pulse */
+/* ChatCN Dictation Button acoustic ring pulse & inline voice recorder animations */
 @keyframes zenko-dictation-ring-kf {
   0% { transform: scale(0.92); opacity: 0.72; }
   100% { transform: scale(1.65); opacity: 0; }
 }
 .zenko-dictation-ring {
   animation: zenko-dictation-ring-kf 1.35s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@keyframes zenko-voice-dot-bounce-kf {
+  0%, 100% { transform: translateY(2px) scale(0.75); opacity: 0.55; }
+  50% { transform: translateY(-2.5px) scale(1.18); opacity: 1; }
+}
+.zenko-voice-dot {
+  animation: zenko-voice-dot-bounce-kf 0.95s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes zenko-voice-ribbon-shift-kf {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(-24px); }
+}
+.zenko-voice-ribbon-path {
+  animation: zenko-voice-ribbon-shift-kf 1.15s linear infinite;
+  will-change: transform;
+}
+
+@keyframes zenko-voice-pulse-ring-kf {
+  0% { transform: scale(0.45); opacity: 0.85; }
+  100% { transform: scale(1.55); opacity: 0; }
+}
+.zenko-voice-pulse-ring {
+  animation: zenko-voice-pulse-ring-kf 1.45s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes zenko-voice-orbit-spin-kf {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+.zenko-voice-orbit-spin {
+  animation: zenko-voice-orbit-spin-kf 2.4s linear infinite;
+  will-change: transform;
+}
+
+@keyframes zenko-voice-breathe-kf {
+  0%, 100% { transform: scale(0.86); opacity: 0.65; }
+  50% { transform: scale(1.22); opacity: 1; }
+}
+.zenko-voice-breathe {
+  animation: zenko-voice-breathe-kf 1.2s ease-in-out infinite;
+  will-change: transform, opacity;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -3933,7 +3978,12 @@
   .zenko-dissolve-step-active,
   .zenko-lp-node-pulse,
   .zenko-route-traveler,
-  .zenko-dictation-ring {
+  .zenko-dictation-ring,
+  .zenko-voice-dot,
+  .zenko-voice-ribbon-path,
+  .zenko-voice-pulse-ring,
+  .zenko-voice-orbit-spin,
+  .zenko-voice-breathe {
     animation: none !important;
     transition: none !important;
   }

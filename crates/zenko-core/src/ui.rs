@@ -1700,6 +1700,12 @@ pub struct ChatPageSlotConfig {
     pub chatcn_show_voice_mic: bool,
     #[serde(default = "default_prompt_voice_mic_variant")]
     pub prompt_voice_mic_variant: String,
+    #[serde(default = "default_prompt_voice_mic_animation")]
+    pub prompt_voice_mic_animation: String,
+    #[serde(default = "default_prompt_voice_mic_idle_icon")]
+    pub prompt_voice_mic_idle_icon: String,
+    #[serde(default = "default_prompt_voice_mic_active_icon")]
+    pub prompt_voice_mic_active_icon: String,
     #[serde(default = "default_prompt_voice_flow_style")]
     pub prompt_voice_flow_style: String,
     #[serde(default)]
@@ -2103,6 +2109,9 @@ impl Default for ChatPageSlotConfig {
             composer_autocomplete_hint: default_composer_autocomplete_hint(),
             chatcn_show_voice_mic: true,
             prompt_voice_mic_variant: default_prompt_voice_mic_variant(),
+            prompt_voice_mic_animation: default_prompt_voice_mic_animation(),
+            prompt_voice_mic_idle_icon: default_prompt_voice_mic_idle_icon(),
+            prompt_voice_mic_active_icon: default_prompt_voice_mic_active_icon(),
             prompt_voice_flow_style: default_prompt_voice_flow_style(),
             prompt_voice_mode_toggle: false,
             agent_phase_vocabulary: default_agent_phase_vocabulary(),
@@ -2534,6 +2543,9 @@ fn default_composer_autocomplete_style() -> String { "muted_ghost".into() }
 fn default_composer_autocomplete_opacity() -> u8 { 48 }
 fn default_composer_autocomplete_hint() -> String { "tab_pill".into() }
 fn default_prompt_voice_mic_variant() -> String { "morph_voice_pill".into() }
+fn default_prompt_voice_mic_animation() -> String { "eq_bars".into() }
+fn default_prompt_voice_mic_idle_icon() -> String { "mic".into() }
+fn default_prompt_voice_mic_active_icon() -> String { "rotating_square".into() }
 fn default_prompt_voice_flow_style() -> String { "minimal_strip".into() }
 fn default_worked_for_label_preset() -> String { "worked_for".into() }
 fn default_agent_activity_label_preset() -> String { "agent_activity".into() }
