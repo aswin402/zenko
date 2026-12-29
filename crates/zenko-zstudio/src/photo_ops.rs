@@ -378,6 +378,100 @@ pub enum PhotoOp {
         opacity: f32,
         blend_mode: BlendMode,
     },
+    /// Zero-ML smart cutout (`subject | sky | focus_area | grabcut`) with Color Guided Filter +
+    /// Levin Color-Line alpha matting + Voronoi color decontamination + optional backdrop replace.
+    SmartCutout {
+        #[serde(default)]
+        mode: crate::photo_algo::SmartSelectMode,
+        #[serde(default)]
+        rect: Option<[f32; 4]>,
+        #[serde(default = "default_cutout_threshold")]
+        threshold: f32,
+        #[serde(default = "default_cutout_softness")]
+        softness: f32,
+        #[serde(default = "default_cutout_focus_range")]
+        range: f32,
+        #[serde(default)]
+        noise: f32,
+        #[serde(default = "default_cutout_grabcut_iters")]
+        iterations: u32,
+        #[serde(default)]
+        invert: bool,
+        #[serde(default)]
+        refine: crate::photo_algo::RefineEdgeParams,
+        #[serde(default)]
+        replace_background: Option<String>,
+    },
+    /// Exact GIMP/PhotoCraft Color-to-Alpha unmixing (`P = a*Q + (1-a)*C`).
+    ColorToAlpha {
+        #[serde(default = "default_c2a_color")]
+        color: String,
+        #[serde(default)]
+        transparency: f32,
+        #[serde(default = "default_one_f32")]
+        opacity: f32,
+    },
+    /// Darabi Image Melding Content-Aware Fill with adaptive sampling window, color/rotation/mirror/
+    /// scale adaptation, non-local patch voting, and Cascadic Multigrid Poisson harmonization.
+    ContentAwareFill {
+        regions: Vec<InpaintRegion>,
+        #[serde(flatten)]
+        options: crate::photo_algo::ContentAwareFillOptions,
+    },
+    /// Seamless Poisson / Mixed-Gradient Cloning of a source image patch into the canvas.
+    #[serde(skip)]
+    PoissonClone {
+        source: RgbaImage,
+        x: i32,
+        y: i32,
+        mixed_gradients: bool,
+        feather_px: u32,
+    },
+    /// Zero-Copy Incremental DP Seam Carving (Content-Aware Scale) with subject/skin protection.
+    SeamCarve {
+        width: u32,
+        height: u32,
+        #[serde(default)]
+        protect_subject: bool,
+        #[serde(default = "default_true_photo")]
+        protect_skin: bool,
+    },
+    /// Multi-Focus Laplacian Pyramid Focus Stacking (`self` + additional focus slices).
+    #[serde(skip)]
+    FocusStack {
+        images: Vec<RgbaImage>,
+        radius: u32,
+    },
+    /// 11-mode Statistical Smart-Object Image Stack (`self` + additional aligned frames).
+    #[serde(skip)]
+    ImageStack {
+        images: Vec<RgbaImage>,
+        mode: crate::photo_algo::ImageStackMode,
+    },
+    /// Harris + RANSAC + Gain + DP Seam + Multi-Band Pyramid Panorama Stitching (`self` + tiles).
+    #[serde(skip)]
+    PanoramaStitch {
+        images: Vec<RgbaImage>,
+        layout: crate::photo_algo::PanoramaLayout,
+    },
+    /// Automatic flatbed scan photo detection, straightening, and upright cropping.
+    AutoScanCrop,
+}
+
+fn default_cutout_threshold() -> f32 {
+    50.0
+}
+fn default_cutout_softness() -> f32 {
+    50.0
+}
+fn default_cutout_focus_range() -> f32 {
+    0.55
+}
+fn default_cutout_grabcut_iters() -> u32 {
+    5
+}
+fn default_c2a_color() -> String {
+    "#ffffff".to_string()
 }
 
 fn default_true_photo() -> bool {
@@ -1161,6 +1255,99 @@ fn apply_single_linear_op(
             );
             Ok(img)
         }
+        PhotoOp::SmartCutout {
+            mode,
+            rect,
+            threshold,
+            softness,
+            range,
+            noise,
+            iterations,
+            invert,
+            refine,
+            replace_background,
+        } => crate::photo_algo::apply_smart_cutout_linear(
+            img,
+            *mode,
+            *rect,
+            *threshold,
+            *softness,
+            *range,
+            *noise,
+            *iterations,
+            *invert,
+            *refine,
+            replace_background.as_deref(),
+            theme,
+        ),
+        PhotoOp::ColorToAlpha {
+            color,
+            transparency,
+            opacity,
+        } => {
+            let key = Rgba8::resolve(color, theme).unwrap_or(Rgba8::new(255, 255, 255, 255));
+            crate::photo_algo::apply_color_to_alpha_f32(&mut img, key, *transparency, *opacity);
+            Ok(img)
+        }
+        PhotoOp::ContentAwareFill { regions, options } => {
+            crate::photo_algo::content_aware_fill_melding(&mut img, regions, *options)?;
+            Ok(img)
+        }
+        PhotoOp::PoissonClone {
+            source,
+            x,
+            y,
+            mixed_gradients,
+            feather_px,
+        } => {
+            let src_lin = LinearImageF32::from_rgba8(source);
+            crate::photo_algo::poisson_seamless_clone(
+                &mut img,
+                &src_lin,
+                *x,
+                *y,
+                *mixed_gradients,
+                *feather_px,
+            )?;
+            Ok(img)
+        }
+        PhotoOp::SeamCarve {
+            width,
+            height,
+            protect_subject,
+            protect_skin,
+        } => crate::photo_algo::seam_carve_linear(
+            &img,
+            *width,
+            *height,
+            *protect_subject,
+            *protect_skin,
+        ),
+        PhotoOp::FocusStack { images, radius } => {
+            let mut all = Vec::with_capacity(images.len() + 1);
+            all.push(img);
+            for im in images {
+                all.push(LinearImageF32::from_rgba8(im));
+            }
+            crate::photo_algo::fuse_focus_stack(&all, *radius)
+        }
+        PhotoOp::ImageStack { images, mode } => {
+            let mut all = Vec::with_capacity(images.len() + 1);
+            all.push(img);
+            for im in images {
+                all.push(LinearImageF32::from_rgba8(im));
+            }
+            crate::photo_algo::fuse_image_stack(&all, *mode)
+        }
+        PhotoOp::PanoramaStitch { images, layout } => {
+            let mut all = Vec::with_capacity(images.len() + 1);
+            all.push(img);
+            for im in images {
+                all.push(LinearImageF32::from_rgba8(im));
+            }
+            crate::photo_algo::stitch_panorama(&all, *layout)
+        }
+        PhotoOp::AutoScanCrop => Ok(crate::photo_algo::auto_scan_crop(&img)?.0),
     }
 }
 

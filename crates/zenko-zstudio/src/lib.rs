@@ -29,6 +29,7 @@ pub mod layout;
 pub mod motion;
 pub mod nle;
 pub mod nle_ops;
+pub mod photo_algo;
 pub mod photo_ops;
 pub mod project;
 pub mod qa_diff;
@@ -93,6 +94,16 @@ pub use constants::{
     MAX_ANIM_FRAMES, RankDirection, Rgba8, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS,
     STUDIO_TEMPLATES, STUDIO_VIDEO_FORMATS, StudioAnimFormat, StudioImageFormat,
     StudioTemplateDescriptor, StudioVideoFormat, VideoEncoderMode, resolve_canvas_preset,
+};
+pub use photo_algo::{
+    ColorAdaptationLevel, ContentAwareFillOptions, FoundPhoto, ImageStackMode, MaxFlowGraph,
+    PanoramaLayout, RefineEdgeParams, RotationAdaptationLevel, SmartSelectMode,
+    apply_color_to_alpha_f32, apply_smart_cutout_linear, auto_pyramid_levels, auto_scan_crop,
+    blend_multiband_linear, content_aware_fill_melding, decontaminate_colors_voronoi,
+    detect_scanned_photos, edt_2d, edt_2d_with_voronoi, fuse_focus_stack, fuse_image_stack,
+    grabcut_rect_mask, guided_filter_color_f32, guided_filter_gray_f32, poisson_seamless_clone,
+    refine_alpha_matte, seam_carve_linear, select_focus_mask, select_sky_mask,
+    select_subject_mask, solve_poisson_membrane, stitch_panorama,
 };
 pub use darkroom::{
     COLOR_GRADE_PRESET_TABLE, ColorGradePresetDescriptor, ColorWheelAdjust, ColorWheelsSpec,
@@ -5383,5 +5394,433 @@ LUT_3D_SIZE 2
         assert!(receipt.duration_sec >= 0.7);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn phase2_hybrid_maxflow_edt_and_zero_ml_subject_sky_focus_grabcut_matting() {
+        // 1. Exact f64 Felzenszwalb-Huttenlocher 2D EDT + Voronoi nearest-seed verification
+        let mut seeds = vec![false; 10 * 10];
+        seeds[2 * 10 + 3] = true;
+        seeds[8 * 10 + 7] = true;
+        let (dists, vor) = edt_2d_with_voronoi(&seeds, 10, 10);
+        assert!((dists[2 * 10 + 3]).abs() < 1e-6);
+        assert!((dists[2 * 10 + 6] - 3.0).abs() < 1e-5);
+        assert_eq!(vor[2 * 10 + 6], (2 * 10 + 3) as u32);
+        assert!((dists[5 * 10 + 7] - 3.0).abs() < 1e-5);
+        assert_eq!(vor[5 * 10 + 7], (8 * 10 + 7) as u32);
+
+        // 2. Hybrid MaxFlowGraph exact s-t min-cut check (BK + large grid Push-Relabel)
+        let mut g = MaxFlowGraph::with_capacity(4, 4);
+        g.add_tweights(0, 10.0, 0.0);
+        g.add_edge(0, 1, 3.0, 0.0);
+        g.add_edge(0, 2, 4.0, 0.0);
+        g.add_edge(1, 3, 2.0, 0.0);
+        g.add_edge(2, 3, 5.0, 0.0);
+        g.add_tweights(3, 0.0, 10.0);
+        let flow = g.maxflow();
+        assert!((flow - 6.0).abs() < 1e-3, "expected min-cut 6.0, got {flow}");
+        assert!(g.in_source(0) && g.in_source(1) && !g.in_source(3));
+
+        // 3. Zero-ML Select Subject + GrabCut + Color Guided Filter + Voronoi Decontamination
+        let w = 64u32;
+        let h = 64u32;
+        let mut subj_img = LinearImageF32::new_zeroed(w, h).expect("subj buf");
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let dx = x as f32 - 32.0;
+                let dy = y as f32 - 32.0;
+                let r = dx.hypot(dy);
+                subj_img.pixels[y * w as usize + x] = if r <= 14.0 {
+                    [0.85, 0.14, 0.06, 1.0] // bright vermilion subject
+                } else if r <= 16.0 {
+                    [0.25, 0.55, 0.15, 1.0] // green-fringe transition border
+                } else {
+                    [0.03, 0.04, 0.06, 1.0] // dark obsidian backdrop
+                };
+            }
+        }
+        let subj_mask = select_subject_mask(&subj_img);
+        assert!(subj_mask[32 * 64 + 32] > 0.7, "subject center should be selected");
+        assert!(subj_mask[2 * 64 + 2] < 0.25, "corner backdrop should be unselected");
+
+        let gc_mask = grabcut_rect_mask(&subj_img, [0.2, 0.2, 0.6, 0.6], 4);
+        assert!(gc_mask[32 * 64 + 32] > 0.7 && gc_mask[2 * 64 + 2] < 0.2);
+
+        let refined = refine_alpha_matte(&subj_img, &subj_mask, RefineEdgeParams::default());
+        assert_eq!(refined.len(), (w * h) as usize);
+        let mut decont = subj_img.clone();
+        // Force a known semi-transparent green-contaminated fringe pixel at (47, 32)
+        let mut test_alpha = vec![0.0_f32; (w * h) as usize];
+        for y in 0..64 {
+            for x in 0..64 {
+                let r = (x as f32 - 32.0).hypot(y as f32 - 32.0);
+                test_alpha[y * 64 + x] = if r <= 13.5 {
+                    1.0
+                } else if r <= 16.0 {
+                    0.45
+                } else {
+                    0.0
+                };
+            }
+        }
+        let green_before = decont.pixels[32 * 64 + 47][1];
+        decontaminate_colors_voronoi(&mut decont, &test_alpha, 0.9);
+        assert!(
+            decont.pixels[32 * 64 + 47][0] > decont.pixels[32 * 64 + 47][1]
+                && decont.pixels[32 * 64 + 47][1] < green_before,
+            "Voronoi decontamination should pull clean subject red into fringe and suppress green halo"
+        );
+
+        // 4. Select Sky (blue sky top, dark terrain bottom)
+        let mut sky_img = LinearImageF32::new_zeroed(64, 64).expect("sky");
+        for y in 0..64 {
+            for x in 0..64 {
+                sky_img.pixels[y * 64 + x] = if y < 28 {
+                    [0.12, 0.34, 0.85, 1.0]
+                } else {
+                    [0.05, 0.08, 0.03, 1.0]
+                };
+            }
+        }
+        let sky_mask = select_sky_mask(&sky_img, 45.0, 40.0);
+        assert!(sky_mask[6 * 64 + 32] > 0.75, "top sky should be selected");
+        assert!(sky_mask[56 * 64 + 32] < 0.25, "bottom terrain should be unselected");
+
+        // 5. Select Focus Area (left half sharp high-freq checkerboard, right half flat smooth)
+        let mut focus_img = LinearImageF32::new_zeroed(64, 64).expect("focus");
+        for y in 0..64 {
+            for x in 0..64 {
+                let v = if x < 32 {
+                    if (x + y) % 2 == 0 { 0.85 } else { 0.05 }
+                } else {
+                    0.35
+                };
+                focus_img.pixels[y * 64 + x] = [v, v, v, 1.0];
+            }
+        }
+        let focus_mask = select_focus_mask(&focus_img, 0.5, 0.0);
+        assert!(focus_mask[32 * 64 + 12] > 0.7, "sharp half should be selected");
+        assert!(focus_mask[32 * 64 + 52] < 0.3, "blurred flat half should be unselected");
+
+        // 6. Exact Color-to-Alpha unmixing round-trip `a*Q + (1-a)*C == P`
+        let mut c2a_img = LinearImageF32::new_zeroed(2, 1).expect("c2a");
+        // White background + 30% black antialiased pixel (sRGB 0.7 -> linear)
+        let s70 = crate::darkroom::srgb_to_linear(0.7);
+        c2a_img.pixels[0] = [1.0, 1.0, 1.0, 1.0];
+        c2a_img.pixels[1] = [s70, s70, s70, 1.0];
+        apply_color_to_alpha_f32(&mut c2a_img, Rgba8::new(255, 255, 255, 255), 0.0, 1.0);
+        assert!(c2a_img.pixels[0][3] < 1e-4, "key color becomes fully transparent");
+        assert!(
+            (c2a_img.pixels[1][3] - 0.3).abs() < 0.02 && c2a_img.pixels[1][0] < 0.02,
+            "grey on white unmixes to black with ~0.30 alpha, got {:?}",
+            c2a_img.pixels[1]
+        );
+    }
+
+    #[test]
+    fn phase2_cascadic_poisson_clone_image_melding_fill_and_seam_carving() {
+        // 1. Cascadic Multigrid 3-Sweep SOR Poisson Membrane exact linear-field reconstruction
+        let w = 48usize;
+        let h = 48usize;
+        let mut unknown = vec![false; w * h];
+        let mut field = vec![0.0_f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let exact = (x as f32 / (w - 1) as f32) * 0.6 + (y as f32 / (h - 1) as f32) * 0.4;
+                if (12..36).contains(&x) && (12..36).contains(&y) {
+                    unknown[y * w + x] = true;
+                    field[y * w + x] = 0.0;
+                } else {
+                    field[y * w + x] = exact;
+                }
+            }
+        }
+        solve_poisson_membrane(w, h, &unknown, &mut field);
+        let center_exact = (24.0 / 47.0) * 0.6 + (24.0 / 47.0) * 0.4;
+        assert!(
+            (field[24 * w + 24] - center_exact).abs() < 1e-3,
+            "Cascadic Multigrid Poisson membrane should match harmonic exact value within 1e-3 (got {} vs {})",
+            field[24 * w + 24],
+            center_exact
+        );
+
+        // 2. Poisson Seamless & Mixed-Gradient Cloning
+        let mut dst = LinearImageF32::new_zeroed(48, 48).expect("dst");
+        for px in &mut dst.pixels {
+            *px = [0.60, 0.55, 0.50, 1.0];
+        }
+        let mut src = LinearImageF32::new_zeroed(16, 16).expect("src");
+        for y in 0..16 {
+            for x in 0..16 {
+                let peak = if (6..10).contains(&x) && (6..10).contains(&y) { 0.35 } else { 0.10 };
+                src.pixels[y * 16 + x] = [peak, peak, peak, 1.0];
+            }
+        }
+        let mut dst_mixed = dst.clone();
+        poisson_seamless_clone(&mut dst, &src, 16, 16, false, 0).expect("poisson clone");
+        poisson_seamless_clone(&mut dst_mixed, &src, 16, 16, true, 0).expect("mixed clone");
+        // Border of pasted dark source patch must smoothly adapt up to dst's ~0.60 luminance!
+        assert!(
+            (dst.pixels[17 * 48 + 17][0] - 0.60).abs() < 0.08,
+            "seamless clone border should adapt to destination lighting, got {}",
+            dst.pixels[17 * 48 + 17][0]
+        );
+        assert!(
+            dst.pixels[24 * 48 + 24][0] > dst.pixels[17 * 48 + 17][0] + 0.12,
+            "cloned internal feature contrast must be preserved"
+        );
+        assert!(dst_mixed.pixels[24 * 48 + 24][0] > dst_mixed.pixels[17 * 48 + 17][0] + 0.08);
+
+        // 3. Darabi Image Melding Content-Aware Fill
+        let mut fill_img = LinearImageF32::new_zeroed(64, 64).expect("fill");
+        for y in 0..64 {
+            for x in 0..64 {
+                let grad = 0.15 + 0.45 * (x as f32 / 63.0);
+                fill_img.pixels[y * 64 + x] = [grad, grad * 0.9, grad * 0.8, 1.0];
+            }
+        }
+        // Paint a bright neon magenta defect in the middle
+        for y in 26..38 {
+            for x in 26..38 {
+                fill_img.pixels[y * 64 + x] = [1.0, 0.0, 1.0, 1.0];
+            }
+        }
+        content_aware_fill_melding(
+            &mut fill_img,
+            &[InpaintRegion::Rect {
+                x: 26,
+                y: 26,
+                width: 12,
+                height: 12,
+            }],
+            ContentAwareFillOptions {
+                color_adaptation: ColorAdaptationLevel::High,
+                rotation_adaptation: RotationAdaptationLevel::Low,
+                mirror: true,
+                scale: false,
+                patch_radius: 3,
+                iterations: 5,
+                seed: 7,
+            },
+        )
+        .expect("image melding fill");
+        let center_px = fill_img.pixels[32 * 64 + 32];
+        assert!(
+            center_px[1] > 0.20 && (center_px[0] - center_px[2]).abs() < 0.25,
+            "Image Melding fill should erase magenta defect smoothly, got {center_px:?}"
+        );
+
+        // 4. Zero-Copy Incremental DP Seam Carving (shrink AND enlarge on both axes)
+        let mut carve_img = LinearImageF32::new_zeroed(64, 48).expect("carve");
+        for y in 0..48 {
+            for x in 0..64 {
+                // High-contrast vertical pillar in x=[26..38], flat background elsewhere
+                carve_img.pixels[y * 64 + x] = if (26..38).contains(&x) {
+                    if (x + y) % 2 == 0 {
+                        [0.9, 0.2, 0.1, 1.0]
+                    } else {
+                        [0.1, 0.8, 0.9, 1.0]
+                    }
+                } else {
+                    [0.08, 0.08, 0.09, 1.0]
+                };
+            }
+        }
+        let shrunk = seam_carve_linear(&carve_img, 44, 40, false, false).expect("seam shrink");
+        assert_eq!((shrunk.width, shrunk.height), (44, 40));
+        // High-energy textured pillar pixels must survive shrinking!
+        let colorful_count = shrunk
+            .pixels
+            .iter()
+            .filter(|p| (p[0] - p[1]).abs() > 0.4)
+            .count();
+        assert!(
+            colorful_count >= 10 * 35,
+            "seam carving should remove flat background seams and preserve high-energy object (kept {colorful_count})"
+        );
+        let enlarged = seam_carve_linear(&shrunk, 58, 46, false, false).expect("seam enlarge");
+        assert_eq!((enlarged.width, enlarged.height), (58, 46));
+    }
+
+    #[test]
+    fn phase2_multiband_pyramid_hdr_focus_stack_11_stack_modes_panorama_and_scancrop() {
+        // 1. 7-level Burt-Adelson Multi-Band Pyramid exact reconstruction & halo-free Mertens HDR
+        let mut a = LinearImageF32::new_zeroed(64, 64).expect("a");
+        let mut b = LinearImageF32::new_zeroed(64, 64).expect("b");
+        for y in 0..64 {
+            for x in 0..64 {
+                let u = x as f32 / 63.0;
+                let v = y as f32 / 63.0;
+                a.pixels[y * 64 + x] = [0.08 + 0.18 * u, 0.10 + 0.15 * v, 0.12, 1.0];
+                b.pixels[y * 64 + x] = [0.45 + 0.35 * u, 0.40 + 0.30 * v, 0.38, 1.0];
+            }
+        }
+        let id_weights = vec![vec![1.0_f32; 64 * 64], vec![0.0_f32; 64 * 64]];
+        let recon = blend_multiband_linear(&[a.clone(), b.clone()], &id_weights, Some(5))
+            .expect("multiband identity");
+        let max_err = recon
+            .pixels
+            .iter()
+            .zip(&a.pixels)
+            .map(|(p, q)| (p[0] - q[0]).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(max_err < 1e-3, "Laplacian pyramid identity reconstruction error {max_err}");
+
+        let hdr = fuse_exposure_bracket_mertens(&[a.clone(), b.clone()]).expect("multiband HDR");
+        assert_eq!((hdr.width, hdr.height), (64, 64));
+
+        // 2. Multi-Focus Laplacian Focus Stacking
+        let mut f_left = LinearImageF32::new_zeroed(48, 48).expect("fl");
+        let mut f_right = LinearImageF32::new_zeroed(48, 48).expect("fr");
+        for y in 0..48 {
+            for x in 0..48 {
+                let chk = if (x / 2 + y / 2) % 2 == 0 { 0.85 } else { 0.05 };
+                f_left.pixels[y * 48 + x] = if x < 24 {
+                    [chk, chk, chk, 1.0]
+                } else {
+                    [0.35, 0.35, 0.35, 1.0]
+                };
+                f_right.pixels[y * 48 + x] = if x >= 24 {
+                    [chk, chk, chk, 1.0]
+                } else {
+                    [0.35, 0.35, 0.35, 1.0]
+                };
+            }
+        }
+        let focused = fuse_focus_stack(&[f_left, f_right], 2).expect("focus stack");
+        let left_var = (focused.pixels[24 * 48 + 8][0] - focused.pixels[24 * 48 + 10][0]).abs();
+        let right_var = (focused.pixels[24 * 48 + 36][0] - focused.pixels[24 * 48 + 38][0]).abs();
+        assert!(
+            left_var > 0.35 && right_var > 0.35,
+            "focus stack must retain sharp detail from BOTH halves (left={left_var}, right={right_var})"
+        );
+
+        // 3. All 11 Image Stack Modes (verifying Median tourist removal + Entropy/Kurtosis/etc.)
+        let mut stack_frames = Vec::new();
+        for k in 0..5 {
+            let mut fr = LinearImageF32::new_zeroed(16, 16).expect("stack frame");
+            for px in &mut fr.pixels {
+                *px = [0.20, 0.30, 0.40, 1.0];
+            }
+            if k == 2 {
+                // Single-frame outlier "tourist" at center
+                fr.pixels[8 * 16 + 8] = [0.95, 0.95, 0.95, 1.0];
+            }
+            stack_frames.push(fr);
+        }
+        let med = fuse_image_stack(&stack_frames, ImageStackMode::Median).expect("median stack");
+        assert!(
+            (med.pixels[8 * 16 + 8][0] - 0.20).abs() < 1e-4,
+            "Median stack must cleanly erase single-frame outlier"
+        );
+        for mode in [
+            ImageStackMode::Mean,
+            ImageStackMode::Minimum,
+            ImageStackMode::Maximum,
+            ImageStackMode::Range,
+            ImageStackMode::Summation,
+            ImageStackMode::Variance,
+            ImageStackMode::StandardDeviation,
+            ImageStackMode::Skewness,
+            ImageStackMode::Kurtosis,
+            ImageStackMode::Entropy,
+        ] {
+            let res = fuse_image_stack(&stack_frames, mode).expect("stack mode");
+            assert!(res.pixels[8 * 16 + 8][0].is_finite());
+        }
+
+        // 4. Panorama Stitching (2 overlapping textured tiles shifted by dx=32, slight exposure diff)
+        let mut full_scene = LinearImageF32::new_zeroed(96, 48).expect("pano scene");
+        for y in 0..48 {
+            for x in 0..96 {
+                let pat = (((x * 7 + y * 13) % 19) as f32 / 19.0) * 0.4
+                    + if (x % 12 < 4) && (y % 12 < 4) { 0.45 } else { 0.05 };
+                full_scene.pixels[y * 96 + x] = [pat, pat * 0.8 + 0.1, 0.2 + pat * 0.5, 1.0];
+            }
+        }
+        let tile1 = crate::darkroom::crop_linear_f32(&full_scene, 0, 0, 64, 48).expect("t1");
+        let mut tile2 = crate::darkroom::crop_linear_f32(&full_scene, 32, 0, 64, 48).expect("t2");
+        for p in &mut tile2.pixels {
+            p[0] *= 0.85;
+            p[1] *= 0.85;
+            p[2] *= 0.85;
+        }
+        let pano = stitch_panorama(&[tile1, tile2], PanoramaLayout::Auto).expect("pano stitch");
+        assert!(
+            pano.width >= 88 && pano.width <= 104 && pano.height >= 44,
+            "stitched panorama should align ~96x48 canvas, got {}x{}",
+            pano.width,
+            pano.height
+        );
+
+        // 5. Auto Scan-Crop & Straighten (14-degree rotated photo on bright scanner lid)
+        let mut scan = LinearImageF32::new_zeroed(128, 128).expect("scan");
+        for px in &mut scan.pixels {
+            *px = [0.95, 0.95, 0.95, 1.0];
+        }
+        let (sa, ca) = 14.0_f32.to_radians().sin_cos();
+        for y in 0..128 {
+            for x in 0..128 {
+                let dx = x as f32 - 64.0;
+                let dy = y as f32 - 64.0;
+                let lx = dx * ca + dy * sa;
+                let ly = -dx * sa + dy * ca;
+                if lx.abs() <= 32.0 && ly.abs() <= 20.0 {
+                    scan.pixels[y * 128 + x] = [0.15, 0.22, 0.45, 1.0];
+                }
+            }
+        }
+        let (cropped, found) = auto_scan_crop(&scan).expect("auto scan crop");
+        let photo = found.expect("should detect rotated photo on flatbed scan");
+        assert!(
+            (photo.angle_deg.abs() - 14.0).abs() < 4.5,
+            "detected scan angle should be near 14 deg, got {:.2}",
+            photo.angle_deg
+        );
+        assert!(
+            cropped.width >= 52 && cropped.width <= 76 && cropped.height >= 32 && cropped.height <= 50,
+            "cropped upright photo should be ~64x40, got {}x{}",
+            cropped.width,
+            cropped.height
+        );
+    }
+
+    #[test]
+    fn phase2_photo_op_pipeline_smart_masks_and_json_roundtrip() {
+        let theme = zenko_zcraft::constants::resolve_theme(None);
+        let mut img = LinearImageF32::new_zeroed(48, 48).expect("img");
+        for y in 0..48 {
+            for x in 0..48 {
+                let r = (x as f32 - 24.0).hypot(y as f32 - 24.0);
+                img.pixels[y * 48 + x] = if r < 11.0 {
+                    [0.82, 0.25, 0.12, 1.0]
+                } else {
+                    [0.05, 0.06, 0.08, 1.0]
+                };
+            }
+        }
+        let ops_json = serde_json::json!([
+            {
+                "op": "masked_adjust",
+                "mask": { "layers": [{ "kind": "subject" }] },
+                "ops": [{ "op": "adjust", "exposure": 0.4 }]
+            },
+            {
+                "op": "smart_cutout",
+                "mode": "subject",
+                "replace_background": "#141417"
+            },
+            {
+                "op": "seam_carve",
+                "width": 40,
+                "height": 40,
+                "protect_subject": false,
+                "protect_skin": false
+            }
+        ]);
+        let ops: Vec<PhotoOp> = serde_json::from_value(ops_json).expect("deserialize Phase 2 ops");
+        let (out, rcpt) = apply_photo_pipeline_f32(img, &ops, theme).expect("Phase 2 pipeline");
+        assert_eq!((out.width, out.height), (40, 40));
+        assert_eq!(rcpt.ops_applied, 3);
     }
 }

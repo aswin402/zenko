@@ -633,39 +633,33 @@ pub fn apply_inpaint_regions(
         }
     }
 
-    // Poisson Membrane Gradient-Domain Solve (SOR Gauss-Seidel) for seamless lighting & seam blend
-    let mut div = vec![[0.0_f32; 3]; hole_pixels.len()];
-    if matches!(mode, InpaintMode::PatchMatchFill) {
-        for (i, &(x, y)) in hole_pixels.iter().enumerate() {
-            let c = guide[y * w + x];
-            let l = guide[y * w + x.saturating_sub(1)];
-            let r = guide[y * w + (x + 1).min(w - 1)];
-            let u = guide[y.saturating_sub(1) * w + x];
-            let d = guide[(y + 1).min(h - 1) * w + x];
-            for ch in 0..3 {
-                div[i][ch] = 4.0 * c[ch] - l[ch] - r[ch] - u[ch] - d[ch];
+    // Cascadic Multigrid + 3-Sweep Pipelined SOR Poisson Membrane Solve:
+    // For PatchMatchFill (`v = ∇guide`): f = guide + h with Δh = 0 in Ω, h = f* - guide on ∂Ω.
+    // For PoissonSpotHeal (`v = 0`): Δf = 0 in Ω, f = f* on ∂Ω.
+    let _ = (iterations as usize).clamp(8, MAX_INPAINT_ITERS);
+    let mut plane = vec![0.0_f32; w * h];
+    for ch in 0..3 {
+        if matches!(mode, InpaintMode::PatchMatchFill) {
+            for i in 0..w * h {
+                plane[i] = if hole[i] {
+                    0.0
+                } else {
+                    img.pixels[i][ch] - guide[i][ch]
+                };
             }
-        }
-    }
-
-    // Seed initial interior from guide
-    for &(x, y) in &hole_pixels {
-        img.pixels[y * w + x] = guide[y * w + x];
-    }
-
-    let iters = (iterations as usize).clamp(8, MAX_INPAINT_ITERS);
-    let omega = 1.6_f32;
-    for _ in 0..iters {
-        for (i, &(x, y)) in hole_pixels.iter().enumerate() {
-            let idx = y * w + x;
-            let l = img.pixels[y * w + x.saturating_sub(1)];
-            let r = img.pixels[y * w + (x + 1).min(w - 1)];
-            let u = img.pixels[y.saturating_sub(1) * w + x];
-            let d = img.pixels[(y + 1).min(h - 1) * w + x];
-            for ch in 0..3 {
-                let target = 0.25 * (l[ch] + r[ch] + u[ch] + d[ch] + div[i][ch]);
-                let cur = img.pixels[idx][ch];
-                img.pixels[idx][ch] = (cur + omega * (target - cur)).max(0.0);
+            crate::photo_algo::solve_poisson_membrane(w, h, &hole, &mut plane);
+            for &(x, y) in &hole_pixels {
+                let idx = y * w + x;
+                img.pixels[idx][ch] = (guide[idx][ch] + plane[idx]).max(0.0);
+            }
+        } else {
+            for i in 0..w * h {
+                plane[i] = img.pixels[i][ch];
+            }
+            crate::photo_algo::solve_poisson_membrane(w, h, &hole, &mut plane);
+            for &(x, y) in &hole_pixels {
+                let idx = y * w + x;
+                img.pixels[idx][ch] = plane[idx].max(0.0);
             }
         }
     }

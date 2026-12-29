@@ -4,6 +4,23 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.353] - 2026-12-29
+
+Shipped **Phase 2 of the PhotoCraft + FilmCraft Zero-ML Computational Photography & Computer Vision upgrade** (`crates/zenko-zstudio/src/photo_algo/{mod,pyramid,segment,heal_seam}.rs`, zero new external crate dependencies):
+
+### Zero-ML Smart Segmentation, Alpha Matting & Color-to-Alpha (`photo_algo/segment.rs`, `darkroom/masking_hdr_scopes.rs`)
+- **Hybrid Boykov–Kolmogorov / FIFO Push-Relabel Max-Flow + 5-Component RGB GMM + Oklab SLIC:** Implemented `MaxFlowGraph` (auto-dispatching large finite grids to FIFO Push-Relabel with periodic global relabeling and 8-connected GrabCut grids to Boykov–Kolmogorov dual search trees), Orchard–Bouman 5-component RGB GMMs, Oklab SLIC superpixels, Zhu et al. geodesic boundary connectivity, and Achanta frequency-tuned saliency.
+- **Smart Selection & Matting Ops (`smart_cutout` / `remove_background`, `color_to_alpha`, smart `MaskShapeSpec`):** Added `select_subject_mask` (dual-pass backdrop-aware GrabCut), `select_sky_mask` (colour prior × smoothness + GMM disconnected-gap recovery), `select_focus_mask` (Nayar–Nakagawa Sum-of-Modified-Laplacian sharpness), `grabcut_rect_mask`, full 3×3 covariance **Color Guided Filter** + **Levin Color-Line Alpha Matting** + **Voronoi Color Decontamination** (exact `f64` cache-blocked Felzenszwalb–Huttenlocher 2D EDT), and exact GIMP/PhotoCraft `ColorToAlpha` unmixing (`P = a·Q + (1−a)·C`). Also exposed `subject`, `sky`, `focus_area`, and `grabcut` directly as `MaskShapeSpec` variants inside `masked_adjust`.
+
+### Cascadic Multigrid Poisson Cloning, Image Melding Fill & Zero-Copy Seam Carving (`photo_algo/heal_seam.rs`, `darkroom/optics.rs`)
+- **Cascadic Multigrid 3-Sweep Pipelined SOR Poisson Solver (`solve_poisson_membrane`, `poisson_seamless_clone`):** Implemented recursive half-resolution Cascadic Multigrid with 3-sweep pipelined Gauss–Seidel SOR for both standard harmonic membrane (`v = ∇g`) and **Mixed-Gradient** (`v = argmax(|∇f*|, |∇g|)`) cloning, and upgraded `apply_inpaint_regions` to use it automatically.
+- **Darabi Image Melding Content-Aware Fill (`content_aware_fill`):** Added adaptive `4·√(max(w,50)·max(h,50))` sampling window, optional rotation/mirror/scale source variants, per-patch gain/bias color adaptation (`none | default | high | very_high`), non-local similarity-weighted patch voting, and Cascadic Multigrid Poisson boundary harmonization.
+- **Zero-Copy Incremental DP Seam Carving (`seam_carve` / `content_aware_scale`):** Added row-offset incremental DP seam carving supporting both shrinking and multi-seam enlarging across width & height with optional automatic subject & Oklab skin-tone protection.
+
+### 7-Level Burt–Adelson Laplacian Pyramid, Focus Stacking, 11-Mode Image Stack, Panorama & Auto Scan-Crop (`photo_algo/pyramid.rs`, `zstudio_tool.rs`)
+- **True Multi-Band Burt–Adelson Spline Blending (`blend_multiband_linear`):** Upgraded `fuse_exposure_bracket_mertens` from single-scale box feathering to a 7-level Laplacian/Gaussian pyramid (eliminating HDR exposure halos).
+- **Multi-Image & Scan Automation (`focus_stack`, `image_stack`, `panorama_stitch`, `auto_scan_crop`):** Added Adelson–Burt–Wang–Chang multi-focus Laplacian Focus Stacking, 11-mode Smart-Object Statistical Image Stack (`Median`, `Mean`, `Minimum`, `Maximum`, `Range`, `Summation`, `Variance`, `StandardDeviation`, `Skewness`, `Kurtosis`, `Entropy` with O(samples) triangular entropy LUT), Harris+RANSAC+Gain+DP-Seam+Multi-Band Panorama Stitching, and Otsu + Convex-Hull + Freeman–Shapira minimum-area-rectangle Auto Scan-Crop & Straighten.
+
 ## [0.1.352] - 2026-12-29
 
 Shipped **Phase 1 of the PhotoCraft + FilmCraft Pro Precision & Unified Streaming Engine upgrade** for `zenko-zstudio`, `zenko-tools`, and `zenko-webui` (zero new external crate dependencies):

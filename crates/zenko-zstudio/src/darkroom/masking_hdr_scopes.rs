@@ -60,6 +60,44 @@ pub enum MaskShapeSpec {
     Rect { x: f32, y: f32, width: f32, height: f32 },
     /// Normalized `[0..1]` polygon selection (even-odd ray parity).
     Polygon { points: Vec<[f32; 2]> },
+    /// Zero-ML classical Select Subject mask (SLIC + Zhu/Achanta saliency + dual-pass GrabCut + Guided Filter).
+    Subject,
+    /// Zero-ML classical Select Sky mask (colour prior × smoothness + region growing + GMM gap fill).
+    Sky {
+        #[serde(default = "default_sky_threshold")]
+        threshold: f32,
+        #[serde(default = "default_sky_softness")]
+        softness: f32,
+    },
+    /// Zero-ML Focus Area mask (Nayar–Nakagawa Sum-of-Modified-Laplacian sharpness + Color Guided Filter).
+    FocusArea {
+        #[serde(default = "default_focus_range")]
+        range: f32,
+        #[serde(default)]
+        noise: f32,
+    },
+    /// Interactive GrabCut foreground mask initialized from a normalized `[0..1]` bounding box.
+    GrabCut {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        #[serde(default = "default_grabcut_iters")]
+        iterations: u32,
+    },
+}
+
+fn default_sky_threshold() -> f32 {
+    50.0
+}
+fn default_sky_softness() -> f32 {
+    50.0
+}
+fn default_focus_range() -> f32 {
+    0.55
+}
+fn default_grabcut_iters() -> u32 {
+    5
 }
 
 fn default_mask_feather() -> f32 {
@@ -247,6 +285,28 @@ pub fn evaluate_mask_f32(
                     }
                 }
             }
+            MaskShapeSpec::Subject => {
+                layer_buf = crate::photo_algo::select_subject_mask(img);
+            }
+            MaskShapeSpec::Sky {
+                threshold,
+                softness,
+            } => {
+                layer_buf = crate::photo_algo::select_sky_mask(img, *threshold, *softness);
+            }
+            MaskShapeSpec::FocusArea { range, noise } => {
+                layer_buf = crate::photo_algo::select_focus_mask(img, *range, *noise);
+            }
+            MaskShapeSpec::GrabCut {
+                x,
+                y,
+                width,
+                height,
+                iterations,
+            } => {
+                layer_buf =
+                    crate::photo_algo::grabcut_rect_mask(img, [*x, *y, *width, *height], *iterations);
+            }
         }
 
         for k in 0..n {
@@ -354,31 +414,30 @@ pub fn fuse_exposure_bracket_mertens(brackets: &[LinearImageF32]) -> ZStudioResu
                 wt[k] = (contrast + 0.02) * (sat + 0.05) * (exposed + 1e-4);
             }
         }
-        // Smooth weight maps to prevent transition halos (multi-scale Mertens feathering)
-        let smooth_r = (w.min(h) / 32).clamp(2, 16);
-        let wt_smooth = box_mean_f32(&wt, w, h, smooth_r);
-        weights.push(wt_smooth);
+        weights.push(wt);
     }
 
-    let mut out = LinearImageF32::new_zeroed(w as u32, h as u32)?;
+    // Normalize per-pixel weights before true Burt–Adelson multi-band Laplacian pyramid fusion
+    // (eliminates single-scale box-filter exposure halos around bright windows / silhouettes!).
     for k in 0..n {
         let mut w_sum = 0.0_f32;
         for wt in &weights {
             w_sum += wt[k];
         }
-        let inv = if w_sum > 1e-7 { 1.0 / w_sum } else { 1.0 / capped.len() as f32 };
-        let mut acc = [0.0_f32; 4];
-        for (bi, img) in capped.iter().enumerate() {
-            let bw = if w_sum > 1e-7 { weights[bi][k] * inv } else { inv };
-            let p = img.pixels[k];
-            acc[0] += p[0] * bw;
-            acc[1] += p[1] * bw;
-            acc[2] += p[2] * bw;
-            acc[3] += p[3] * bw;
+        if w_sum > 1e-7 {
+            let inv = 1.0 / w_sum;
+            for wt in &mut weights {
+                wt[k] *= inv;
+            }
+        } else {
+            let eq = 1.0 / capped.len() as f32;
+            for wt in &mut weights {
+                wt[k] = eq;
+            }
         }
-        out.pixels[k] = [acc[0].max(0.0), acc[1].max(0.0), acc[2].max(0.0), acc[3].clamp(0.0, 1.0)];
     }
-    Ok(out)
+
+    crate::photo_algo::blend_multiband_linear(capped, &weights, None)
 }
 
 // ============================================================================

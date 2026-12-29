@@ -42,8 +42,9 @@ use zenko_zstudio::{
     BrandKitSpec, CANVAS_PRESETS, CaptionStyle, CinemaFxOp, DEFAULT_MIN_SHOT_SEC,
     DEFAULT_SCENE_CUT_THRESHOLD, DEFAULT_STUDIO_AUDIO_RATE, DIAGRAM_KIND_NAMES,
     DeckToVideoOptions, DiagramSpec, Export3DFormat, HtmlCompileOptions, HtmlRenderEngineMode,
-    ImageTraceOptions, LinearImageF32, MAX_ANIM_FRAMES, MaskSpec, NleClip, NleColorGrade,
-    NleEditOp, NleEditSpec, NleOverlay, NleVideoTrack, PHOTO_LUT_PRESETS, PhotoOp, ProjectPatchOp,
+    ImageStackMode, ImageTraceOptions, LinearImageF32, MAX_ANIM_FRAMES, MaskSpec, NleClip,
+    NleColorGrade, NleEditOp, NleEditSpec, NleOverlay, NleVideoTrack, PHOTO_LUT_PRESETS,
+    PanoramaLayout, PhotoOp, ProjectPatchOp,
     SOUNDTRACK_KINDS, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS, STUDIO_RECIPES, STUDIO_TEMPLATES,
     STUDIO_VIDEO_FORMATS, SafeZoneProfile, Scene3DSessionStore, Scene3DSpec, Scene3DTxOp,
     SceneTransitionKind, SfxEvent, SfxKind, SoundtrackKind, StudioAnimFormat, StudioCanvasSpec,
@@ -152,7 +153,7 @@ impl Tool for ZStudioTool {
             ("time_sec", json!({ "type": "number", "description": "Optional evaluation timestamp in seconds for `create_3d` still renders." })),
             ("text", json!({ "type": "string", "description": "Spoken script text for standalone `synthesize_voice` (produces `.wav` + `.srt` + per-frame lip-sync `mouth_open_per_frame` without creating any dummy video)." })),
             ("model_id", json!({ "type": "string", "description": "Optional local TTS model ID for `synthesize_voice` (defaults to installed Kokoro TTS model)." })),
-            ("ops", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered non-destructive 32-bit float linear photo darkroom & Cinema VFX ops for `edit_image` (`tone_recovery`, `hsl_mixer`, `color_wheels`, `clarity_dehaze`, `denoise`, `inpaint`, `lens_correct`, `straighten`, `resize_lanczos`, `smart_sharpen`, `pro_vignette`, `crystal_grain`, `masked_adjust`, `hdr_fuse`, `glow_halation`, `chromatic_aberration`, `digital_glitch`, `turbulent_displace`, `directional_blur`, `radial_zoom_blur`, `ultra_key`, `logo_cutout`, `auto_color_match` [`reference_path`, `strength`, `skin_protect`], `resize`, `crop`, `trim`, `rotate`, `flip`, `adjust`, `curves`, `levels`, `auto_levels`, `color_grade`, `lut_cube`, `blur`, `sharpen`, `vignette`, `grain`, `duotone`, `rounded_corners`, `border`, `chroma_key`, `overlay`)." })),
+            ("ops", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered non-destructive 32-bit float linear photo darkroom, zero-ML CV & Cinema VFX ops for `edit_image` (`smart_cutout`/`remove_background` [mode: subject|sky|focus_area|grabcut, refine, replace_background], `color_to_alpha`, `content_aware_fill` [Image Melding + Multigrid Poisson], `poisson_clone` [path, x, y, mixed_gradients], `seam_carve`/`content_aware_scale` [width, height, protect_subject, protect_skin], `focus_stack` [paths, radius], `image_stack` [paths, mode: median|mean|minimum|maximum|range|summation|variance|standard_deviation|skewness|kurtosis|entropy], `panorama_stitch` [paths, layout], `auto_scan_crop`, `tone_recovery`, `hsl_mixer`, `color_wheels`, `clarity_dehaze`, `denoise`, `inpaint`, `lens_correct`, `straighten`, `resize_lanczos`, `smart_sharpen`, `pro_vignette`, `crystal_grain`, `masked_adjust` [mask shapes: linear_gradient|radial_gradient|luminance_range|color_range|rect|polygon|subject|sky|focus_area|grabcut], `hdr_fuse`, `glow_halation`, `chromatic_aberration`, `digital_glitch`, `turbulent_displace`, `directional_blur`, `radial_zoom_blur`, `ultra_key`, `logo_cutout`, `auto_color_match`, `resize`, `crop`, `trim`, `rotate`, `flip`, `adjust`, `curves`, `levels`, `auto_levels`, `color_grade`, `lut_cube`, `blur`, `sharpen`, `vignette`, `grain`, `duotone`, `rounded_corners`, `border`, `chroma_key`, `overlay`)." })),
             ("bit_depth", json!({ "type": "integer", "enum": [8, 16, 32], "description": "Output bit depth for `edit_image` / `patch_project` photo darkroom renders (`8` default PNG with IGN dithering, `16` for true 16-bit PNG or 16-bit Deflate TIFF, `32` for 32-bit IEEE float linear Deflate TIFF)." })),
             ("jpeg_quality", json!({ "type": "integer", "description": "JPEG output quality (`1..=100`, default `92`) when `format: \"jpg\"`." })),
             ("export_lut_cube", json!({ "type": "boolean", "description": "When true on `edit_image` or `patch_project` photo render, bakes the color grading ops into a sibling Adobe/DaVinci `.cube` 3D LUT file." })),
@@ -4224,6 +4225,140 @@ fn parse_photo_op_item<'a>(
                 }
                 Ok(PhotoOp::HdrFuse { brackets })
             }
+            "poisson_clone" | "seamless_clone" => {
+                let src_path = item
+                    .get("source_path")
+                    .or_else(|| item.get("path"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ZStudioError::invalid_arg(
+                            format!("ops[{idx}] (`poisson_clone`) requires `path` or `source_path`"),
+                            "Provide a jailed workspace/hub source patch image path to clone seamlessly.",
+                        )
+                    })?;
+                let (_, source) = decode_jailed_raster_rgba(ctx, src_path).await?;
+                let x = item.get("x").and_then(Value::as_i64).unwrap_or(0) as i32;
+                let y = item.get("y").and_then(Value::as_i64).unwrap_or(0) as i32;
+                let mixed_gradients = item
+                    .get("mixed_gradients")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let feather_px = item.get("feather_px").and_then(Value::as_u64).unwrap_or(0) as u32;
+                Ok(PhotoOp::PoissonClone {
+                    source,
+                    x,
+                    y,
+                    mixed_gradients,
+                    feather_px,
+                })
+            }
+            "focus_stack" => {
+                let raw_paths = item
+                    .get("paths")
+                    .or_else(|| item.get("images"))
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| {
+                        ZStudioError::invalid_arg(
+                            format!("ops[{idx}] (`focus_stack`) requires `paths: [...]`"),
+                            "Pass 1 or more additional focus-bracket image paths in `paths`.",
+                        )
+                    })?;
+                let mut images = Vec::with_capacity(raw_paths.len().min(31));
+                for p_item in raw_paths.iter().take(31) {
+                    let p = p_item.as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {
+                        ZStudioError::invalid_arg(
+                            format!("ops[{idx}] (`focus_stack`) contains non-string path"),
+                            "Pass jailed string image paths in `paths`.",
+                        )
+                    })?;
+                    let (_, img) = decode_jailed_raster_rgba(ctx, p).await?;
+                    images.push(img);
+                }
+                let radius = item.get("radius").and_then(Value::as_u64).unwrap_or(3) as u32;
+                Ok(PhotoOp::FocusStack { images, radius })
+            }
+            "image_stack" | "stack_mode" => {
+                let raw_paths = item
+                    .get("paths")
+                    .or_else(|| item.get("images"))
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| {
+                        ZStudioError::invalid_arg(
+                            format!("ops[{idx}] (`image_stack`) requires `paths: [...]`"),
+                            "Pass 1 or more additional aligned image paths in `paths`.",
+                        )
+                    })?;
+                let mut images = Vec::with_capacity(raw_paths.len().min(31));
+                for p_item in raw_paths.iter().take(31) {
+                    let p = p_item.as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {
+                        ZStudioError::invalid_arg(
+                            format!("ops[{idx}] (`image_stack`) contains non-string path"),
+                            "Pass jailed string image paths in `paths`.",
+                        )
+                    })?;
+                    let (_, img) = decode_jailed_raster_rgba(ctx, p).await?;
+                    images.push(img);
+                }
+                let mode = item
+                    .get("mode")
+                    .and_then(|v| serde_json::from_value::<ImageStackMode>(v.clone()).ok())
+                    .unwrap_or(ImageStackMode::Median);
+                Ok(PhotoOp::ImageStack { images, mode })
+            }
+            "panorama_stitch" | "photomerge" => {
+                let raw_paths = item
+                    .get("paths")
+                    .or_else(|| item.get("images"))
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| {
+                        ZStudioError::invalid_arg(
+                            format!("ops[{idx}] (`panorama_stitch`) requires `paths: [...]`"),
+                            "Pass 1 or more overlapping tile image paths in `paths`.",
+                        )
+                    })?;
+                let mut images = Vec::with_capacity(raw_paths.len().min(11));
+                for p_item in raw_paths.iter().take(11) {
+                    let p = p_item.as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {
+                        ZStudioError::invalid_arg(
+                            format!("ops[{idx}] (`panorama_stitch`) contains non-string path"),
+                            "Pass jailed string image paths in `paths`.",
+                        )
+                    })?;
+                    let (_, img) = decode_jailed_raster_rgba(ctx, p).await?;
+                    images.push(img);
+                }
+                let layout = item
+                    .get("layout")
+                    .and_then(|v| serde_json::from_value::<PanoramaLayout>(v.clone()).ok())
+                    .unwrap_or(PanoramaLayout::Auto);
+                Ok(PhotoOp::PanoramaStitch { images, layout })
+            }
+            "remove_background" | "cutout" => {
+                let mut rewritten = item.clone();
+                if let Some(obj) = rewritten.as_object_mut() {
+                    obj.insert("op".to_string(), json!("smart_cutout"));
+                }
+                serde_json::from_value::<PhotoOp>(rewritten).map_err(|e| {
+                    ZStudioError::invalid_arg(
+                        format!("invalid `smart_cutout` op at ops[{idx}]: {e}"),
+                        "Check `smart_cutout` fields (`mode: subject|sky|focus_area|grabcut`, `rect`, `refine`, `replace_background`).",
+                    )
+                })
+            }
+            "content_aware_scale" => {
+                let mut rewritten = item.clone();
+                if let Some(obj) = rewritten.as_object_mut() {
+                    obj.insert("op".to_string(), json!("seam_carve"));
+                }
+                serde_json::from_value::<PhotoOp>(rewritten).map_err(|e| {
+                    ZStudioError::invalid_arg(
+                        format!("invalid `seam_carve` op at ops[{idx}]: {e}"),
+                        "Pass `width`, `height`, optional `protect_subject`, `protect_skin`.",
+                    )
+                })
+            }
             "masked_adjust" | "local_adjust" => {
                 let mask_val = item.get("mask").cloned().ok_or_else(|| {
                     ZStudioError::invalid_arg(
@@ -4301,7 +4436,7 @@ fn parse_photo_op_item<'a>(
             _ => serde_json::from_value::<PhotoOp>(item).map_err(|e| {
                 ZStudioError::invalid_arg(
                     format!("invalid photo op at ops[{idx}]: {e}"),
-                    "Check op name and field types (`tone_recovery`, `hsl_mixer`, `color_wheels`, `clarity_dehaze`, `denoise`, `inpaint`, `lens_correct`, `straighten`, `resize_lanczos`, `smart_sharpen`, `pro_vignette`, `crystal_grain`, `masked_adjust`, `hdr_fuse`, `resize`, `crop`, `trim`, `rotate`, `flip`, `adjust`, `curves`, `levels`, `auto_levels`, `color_grade`, `lut_cube`, `blur`, `sharpen`, `vignette`, `grain`, `duotone`, `rounded_corners`, `border`, `chroma_key`, `overlay`).",
+                    "Check op name and field types (`smart_cutout`, `color_to_alpha`, `content_aware_fill`, `poisson_clone`, `seam_carve`, `focus_stack`, `image_stack`, `panorama_stitch`, `auto_scan_crop`, `tone_recovery`, `hsl_mixer`, `color_wheels`, `clarity_dehaze`, `denoise`, `inpaint`, `lens_correct`, `straighten`, `resize_lanczos`, `smart_sharpen`, `pro_vignette`, `crystal_grain`, `masked_adjust`, `hdr_fuse`, `resize`, `crop`, `trim`, `rotate`, `flip`, `adjust`, `curves`, `levels`, `auto_levels`, `color_grade`, `lut_cube`, `blur`, `sharpen`, `vignette`, `grain`, `duotone`, `rounded_corners`, `border`, `chroma_key`, `overlay`).",
                 )
             }),
         }
@@ -4333,7 +4468,7 @@ async fn handle_edit_image(
             ZStudioError::invalid_arg(
                 "missing `ops` array for `edit_image`",
                 format!(
-                    "Pass `ops: [...]` (supported: tone_recovery, hsl_mixer, color_wheels, clarity_dehaze, denoise, inpaint, lens_correct, straighten, resize_lanczos, smart_sharpen, pro_vignette, crystal_grain, masked_adjust, hdr_fuse, resize, crop, trim, rotate, flip, adjust, curves, levels, auto_levels, color_grade [presets: {}], lut_cube, blur, sharpen, vignette, grain, duotone, rounded_corners, border, chroma_key, overlay [blend_modes: {}]).",
+                    "Pass `ops: [...]` (supported: smart_cutout, color_to_alpha, content_aware_fill, poisson_clone, seam_carve, focus_stack, image_stack, panorama_stitch, auto_scan_crop, tone_recovery, hsl_mixer, color_wheels, clarity_dehaze, denoise, inpaint, lens_correct, straighten, resize_lanczos, smart_sharpen, pro_vignette, crystal_grain, masked_adjust, hdr_fuse, resize, crop, trim, rotate, flip, adjust, curves, levels, auto_levels, color_grade [presets: {}], lut_cube, blur, sharpen, vignette, grain, duotone, rounded_corners, border, chroma_key, overlay [blend_modes: {}]).",
                     PHOTO_LUT_PRESETS.join(", "),
                     BLEND_MODE_NAMES.join(", "),
                 ),
