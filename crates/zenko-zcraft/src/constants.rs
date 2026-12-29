@@ -484,6 +484,7 @@ pub const DOCUMENT_MIME_TYPES: &[(&str, &str)] = &[
     ("apng", "image/apng"),
     ("tif", "image/tiff"),
     ("tiff", "image/tiff"),
+    ("dng", "image/x-adobe-dng"),
     ("hdr", "image/vnd.radiance"),
     ("cube", "text/plain; charset=utf-8"),
     ("mp4", "video/mp4"),

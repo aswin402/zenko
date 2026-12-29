@@ -96,14 +96,23 @@ pub use constants::{
     StudioTemplateDescriptor, StudioVideoFormat, VideoEncoderMode, resolve_canvas_preset,
 };
 pub use photo_algo::{
-    ColorAdaptationLevel, ContentAwareFillOptions, FoundPhoto, ImageStackMode, MaxFlowGraph,
-    PanoramaLayout, RefineEdgeParams, RotationAdaptationLevel, SmartSelectMode,
-    apply_color_to_alpha_f32, apply_smart_cutout_linear, auto_pyramid_levels, auto_scan_crop,
-    blend_multiband_linear, content_aware_fill_melding, decontaminate_colors_voronoi,
-    detect_scanned_photos, edt_2d, edt_2d_with_voronoi, fuse_focus_stack, fuse_image_stack,
-    grabcut_rect_mask, guided_filter_color_f32, guided_filter_gray_f32, poisson_seamless_clone,
-    refine_alpha_matte, seam_carve_linear, select_focus_mask, select_sky_mask,
-    select_subject_mask, solve_poisson_membrane, stitch_panorama,
+    BayerPattern, BlendIfChannel, BlendIfRange, BlendIfSpec, BlurGallerySpec,
+    ColorAdaptationLevel, ContentAwareFillOptions, DemosaicMethod, DetectedFace, FieldBlurPin,
+    FoundPhoto, ImageStackMode, LayerStyleEffect, LiquifyStroke, LiquifyTool, MaxFlowGraph,
+    PanoramaLayout, PerspectivePlane, PhotoDocumentSpec, PhotoLayerNode, PuppetMode, PuppetPin,
+    PuppetWarpSpec, RawDevelopOptions, RefineEdgeParams, Relight3DSpec, RetouchStroke,
+    RetouchToneRange, RetouchTool, RotationAdaptationLevel, ShadowsHighlightsBilateralSpec,
+    SmartSelectMode, StrokePosition, apply_blur_gallery_linear, apply_color_to_alpha_f32,
+    apply_liquify_linear, apply_perspective_warp_linear, apply_puppet_warp_linear,
+    apply_relight_3d_linear, apply_retouch_strokes_linear, apply_shadows_highlights_bilateral,
+    apply_smart_cutout_linear, auto_pyramid_levels, auto_scan_crop, blend_multiband_linear,
+    composite_with_blend_if_linear, content_aware_fill_melding, decode_raw_dng_linear,
+    decontaminate_colors_voronoi, demosaic_bayer_linear, detect_faces_linear,
+    detect_scanned_photos, edt_2d, edt_2d_with_voronoi, encode_bayer_dng_u16, fuse_focus_stack,
+    fuse_image_stack, grabcut_rect_mask, guided_filter_color_f32, guided_filter_gray_f32,
+    is_raw_dng_tiff, poisson_seamless_clone, refine_alpha_matte, render_photo_document,
+    seam_carve_linear, select_focus_mask, select_sky_mask, select_subject_mask,
+    solve_poisson_membrane, stitch_panorama,
 };
 pub use darkroom::{
     COLOR_GRADE_PRESET_TABLE, ColorGradePresetDescriptor, ColorWheelAdjust, ColorWheelsSpec,
@@ -3589,6 +3598,7 @@ LUT_3D_SIZE 2
                 theme: None,
                 bit_depth_16: true,
                 ops: Vec::new(),
+                document: None,
             },
         );
         let rcpt1 = apply_project_patches(
@@ -5822,5 +5832,499 @@ LUT_3D_SIZE 2
         let (out, rcpt) = apply_photo_pipeline_f32(img, &ops, theme).expect("Phase 2 pipeline");
         assert_eq!((out.width, out.height), (40, 40));
         assert_eq!(rcpt.ops_applied, 3);
+    }
+
+    #[test]
+    fn phase3_layer_document_blend_if_groups_and_2d_edt_styles() {
+        let theme = zenko_zcraft::constants::resolve_theme(None);
+        // Build a centered opaque disc raster layer to exercise DropShadow, OuterGlow, 2D EDT Stroke,
+        // BevelEmboss, Blend-If split fade, isolated Group, and non-destructive Adjustment Layer!
+        let mut badge = RgbaImage::new_solid(40, 40, Rgba8::new(0, 0, 0, 0)).expect("badge");
+        for y in 0..40 {
+            for x in 0..40 {
+                let r = (x as f32 - 20.0).hypot(y as f32 - 20.0);
+                if r <= 12.0 {
+                    let off = (y * 40 + x) * 4;
+                    badge.pixels[off] = 234;
+                    badge.pixels[off + 1] = 88;
+                    badge.pixels[off + 2] = 41;
+                    badge.pixels[off + 3] = 255;
+                }
+            }
+        }
+        let doc = PhotoDocumentSpec {
+            width: 80,
+            height: 80,
+            background: Some("#101014".into()),
+            layers: vec![
+                PhotoLayerNode::SolidFill {
+                    id: "grad_bg".into(),
+                    name: "Bright Band".into(),
+                    color: "#e8e8ee".into(),
+                    opacity: 1.0,
+                    fill_opacity: 1.0,
+                    blend_mode: BlendMode::Normal,
+                    visible: true,
+                    mask: Some(MaskSpec {
+                        layers: vec![MaskLayerSpec {
+                            shape: MaskShapeSpec::Rect {
+                                x: 0.5,
+                                y: 0.0,
+                                width: 0.5,
+                                height: 1.0,
+                            },
+                            combine: MaskCombineOp::Add,
+                            invert: false,
+                            opacity: 1.0,
+                        }],
+                        ..Default::default()
+                    }),
+                    blend_if: BlendIfSpec::default(),
+                    styles: Vec::new(),
+                },
+                // Blend-If layer restricted to dark underlying pixels (`underlying white_max = 0.45`):
+                // should tint the dark left half blue while leaving the bright right half untouched!
+                PhotoLayerNode::SolidFill {
+                    id: "blend_if_tint".into(),
+                    name: "Shadow Tint".into(),
+                    color: "#2060ff".into(),
+                    opacity: 1.0,
+                    fill_opacity: 1.0,
+                    blend_mode: BlendMode::Normal,
+                    visible: true,
+                    mask: None,
+                    blend_if: BlendIfSpec {
+                        channel: BlendIfChannel::Gray,
+                        this_layer: BlendIfRange::default(),
+                        underlying_layer: BlendIfRange {
+                            black_min: 0.0,
+                            black_max: 0.0,
+                            white_min: 0.25,
+                            white_max: 0.45,
+                        },
+                    },
+                    styles: Vec::new(),
+                },
+                PhotoLayerNode::Group {
+                    id: "styled_group".into(),
+                    name: "Badge Group".into(),
+                    pass_through: false,
+                    opacity: 1.0,
+                    blend_mode: BlendMode::Normal,
+                    visible: true,
+                    mask: None,
+                    blend_if: BlendIfSpec::default(),
+                    styles: vec![
+                        LayerStyleEffect::DropShadow {
+                            color: "#000000".into(),
+                            opacity: 0.7,
+                            angle_deg: 45.0,
+                            distance_px: 6.0,
+                            spread_px: 1.0,
+                            size_px: 4.0,
+                            blend_mode: BlendMode::Multiply,
+                        },
+                        LayerStyleEffect::Stroke {
+                            color: "#ffffff".into(),
+                            opacity: 1.0,
+                            size_px: 3.0,
+                            position: StrokePosition::Outside,
+                            blend_mode: BlendMode::Normal,
+                        },
+                        LayerStyleEffect::BevelEmboss {
+                            depth: 1.4,
+                            size_px: 5.0,
+                            angle_deg: 135.0,
+                            altitude_deg: 35.0,
+                            highlight_color: "#ffffff".into(),
+                            shadow_color: "#000000".into(),
+                            highlight_opacity: 0.75,
+                            shadow_opacity: 0.65,
+                        },
+                    ],
+                    children: vec![PhotoLayerNode::Raster {
+                        id: "disc".into(),
+                        name: "Disc".into(),
+                        image_path: None,
+                        inline_rgba: Some(badge),
+                        x: 20,
+                        y: 20,
+                        opacity: 1.0,
+                        fill_opacity: 1.0,
+                        blend_mode: BlendMode::Normal,
+                        visible: true,
+                        mask: None,
+                        blend_if: BlendIfSpec::default(),
+                        styles: Vec::new(),
+                        smart_filters: vec![PhotoOp::Adjust {
+                            exposure: 0.1,
+                            brightness: 0.0,
+                            contrast: 0.0,
+                            saturation: 0.0,
+                            vibrance: 0.0,
+                            temperature: 0.0,
+                            tint: 0.0,
+                            gamma: 1.0,
+                            hue_deg: 0.0,
+                        }],
+                    }],
+                },
+                PhotoLayerNode::Adjustment {
+                    id: "master_adj".into(),
+                    name: "Master Grade".into(),
+                    ops: vec![PhotoOp::Adjust {
+                        exposure: 0.05,
+                        brightness: 0.0,
+                        contrast: 0.05,
+                        saturation: 0.0,
+                        vibrance: 0.0,
+                        temperature: 0.0,
+                        tint: 0.0,
+                        gamma: 1.0,
+                        hue_deg: 0.0,
+                    }],
+                    opacity: 0.8,
+                    blend_mode: BlendMode::Normal,
+                    visible: true,
+                    mask: None,
+                    blend_if: BlendIfSpec::default(),
+                },
+            ],
+        };
+        let rendered = render_photo_document(&doc, theme).expect("render photo document");
+        assert_eq!((rendered.width, rendered.height), (80, 80));
+        // Dark left corner should have picked up blue Blend-If tint
+        let left_px = rendered.pixels[6 * 80 + 6];
+        assert!(
+            left_px[2] > left_px[0] * 2.0,
+            "Blend-If should tint dark left background blue, got {left_px:?}"
+        );
+        // Bright right corner should stay neutral bright (protected by underlying white_max=0.45!)
+        let right_px = rendered.pixels[6 * 80 + 74];
+        assert!(
+            (right_px[0] - right_px[2]).abs() < 0.08 && right_px[0] > 0.6,
+            "Blend-If should protect bright right half from blue tint, got {right_px:?}"
+        );
+        // Outside 2D EDT white stroke right around disc edge at (40, 26) (center is 40,40, r=12 -> edge y=28, stroke y=26)
+        let stroke_px = rendered.pixels[26 * 80 + 40];
+        assert!(
+            stroke_px[0] > 0.75 && stroke_px[1] > 0.75 && stroke_px[2] > 0.75,
+            "2D EDT outside white stroke should appear at 2px outside disc edge, got {stroke_px:?}"
+        );
+    }
+
+    #[test]
+    fn phase3_liquify_arap_puppet_perspective_relight_and_blur_gallery() {
+        let mut grid = LinearImageF32::new_zeroed(64, 64).expect("grid");
+        for y in 0..64 {
+            for x in 0..64 {
+                let stripe = if (x / 4 + y / 4) % 2 == 0 { 0.8 } else { 0.1 };
+                grid.pixels[y * 64 + x] = [stripe, 0.25 + 0.5 * (x as f32 / 63.0), 0.35, 1.0];
+            }
+        }
+
+        // 1. Liquify ForwardWarp + Bloat + Freeze mask
+        let liq = apply_liquify_linear(
+            &grid,
+            &[
+                LiquifyStroke {
+                    tool: LiquifyTool::Freeze,
+                    size: 20.0,
+                    density: 80.0,
+                    pressure: 100.0,
+                    points: vec![[8.0, 8.0]],
+                },
+                LiquifyStroke {
+                    tool: LiquifyTool::ForwardWarp,
+                    size: 32.0,
+                    density: 60.0,
+                    pressure: 100.0,
+                    points: vec![[24.0, 32.0], [42.0, 32.0]],
+                },
+                LiquifyStroke {
+                    tool: LiquifyTool::Bloat,
+                    size: 24.0,
+                    density: 50.0,
+                    pressure: 80.0,
+                    points: vec![[32.0, 32.0]],
+                },
+            ],
+        )
+        .expect("liquify");
+        assert_eq!((liq.width, liq.height), (64, 64));
+        // Frozen corner stays identical while center warps
+        assert!((liq.pixels[8 * 64 + 8][0] - grid.pixels[8 * 64 + 8][0]).abs() < 1e-4);
+        let diff_center: f32 = liq
+            .pixels
+            .iter()
+            .zip(&grid.pixels)
+            .map(|(a, b)| (a[0] - b[0]).abs())
+            .sum();
+        assert!(diff_center > 5.0, "Liquify strokes must measurably displace pixels");
+
+        // 2. ARAP Puppet Warp (Rigid + Normal)
+        let puppet = apply_puppet_warp_linear(
+            &grid,
+            &PuppetWarpSpec {
+                pins: vec![
+                    PuppetPin {
+                        src: [12.0, 32.0],
+                        dst: [12.0, 32.0],
+                        depth: 0,
+                    },
+                    PuppetPin {
+                        src: [52.0, 32.0],
+                        dst: [50.0, 20.0],
+                        depth: 1,
+                    },
+                ],
+                mode: PuppetMode::Rigid,
+                grid_steps: 10,
+            },
+        )
+        .expect("puppet warp");
+        assert_eq!((puppet.width, puppet.height), (64, 64));
+        let non_empty = puppet.pixels.iter().filter(|p| p[3] > 0.5).count();
+        assert!(non_empty > 2000, "ARAP puppet mesh must rasterize smoothly");
+
+        // 3. Multi-plane Perspective Warp (2 planes sharing vertical center edge x=32)
+        let persp = apply_perspective_warp_linear(
+            &grid,
+            &[
+                PerspectivePlane {
+                    src: [[0.0, 0.0], [32.0, 0.0], [32.0, 64.0], [0.0, 64.0]],
+                    dst: [[4.0, 6.0], [32.0, 0.0], [32.0, 64.0], [4.0, 58.0]],
+                },
+                PerspectivePlane {
+                    src: [[32.0, 0.0], [64.0, 0.0], [64.0, 64.0], [32.0, 64.0]],
+                    dst: [[32.0, 0.0], [60.0, 6.0], [60.0, 58.0], [32.0, 64.0]],
+                },
+            ],
+        )
+        .expect("perspective warp");
+        assert_eq!((persp.width, persp.height), (64, 64));
+
+        // 4. Retinex 3D Relighting (directional warm key from right vs left shifts shading)
+        let mut sphere = LinearImageF32::new_zeroed(64, 64).expect("sphere");
+        for y in 0..64 {
+            for x in 0..64 {
+                let r = ((x as f32 - 32.0).hypot(y as f32 - 32.0) / 26.0).min(1.0);
+                let lum = (1.0 - r * r).max(0.05) * 0.6;
+                sphere.pixels[y * 64 + x] = [lum, lum, lum, 1.0];
+            }
+        }
+        let mut lit_right = sphere.clone();
+        apply_relight_3d_linear(
+            &mut lit_right,
+            Relight3DSpec {
+                angle_deg: 0.0, // lamp on right
+                elevation_deg: 35.0,
+                intensity: 140.0,
+                ambient: 20.0,
+                warmth: 40.0,
+                softness: 30.0,
+            },
+        );
+        assert!(
+            lit_right.pixels[32 * 64 + 44][0] > lit_right.pixels[32 * 64 + 20][0],
+            "Right-side 3D lamp should illuminate right slope brighter than left slope"
+        );
+        assert!(
+            lit_right.pixels[32 * 64 + 44][0] > lit_right.pixels[32 * 64 + 44][2],
+            "Positive warmth should tint illuminated side warm"
+        );
+
+        // 5. Blur Gallery (Tilt-Shift, Iris Blur, Spin Blur, Field Blur)
+        for spec in [
+            BlurGallerySpec::TiltShift {
+                focus_y: 0.5,
+                band_height: 0.25,
+                transition: 0.2,
+                angle_deg: 0.0,
+                radius_px: 8.0,
+                bokeh_boost: 0.4,
+            },
+            BlurGallerySpec::IrisBlur {
+                cx: 0.5,
+                cy: 0.5,
+                rx: 0.3,
+                ry: 0.3,
+                rotation_deg: 0.0,
+                feather: 0.4,
+                radius_px: 8.0,
+                bokeh_boost: 0.4,
+            },
+            BlurGallerySpec::SpinBlur {
+                cx: 0.5,
+                cy: 0.5,
+                rx: 0.4,
+                ry: 0.4,
+                rotation_deg: 0.0,
+                feather: 0.3,
+                angle_deg: 20.0,
+            },
+            BlurGallerySpec::FieldBlur {
+                pins: vec![
+                    FieldBlurPin {
+                        x: 0.2,
+                        y: 0.5,
+                        radius_px: 0.0,
+                    },
+                    FieldBlurPin {
+                        x: 0.8,
+                        y: 0.5,
+                        radius_px: 10.0,
+                    },
+                ],
+                bokeh_boost: 0.3,
+            },
+        ] {
+            let blurred = apply_blur_gallery_linear(&grid, &spec).expect("blur gallery");
+            assert_eq!((blurred.width, blurred.height), (64, 64));
+        }
+    }
+
+    #[test]
+    fn phase3_bilateral_shadows_highlights_retouch_faces_and_dng_bayer_mhc_ahd() {
+        // 1. Durand-Dorsey Bilateral-Grid Shadows/Highlights lifts deep shadows without blowing highlights
+        let mut sh_img = LinearImageF32::new_zeroed(48, 48).expect("sh");
+        for y in 0..48 {
+            for x in 0..48 {
+                sh_img.pixels[y * 48 + x] = if x < 24 {
+                    [0.02, 0.025, 0.03, 1.0] // deep shadow half
+                } else {
+                    [0.85, 0.82, 0.78, 1.0] // bright highlight half
+                };
+            }
+        }
+        let sh_before_dark = sh_img.pixels[24 * 48 + 8][0];
+        let sh_before_bright = sh_img.pixels[24 * 48 + 40][0];
+        apply_shadows_highlights_bilateral(
+            &mut sh_img,
+            ShadowsHighlightsBilateralSpec {
+                shadow_amount: 65.0,
+                shadow_tone: 50.0,
+                shadow_radius: 16.0,
+                highlight_amount: 55.0,
+                highlight_tone: 50.0,
+                highlight_radius: 16.0,
+                color: 15.0,
+                midtone: 0.0,
+            },
+        );
+        assert!(
+            sh_img.pixels[24 * 48 + 8][0] > sh_before_dark * 2.0,
+            "Bilateral S/H should substantially lift shadow half"
+        );
+        assert!(
+            sh_img.pixels[24 * 48 + 40][0] < sh_before_bright * 0.85,
+            "Bilateral S/H should recover highlight half"
+        );
+
+        // 2. Protect-Tones Dodge / Burn / Sponge
+        let mut ret = LinearImageF32::new_zeroed(32, 32).expect("retouch");
+        ret.pixels.fill([0.35, 0.12, 0.05, 1.0]);
+        let before_l = ret.pixels[16 * 32 + 16][0];
+        apply_retouch_strokes_linear(
+            &mut ret,
+            &[
+                RetouchStroke {
+                    tool: RetouchTool::Dodge,
+                    range: RetouchToneRange::Midtones,
+                    exposure: 75.0,
+                    size: 16.0,
+                    hardness: 30.0,
+                    protect_tones: true,
+                    points: vec![[16.0, 16.0]],
+                },
+                RetouchStroke {
+                    tool: RetouchTool::SpongeDesaturate,
+                    range: RetouchToneRange::Midtones,
+                    exposure: 60.0,
+                    size: 12.0,
+                    hardness: 50.0,
+                    protect_tones: true,
+                    points: vec![[4.0, 4.0]],
+                },
+            ],
+        );
+        assert!(ret.pixels[16 * 32 + 16][0] > before_l * 1.15, "Dodge must brighten dab center");
+        let corner = ret.pixels[4 * 32 + 4];
+        assert!(
+            (corner[0] - corner[2]) < (0.35 - 0.05) * 0.7,
+            "SpongeDesaturate must reduce chroma at corner"
+        );
+
+        // 3. Offline Pure-Rust Face & 5-Landmark Detector (synthetic portrait face with eyes + mouth)
+        let mut face_img = LinearImageF32::new_zeroed(96, 96).expect("face");
+        face_img.pixels.fill([0.04, 0.06, 0.12, 1.0]); // dark cool studio backdrop
+        for y in 20..76 {
+            for x in 20..76 {
+                let fx = (x - 20) as f32 / 56.0;
+                let fy = (y - 20) as f32 / 56.0;
+                // Warm natural skin base inside oval
+                let mut px = [0.58, 0.34, 0.22, 1.0];
+                // Dark left & right eye sockets around fy=0.36
+                if (fy - 0.36).abs() < 0.08 && ((fx - 0.30).abs() < 0.10 || (fx - 0.70).abs() < 0.10) {
+                    px = [0.06, 0.04, 0.03, 1.0];
+                }
+                // Darker mouth crease around fy=0.78
+                if (fy - 0.78).abs() < 0.06 && (fx - 0.50).abs() < 0.18 {
+                    px = [0.16, 0.07, 0.06, 1.0];
+                }
+                face_img.pixels[y * 96 + x] = px;
+            }
+        }
+        let faces = detect_faces_linear(&face_img, 0.55);
+        assert!(
+            !faces.is_empty(),
+            "Offline face detector should detect synthetic portrait face with eyes & mouth"
+        );
+        let f0 = faces[0];
+        assert!(f0.score >= 0.55 && f0.rect[2] >= 20.0 && f0.landmarks[0][0] < f0.landmarks[1][0]);
+
+        // 4. Pure-Rust DNG/RAW Bayer Encode + Auto-Decode (`decode_image_linear_f32`) + MHC & AHD
+        let (rw, rh) = (32u32, 32u32);
+        let mut cfa_u16 = vec![0u16; (rw * rh) as usize];
+        // Encode a clean warm-orange surface (R=0.75, G=0.35, B=0.12) in RGGB Bayer sensor mosaic
+        for y in 0..rh as usize {
+            for x in 0..rw as usize {
+                let val = match BayerPattern::Rggb.color_at(x, y) {
+                    0 => 0.75_f32,
+                    1 => 0.35_f32,
+                    _ => 0.12_f32,
+                };
+                cfa_u16[y * rw as usize + x] = (val * 65535.0).round() as u16;
+            }
+        }
+        let dng_bytes = encode_bayer_dng_u16(&cfa_u16, rw, rh, BayerPattern::Rggb, [1.0, 1.0, 1.0])
+            .expect("encode synthetic DNG");
+        assert!(is_raw_dng_tiff(&dng_bytes), "is_raw_dng_tiff must recognize Bayer DNG");
+
+        // Auto-routing through `decode_image_linear_f32` (default AHD) + explicit MHC check!
+        let dev_ahd = decode_image_linear_f32(&dng_bytes).expect("auto decode DNG via AHD");
+        let dev_mhc = decode_raw_dng_linear(
+            &dng_bytes,
+            RawDevelopOptions {
+                demosaic: DemosaicMethod::Mhc,
+                exposure_ev: 0.0,
+                wb_gains: None,
+            },
+        )
+        .expect("decode DNG via MHC");
+        let c_ahd = dev_ahd.pixels[16 * 32 + 16];
+        let c_mhc = dev_mhc.pixels[16 * 32 + 16];
+        assert!(
+            (c_ahd[0] - 0.75).abs() < 0.02
+                && (c_ahd[1] - 0.35).abs() < 0.02
+                && (c_ahd[2] - 0.12).abs() < 0.02,
+            "AHD Bayer demosaic should recover exact RGB (0.75, 0.35, 0.12), got {c_ahd:?}"
+        );
+        assert!(
+            (c_mhc[0] - 0.75).abs() < 0.02
+                && (c_mhc[1] - 0.35).abs() < 0.02
+                && (c_mhc[2] - 0.12).abs() < 0.02,
+            "MHC 5x5 Bayer demosaic should recover exact RGB (0.75, 0.35, 0.12), got {c_mhc:?}"
+        );
     }
 }

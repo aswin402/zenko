@@ -85,6 +85,20 @@ pub enum MaskShapeSpec {
         #[serde(default = "default_grabcut_iters")]
         iterations: u32,
     },
+    /// Offline pure-Rust detected face regions (soft elliptical feather per detected face).
+    Faces {
+        #[serde(default = "default_face_min_score")]
+        min_score: f32,
+        #[serde(default = "default_face_expand")]
+        expand_ratio: f32,
+    },
+}
+
+fn default_face_min_score() -> f32 {
+    0.55
+}
+fn default_face_expand() -> f32 {
+    1.15
 }
 
 fn default_sky_threshold() -> f32 {
@@ -125,7 +139,7 @@ pub struct MaskLayerSpec {
     pub opacity: f32,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MaskSpec {
     #[serde(default)]
     pub layers: Vec<MaskLayerSpec>,
@@ -136,6 +150,17 @@ pub struct MaskSpec {
     pub feather_px: u32,
     #[serde(default = "default_one_mask")]
     pub opacity: f32,
+}
+
+impl Default for MaskSpec {
+    fn default() -> Self {
+        Self {
+            layers: Vec::new(),
+            invert: false,
+            feather_px: 0,
+            opacity: 1.0,
+        }
+    }
 }
 
 fn point_in_poly_evenodd(px: f32, py: f32, pts: &[[f32; 2]]) -> bool {
@@ -306,6 +331,29 @@ pub fn evaluate_mask_f32(
             } => {
                 layer_buf =
                     crate::photo_algo::grabcut_rect_mask(img, [*x, *y, *width, *height], *iterations);
+            }
+            MaskShapeSpec::Faces {
+                min_score,
+                expand_ratio,
+            } => {
+                let faces = crate::photo_algo::detect_faces_linear(img, *min_score);
+                let exp = expand_ratio.clamp(0.5, 2.0);
+                for f in faces {
+                    let cx = f.rect[0] + f.rect[2] * 0.5;
+                    let cy = f.rect[1] + f.rect[3] * 0.5;
+                    let rx = (f.rect[2] * 0.5 * exp).max(2.0);
+                    let ry = (f.rect[3] * 0.5 * exp).max(2.0);
+                    for py in 0..h {
+                        let dy = (py as f32 + 0.5 - cy) / ry;
+                        let row = py * w;
+                        for px in 0..w {
+                            let dx = (px as f32 + 0.5 - cx) / rx;
+                            let d = dx.hypot(dy);
+                            let v = 1.0 - smoothstep_f32(0.75, 1.0, d);
+                            layer_buf[row + px] = layer_buf[row + px].max(v);
+                        }
+                    }
+                }
             }
         }
 

@@ -44,7 +44,7 @@ use zenko_zstudio::{
     DeckToVideoOptions, DiagramSpec, Export3DFormat, HtmlCompileOptions, HtmlRenderEngineMode,
     ImageStackMode, ImageTraceOptions, LinearImageF32, MAX_ANIM_FRAMES, MaskSpec, NleClip,
     NleColorGrade, NleEditOp, NleEditSpec, NleOverlay, NleVideoTrack, PHOTO_LUT_PRESETS,
-    PanoramaLayout, PhotoOp, ProjectPatchOp,
+    PanoramaLayout, PhotoDocumentSpec, PhotoLayerNode, PhotoOp, ProjectPatchOp,
     SOUNDTRACK_KINDS, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS, STUDIO_RECIPES, STUDIO_TEMPLATES,
     STUDIO_VIDEO_FORMATS, SafeZoneProfile, Scene3DSessionStore, Scene3DSpec, Scene3DTxOp,
     SceneTransitionKind, SfxEvent, SfxKind, SoundtrackKind, StudioAnimFormat, StudioCanvasSpec,
@@ -59,7 +59,7 @@ use zenko_zstudio::{
     compile_zstudio_dsl, compose_pixmaps_contact_sheet_png, compute_part_clearance,
     concat_scene_wav_tracks, decode_image_linear_f32, decode_image_rgba, decode_png_to_rgba8,
     decode_wav_mono_f32, decode_wav_stereo_f32, detect_browser_required_features,
-    detect_scene_cuts_file, encode_hdr_rgbe, encode_jpeg_baseline, encode_pixmaps_to_animated_webp,
+    detect_faces_linear, detect_scene_cuts_file, encode_hdr_rgbe, encode_jpeg_baseline, encode_pixmaps_to_animated_webp,
     encode_pixmaps_to_apng, encode_pixmaps_to_gif, encode_pixmaps_to_video, encode_rgba8_to_webp,
     encode_tiff_linear, export_animated_scene3d_to_glb,
     export_motion_to_otio_json, export_nle_to_otio_json, export_scene3d_to_3mf,
@@ -69,7 +69,8 @@ use zenko_zstudio::{
     import_otio_to_nle_spec, inspect_project, lint_assembly, list_studio_recipes,
     list_studio_templates, mix_voice_bgm_and_sfx, optimize_svg, parse_srt, parse_vtt,
     probe_media_metadata, reflow_motion_spec_for_preset, render_audio_mix,
-    render_motion_storyboard_with_safe_zone, render_nle_edit, render_scene3d_to_pixmap,
+    render_motion_storyboard_with_safe_zone, render_nle_edit, render_photo_document,
+    render_scene3d_to_pixmap,
     render_scene3d_to_png, render_scene3d_to_rgba8, render_scopes_rgba, render_snapshot_frames,
     render_studio_animation, render_studio_diagram, render_studio_scene, render_studio_template,
     render_studio_video, resolve_canvas_preset, rgba8_to_premul_pixmap, sanitize_slug,
@@ -153,7 +154,7 @@ impl Tool for ZStudioTool {
             ("time_sec", json!({ "type": "number", "description": "Optional evaluation timestamp in seconds for `create_3d` still renders." })),
             ("text", json!({ "type": "string", "description": "Spoken script text for standalone `synthesize_voice` (produces `.wav` + `.srt` + per-frame lip-sync `mouth_open_per_frame` without creating any dummy video)." })),
             ("model_id", json!({ "type": "string", "description": "Optional local TTS model ID for `synthesize_voice` (defaults to installed Kokoro TTS model)." })),
-            ("ops", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered non-destructive 32-bit float linear photo darkroom, zero-ML CV & Cinema VFX ops for `edit_image` (`smart_cutout`/`remove_background` [mode: subject|sky|focus_area|grabcut, refine, replace_background], `color_to_alpha`, `content_aware_fill` [Image Melding + Multigrid Poisson], `poisson_clone` [path, x, y, mixed_gradients], `seam_carve`/`content_aware_scale` [width, height, protect_subject, protect_skin], `focus_stack` [paths, radius], `image_stack` [paths, mode: median|mean|minimum|maximum|range|summation|variance|standard_deviation|skewness|kurtosis|entropy], `panorama_stitch` [paths, layout], `auto_scan_crop`, `tone_recovery`, `hsl_mixer`, `color_wheels`, `clarity_dehaze`, `denoise`, `inpaint`, `lens_correct`, `straighten`, `resize_lanczos`, `smart_sharpen`, `pro_vignette`, `crystal_grain`, `masked_adjust` [mask shapes: linear_gradient|radial_gradient|luminance_range|color_range|rect|polygon|subject|sky|focus_area|grabcut], `hdr_fuse`, `glow_halation`, `chromatic_aberration`, `digital_glitch`, `turbulent_displace`, `directional_blur`, `radial_zoom_blur`, `ultra_key`, `logo_cutout`, `auto_color_match`, `resize`, `crop`, `trim`, `rotate`, `flip`, `adjust`, `curves`, `levels`, `auto_levels`, `color_grade`, `lut_cube`, `blur`, `sharpen`, `vignette`, `grain`, `duotone`, `rounded_corners`, `border`, `chroma_key`, `overlay`)." })),
+            ("ops", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered non-destructive 32-bit float linear photo darkroom, zero-ML CV, warp & Cinema VFX ops for `edit_image` (also accepts `document` multi-layer graph with Groups/Masks/Blend-If/2D-EDT Layer Styles, `detect_faces: true`, and `.dng` Bayer RAW input): `liquify`, `puppet_warp`, `perspective_warp`, `relight_3d`, `blur_gallery` [tilt_shift|iris_blur|spin_blur|field_blur], `shadows_highlights` [Bilateral Grid], `retouch` [dodge|burn|sponge_saturate|sponge_desaturate], `smart_cutout`/`remove_background`, `color_to_alpha`, `content_aware_fill`, `poisson_clone`, `seam_carve`/`content_aware_scale`, `focus_stack`, `image_stack`, `panorama_stitch`, `auto_scan_crop`, `tone_recovery`, `hsl_mixer`, `color_wheels`, `clarity_dehaze`, `denoise`, `inpaint`, `lens_correct`, `straighten`, `resize_lanczos`, `smart_sharpen`, `pro_vignette`, `crystal_grain`, `masked_adjust` [shapes: linear_gradient|radial_gradient|luminance_range|color_range|rect|polygon|subject|sky|focus_area|grabcut|faces], `hdr_fuse`, `glow_halation`, `chromatic_aberration`, `digital_glitch`, `turbulent_displace`, `directional_blur`, `radial_zoom_blur`, `ultra_key`, `logo_cutout`, `auto_color_match`, `resize`, `crop`, `trim`, `rotate`, `flip`, `adjust`, `curves`, `levels`, `auto_levels`, `color_grade`, `lut_cube`, `blur`, `sharpen`, `vignette`, `grain`, `duotone`, `rounded_corners`, `border`, `chroma_key`, `overlay`." })),
             ("bit_depth", json!({ "type": "integer", "enum": [8, 16, 32], "description": "Output bit depth for `edit_image` / `patch_project` photo darkroom renders (`8` default PNG with IGN dithering, `16` for true 16-bit PNG or 16-bit Deflate TIFF, `32` for 32-bit IEEE float linear Deflate TIFF)." })),
             ("jpeg_quality", json!({ "type": "integer", "description": "JPEG output quality (`1..=100`, default `92`) when `format: \"jpg\"`." })),
             ("export_lut_cube", json!({ "type": "boolean", "description": "When true on `edit_image` or `patch_project` photo render, bakes the color grading ops into a sibling Adobe/DaVinci `.cube` 3D LUT file." })),
@@ -4443,52 +4444,109 @@ fn parse_photo_op_item<'a>(
     })
 }
 
+fn jail_photo_layer_nodes(
+    ctx: &ToolContext,
+    nodes: &mut [PhotoLayerNode],
+) -> std::result::Result<(), ZStudioError> {
+    for node in nodes {
+        match node {
+            PhotoLayerNode::Raster { image_path, .. } => {
+                if let Some(raw) = image_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    let resolved = resolve_readable_path_for_session(
+                        &ctx.workspace_dir,
+                        &ctx.hub_dir,
+                        &ctx.data_dir,
+                        &ctx.session_id,
+                        raw,
+                        true,
+                    )
+                    .map_err(|e| {
+                        ZStudioError::invalid_arg(
+                            format!("layer image_path `{raw}` rejected: {e}"),
+                            "Use a workspace or hub image path inside the session jail.",
+                        )
+                    })?;
+                    *image_path = Some(resolved.display().to_string());
+                }
+            }
+            PhotoLayerNode::Group { children, .. } => {
+                jail_photo_layer_nodes(ctx, children)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 async fn handle_edit_image(
     ctx: &ToolContext,
     args: &Value,
 ) -> std::result::Result<ToolOutput, ZStudioError> {
-    let raw_path = args
-        .get("path")
-        .or_else(|| args.get("input"))
-        .or_else(|| args.get("source"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            ZStudioError::invalid_arg(
-                "missing `path` for `edit_image`",
-                "Pass `path` pointing to an existing PNG/JPEG/WebP/GIF image plus an `ops` array.",
-            )
-        })?;
+    let theme_id = args.get("theme").and_then(Value::as_str);
+    let theme = resolve_theme(theme_id);
 
-    let raw_ops = args
-        .get("ops")
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
+    let (default_stem, source_lin) = if let Some(doc_val) = args.get("document") {
+        let mut doc: PhotoDocumentSpec = serde_json::from_value(doc_val.clone()).map_err(|e| {
             ZStudioError::invalid_arg(
-                "missing `ops` array for `edit_image`",
-                format!(
-                    "Pass `ops: [...]` (supported: smart_cutout, color_to_alpha, content_aware_fill, poisson_clone, seam_carve, focus_stack, image_stack, panorama_stitch, auto_scan_crop, tone_recovery, hsl_mixer, color_wheels, clarity_dehaze, denoise, inpaint, lens_correct, straighten, resize_lanczos, smart_sharpen, pro_vignette, crystal_grain, masked_adjust, hdr_fuse, resize, crop, trim, rotate, flip, adjust, curves, levels, auto_levels, color_grade [presets: {}], lut_cube, blur, sharpen, vignette, grain, duotone, rounded_corners, border, chroma_key, overlay [blend_modes: {}]).",
-                    PHOTO_LUT_PRESETS.join(", "),
-                    BLEND_MODE_NAMES.join(", "),
-                ),
+                format!("invalid `document` layer graph: {e}"),
+                "Provide `document: { width, height, background?, layers: [...] }`.",
             )
         })?;
-    if raw_ops.is_empty() {
+        jail_photo_layer_nodes(ctx, &mut doc.layers)?;
+        let stem = args
+            .get("name")
+            .and_then(Value::as_str)
+            .map(sanitize_slug)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "layered-photo".into());
+        let lin = tokio::task::spawn_blocking(move || render_photo_document(&doc, theme))
+            .await
+            .map_err(|e| ZStudioError::render(format!("document render worker failed: {e}")))??;
+        (stem, lin)
+    } else {
+        let raw_path = args
+            .get("path")
+            .or_else(|| args.get("input"))
+            .or_else(|| args.get("source"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ZStudioError::invalid_arg(
+                    "missing `path` (or `document`) for `edit_image`",
+                    "Pass `path` pointing to an existing PNG/JPEG/WebP/TIFF/HDR/DNG image plus an `ops` array, or pass a multi-layer `document` graph.",
+                )
+            })?;
+        let (src_path, lin) = decode_jailed_raster_linear(ctx, raw_path).await?;
+        let stem = src_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(|s| format!("{s}-edited"))
+            .unwrap_or_else(|| "edited-image".into());
+        (stem, lin)
+    };
+
+    let raw_ops_opt = args.get("ops").and_then(Value::as_array);
+    let want_detect_faces = args
+        .get("detect_faces")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut parsed_ops: Vec<PhotoOp> = Vec::new();
+    if let Some(raw_ops) = raw_ops_opt {
+        for (idx, raw_item) in raw_ops.iter().enumerate() {
+            parsed_ops.push(parse_photo_op_item(ctx, raw_item, idx).await?);
+        }
+    } else if args.get("document").is_none() && !want_detect_faces {
         return Err(ZStudioError::invalid_arg(
-            "`ops` array must contain at least one photo operation",
-            "Add one or more operations such as `tone_recovery`, `hsl_mixer`, `clarity_dehaze`, `adjust`, `curves`, `color_grade`, or `inpaint`.",
+            "missing `ops` array for `edit_image`",
+            format!(
+                "Pass `ops: [...]` (supported: liquify, puppet_warp, perspective_warp, relight_3d, blur_gallery, shadows_highlights, retouch, smart_cutout, color_to_alpha, content_aware_fill, poisson_clone, seam_carve, focus_stack, image_stack, panorama_stitch, auto_scan_crop, tone_recovery, hsl_mixer, color_wheels, clarity_dehaze, denoise, inpaint, lens_correct, straighten, resize_lanczos, smart_sharpen, pro_vignette, crystal_grain, masked_adjust, hdr_fuse, resize, crop, trim, rotate, flip, adjust, curves, levels, auto_levels, color_grade [presets: {}], lut_cube, blur, sharpen, vignette, grain, duotone, rounded_corners, border, chroma_key, overlay [blend_modes: {}]).",
+                PHOTO_LUT_PRESETS.join(", "),
+                BLEND_MODE_NAMES.join(", "),
+            ),
         ));
     }
 
-    let (src_path, source_lin) = decode_jailed_raster_linear(ctx, raw_path).await?;
-    let mut parsed_ops: Vec<PhotoOp> = Vec::with_capacity(raw_ops.len());
-    for (idx, raw_item) in raw_ops.iter().enumerate() {
-        parsed_ops.push(parse_photo_op_item(ctx, raw_item, idx).await?);
-    }
-
-    let theme_id = args.get("theme").and_then(Value::as_str);
-    let theme = resolve_theme(theme_id);
     let fmt = match resolve_format(args, StudioImageFormat::Png) {
         StudioImageFormat::Webp => StudioImageFormat::Webp,
         StudioImageFormat::Jpeg => StudioImageFormat::Jpeg,
@@ -4518,14 +4576,9 @@ async fn handle_edit_image(
         .get("lut_size")
         .and_then(Value::as_u64)
         .map(|v| v as usize);
-    let default_stem = src_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .map(|s| format!("{s}-edited"))
-        .unwrap_or_else(|| "edited-image".into());
     let lut_title = default_stem.clone();
 
-    let (encoded, scopes_png, baked_lut, receipt) = tokio::task::spawn_blocking(move || {
+    let (encoded, scopes_png, baked_lut, faces_out, receipt) = tokio::task::spawn_blocking(move || {
         let (edited_lin, rcpt) = apply_photo_pipeline_f32(source_lin, &parsed_ops, theme)?;
         let bytes = match fmt {
             StudioImageFormat::Webp => edited_lin.to_rgba8().encode_webp()?,
@@ -4545,7 +4598,12 @@ async fn handle_edit_image(
         } else {
             None
         };
-        Ok::<_, ZStudioError>((bytes, scopes_bytes, lut_cube_str, rcpt))
+        let detected_faces = if want_detect_faces {
+            Some(detect_faces_linear(&edited_lin, 0.55))
+        } else {
+            None
+        };
+        Ok::<_, ZStudioError>((bytes, scopes_bytes, lut_cube_str, detected_faces, rcpt))
     })
     .await
     .map_err(|e| ZStudioError::render(format!("edit_image worker failed: {e}")))??;
@@ -4601,6 +4659,7 @@ async fn handle_edit_image(
         "scopes_vault_path": scopes_vault,
         "lut_cube_output": lut_display,
         "lut_cube_vault_path": lut_vault,
+        "faces": faces_out,
     })
     .to_string();
 
@@ -5236,6 +5295,10 @@ async fn handle_patch_project(
                         .map(ToOwned::to_owned),
                     bit_depth_16,
                     ops,
+                    document: photo_obj
+                        .get("document")
+                        .or_else(|| args.get("document"))
+                        .and_then(|v| serde_json::from_value::<PhotoDocumentSpec>(v.clone()).ok()),
                 };
                 StudioProjectFile::new_photo(name.clone(), spec)
             } else if args.get("clips").is_some() || args.get("import_otio_path").is_some() {

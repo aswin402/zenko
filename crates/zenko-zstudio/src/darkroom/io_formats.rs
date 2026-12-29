@@ -23,6 +23,12 @@ pub fn decode_image_linear_f32(bytes: &[u8]) -> ZStudioResult<LinearImageF32> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return decode_png_linear_f32(bytes);
     }
+    if crate::photo_algo::is_raw_dng_tiff(bytes) {
+        return crate::photo_algo::decode_raw_dng_linear(
+            bytes,
+            crate::photo_algo::RawDevelopOptions::default(),
+        );
+    }
     if is_tiff_header(bytes) {
         return decode_tiff_linear_f32(bytes);
     }

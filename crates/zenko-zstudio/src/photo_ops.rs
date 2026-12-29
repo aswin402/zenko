@@ -456,6 +456,38 @@ pub enum PhotoOp {
     },
     /// Automatic flatbed scan photo detection, straightening, and upright cropping.
     AutoScanCrop,
+    /// Dense inverse-displacement Liquify brush warps (`ForwardWarp`, `Twirl`, `Pucker`, `Bloat`, etc.).
+    Liquify {
+        strokes: Vec<crate::photo_algo::LiquifyStroke>,
+    },
+    /// As-Rigid-As-Possible (ARAP) pin-driven Puppet Warp (`Rigid` / `Normal` / `Distort`).
+    PuppetWarp {
+        #[serde(flatten)]
+        spec: crate::photo_algo::PuppetWarpSpec,
+    },
+    /// Multi-plane continuous Perspective Warp (piecewise homography with linked corners).
+    PerspectiveWarp {
+        planes: Vec<crate::photo_algo::PerspectivePlane>,
+    },
+    /// Retinex 3D Photographic Relighting (shading normal estimation + oriented Lambertian lamp).
+    Relight3D {
+        #[serde(flatten)]
+        spec: crate::photo_algo::Relight3DSpec,
+    },
+    /// Blur Gallery (`TiltShift`, `IrisBlur`, `SpinBlur`, multi-pin `FieldBlur`) with bokeh boost.
+    BlurGallery {
+        #[serde(flatten)]
+        spec: crate::photo_algo::BlurGallerySpec,
+    },
+    /// Durand–Dorsey 3D Bilateral-Grid Shadows/Highlights recovery with gamut-safe color restoration.
+    ShadowsHighlights {
+        #[serde(flatten)]
+        spec: crate::photo_algo::ShadowsHighlightsBilateralSpec,
+    },
+    /// Replayable Protect-Tones Dodge / Burn / Sponge retouching strokes.
+    Retouch {
+        strokes: Vec<crate::photo_algo::RetouchStroke>,
+    },
 }
 
 fn default_cutout_threshold() -> f32 {
@@ -1348,6 +1380,24 @@ fn apply_single_linear_op(
             crate::photo_algo::stitch_panorama(&all, *layout)
         }
         PhotoOp::AutoScanCrop => Ok(crate::photo_algo::auto_scan_crop(&img)?.0),
+        PhotoOp::Liquify { strokes } => crate::photo_algo::apply_liquify_linear(&img, strokes),
+        PhotoOp::PuppetWarp { spec } => crate::photo_algo::apply_puppet_warp_linear(&img, spec),
+        PhotoOp::PerspectiveWarp { planes } => {
+            crate::photo_algo::apply_perspective_warp_linear(&img, planes)
+        }
+        PhotoOp::Relight3D { spec } => {
+            crate::photo_algo::apply_relight_3d_linear(&mut img, *spec);
+            Ok(img)
+        }
+        PhotoOp::BlurGallery { spec } => crate::photo_algo::apply_blur_gallery_linear(&img, spec),
+        PhotoOp::ShadowsHighlights { spec } => {
+            crate::photo_algo::apply_shadows_highlights_bilateral(&mut img, *spec);
+            Ok(img)
+        }
+        PhotoOp::Retouch { strokes } => {
+            crate::photo_algo::apply_retouch_strokes_linear(&mut img, strokes);
+            Ok(img)
+        }
     }
 }
 

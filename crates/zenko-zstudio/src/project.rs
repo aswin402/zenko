@@ -30,6 +30,9 @@ pub struct StudioPhotoSpec {
     pub bit_depth_16: bool,
     #[serde(default)]
     pub ops: Vec<PhotoOp>,
+    /// Optional multi-layer non-destructive photo document graph (Layers/Groups/Masks/Styles/Blend-If).
+    #[serde(default)]
+    pub document: Option<crate::photo_algo::PhotoDocumentSpec>,
 }
 
 /// Persistent `.zstudio.json` project payload (Canvas, multi-scene Motion, Photo darkroom, or Multitrack NLE).

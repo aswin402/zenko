@@ -14,12 +14,19 @@
 //!   Cloning, Darabi Image Melding Content-Aware Fill, and Zero-Copy Incremental DP Seam Carving.
 
 pub mod heal_seam;
+pub mod layers;
 pub mod pyramid;
 pub mod segment;
+pub mod tone_raw_faces;
+pub mod warp_optics;
 
 pub use heal_seam::{
     ColorAdaptationLevel, ContentAwareFillOptions, RotationAdaptationLevel,
     content_aware_fill_melding, poisson_seamless_clone, seam_carve_linear, solve_poisson_membrane,
+};
+pub use layers::{
+    BlendIfChannel, BlendIfRange, BlendIfSpec, LayerStyleEffect, PhotoDocumentSpec, PhotoLayerNode,
+    StrokePosition, composite_with_blend_if_linear, render_photo_document,
 };
 pub use pyramid::{
     FoundPhoto, ImageStackMode, PanoramaLayout, auto_pyramid_levels, auto_scan_crop,
@@ -31,6 +38,17 @@ pub use segment::{
     apply_smart_cutout_linear, decontaminate_colors_voronoi, grabcut_rect_mask,
     guided_filter_color_f32, guided_filter_gray_f32, refine_alpha_matte, select_focus_mask,
     select_sky_mask, select_subject_mask,
+};
+pub use tone_raw_faces::{
+    BayerPattern, DemosaicMethod, DetectedFace, RawDevelopOptions, RetouchStroke, RetouchToneRange,
+    RetouchTool, ShadowsHighlightsBilateralSpec, apply_retouch_strokes_linear,
+    apply_shadows_highlights_bilateral, decode_raw_dng_linear, demosaic_bayer_linear,
+    detect_faces_linear, encode_bayer_dng_u16, is_raw_dng_tiff,
+};
+pub use warp_optics::{
+    BlurGallerySpec, FieldBlurPin, LiquifyStroke, LiquifyTool, PerspectivePlane, PuppetMode,
+    PuppetPin, PuppetWarpSpec, Relight3DSpec, apply_blur_gallery_linear, apply_liquify_linear,
+    apply_perspective_warp_linear, apply_puppet_warp_linear, apply_relight_3d_linear,
 };
 
 /// Centralized safety & performance bounds (zero magic numbers scattered across modules).

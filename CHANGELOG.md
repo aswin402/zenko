@@ -4,6 +4,24 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.354] - 2026-12-29
+
+Shipped **Phase 3 of the PhotoCraft + FilmCraft Non-Destructive Layer Document, Warps, Relighting, Blur Gallery, Retouch, Offline Face Detector & Pure-Rust DNG/RAW Bayer Developer upgrade** (`crates/zenko-zstudio/src/photo_algo/{layers,warp_optics,tone_raw_faces}.rs`, zero new external crate dependencies):
+
+### Non-Destructive Multi-Layer Document Graph, Blend-If & 2D EDT Layer Styles (`photo_algo/layers.rs`, `project.rs`, `zstudio_tool.rs`)
+- **Recursive Document Graph (`PhotoDocumentSpec`, `PhotoLayerNode`):** Added `Raster` (with non-destructive `smart_filters`), `SolidFill`, `Adjustment`, and `Group` (`pass_through` vs isolated compositing), separate `opacity` & `fill_opacity`, per-layer masks, and split-slider **Blend-If** (`BlendIfRange` / `BlendIfChannel` across both `this_layer` and `underlying_layer`). Persisted optionally on `StudioPhotoSpec.document` and exposed directly on `edit_image` (`document: { ... }`) with strict session jail validation.
+- **2D EDT Layer Styles (`LayerStyleEffect`):** Added `DropShadow`, `InnerShadow`, `OuterGlow`, `InnerGlow`, exact anti-aliased 2D EDT `Stroke` (`Outside` / `Inside` / `Center`), and 2D EDT heightfield normal-shaded `BevelEmboss`. Also fixed `MaskSpec::default()` to initialize `opacity: 1.0`.
+
+### Geometric Warps, Retinex 3D Relighting & Blur Gallery (`photo_algo/warp_optics.rs`, `photo_ops.rs`)
+- **Liquify (`liquify`):** Dense inverse displacement field with Catmull-Rom bicubic resampling and 10 replayable brush tools (`ForwardWarp`, `TwirlCw`, `TwirlCcw`, `Pucker`, `Bloat`, `PushLeft`, `Reconstruct`, `Smooth`, `Freeze`, `Thaw`).
+- **ARAP Puppet Warp (`puppet_warp`) & Multi-Plane Perspective Warp (`perspective_warp`):** Liu 2008 / Sorkine–Alexa 2007 cotangent-weighted local-global ARAP/ASAP triangle mesh solver (`Rigid` / `Normal` / `Distort`) with Jacobi-preconditioned CG & pin depth sorting, plus multi-plane piecewise homography Perspective Warp with automatic linked shared-corner snapping.
+- **Retinex 3D Relighting (`relight_3d`) & Blur Gallery (`blur_gallery`):** Gaussian Retinex shading-normal estimation with oriented Lambertian lamp (`angle_deg`, `elevation_deg`, `intensity`, `ambient`, `warmth`, `softness`) and Vogel-disc bokeh `TiltShift`, `IrisBlur`, `SpinBlur`, and multi-pin `FieldBlur`.
+
+### Durand–Dorsey Bilateral Shadows/Highlights, Protect-Tones Retouch, Offline Face Detector & Pure-Rust DNG/RAW (`photo_algo/tone_raw_faces.rs`, `darkroom/io_formats.rs`)
+- **Bilateral-Grid Shadows/Highlights (`shadows_highlights`) & Protect-Tones Retouch (`retouch`):** O(N) 17-slice 3D Durand–Dorsey bilateral grid eliminating horizon halos with gamut-safe color restoration & midtone S-curve, plus replayable `Dodge`, `Burn`, `SpongeSaturate`, and `SpongeDesaturate` strokes with `protect_tones` hue/saturation preservation.
+- **Pure-Rust Offline Face Detector (`detect_faces_linear`, `MaskShapeSpec::Faces`, `detect_faces: true`):** Multi-scale integral-image Oklab skin + Haar-like eye/forehead/cheek/mouth structural face & 5-landmark detector with IoU NMS (zero external weights).
+- **Pure-Rust DNG / TIFF-EP Bayer RAW Developer (`decode_raw_dng_linear`, `demosaic_bayer_linear`, `encode_bayer_dng_u16`):** Parses uncompressed & Deflate-compressed 8/12/14/16-bit Bayer CFA DNG/TIFF-EP containers (`SubIFDs`, `CFAPattern`, `BlackLevel`, `WhiteLevel`, `AsShotNeutral`) with Bilinear, **Malvar–He–Cutler 5×5 (`Mhc`)**, and **Hirakawa–Parks Adaptive Homogeneity-Directed (`Ahd`)** Bayer demosaicing — auto-routed through `decode_image_linear_f32` and registered as `.dng` across ZCraft/WebUI.
+
 ## [0.1.353] - 2026-12-29
 
 Shipped **Phase 2 of the PhotoCraft + FilmCraft Zero-ML Computational Photography & Computer Vision upgrade** (`crates/zenko-zstudio/src/photo_algo/{mod,pyramid,segment,heal_seam}.rs`, zero new external crate dependencies):
