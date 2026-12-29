@@ -26,6 +26,7 @@ zenko-memory.workspace = true
 zenko-providers.workspace = true
 zenko-runtime.workspace = true
 zenko-zcraft.workspace = true
+zenko-zstudio.workspace = true
 
 [dev-dependencies]
 tower.workspace = true

@@ -167,7 +167,7 @@ fn canonicalize_jailed_file(
     Ok((canon, name))
 }
 
-fn resolve_jailed_zcraft_path(
+pub(crate) fn resolve_jailed_zcraft_path(
     state: &WebState,
     raw_path: &str,
 ) -> std::result::Result<(PathBuf, String), (StatusCode, Json<Value>)> {
@@ -312,7 +312,7 @@ fn shorten_home_dir(path: &StdPath) -> String {
     rendered
 }
 
-fn resolve_hub_ref(state: &WebState, canon: &StdPath) -> Option<String> {
+pub(crate) fn resolve_hub_ref(state: &WebState, canon: &StdPath) -> Option<String> {
     let hub_canon = std::fs::canonicalize(state.runtime.config().resolved_hub_dir()).ok()?;
     let rel = canon.strip_prefix(&hub_canon).ok()?;
     Some(format!("hub:{}", rel.display()))
@@ -377,11 +377,11 @@ async fn read_jailed_bytes_with_key(
     Ok((buf, doc_key))
 }
 
-async fn read_jailed_bytes(path: &StdPath) -> std::result::Result<Vec<u8>, (StatusCode, Json<Value>)> {
+pub(crate) async fn read_jailed_bytes(path: &StdPath) -> std::result::Result<Vec<u8>, (StatusCode, Json<Value>)> {
     read_jailed_bytes_with_key(path).await.map(|(b, _)| b)
 }
 
-async fn write_jailed_file_no_symlink(
+pub(crate) async fn write_jailed_file_no_symlink(
     dir_canon: &StdPath,
     safe_name: &str,
     bytes: &[u8],
@@ -404,7 +404,7 @@ async fn write_jailed_file_no_symlink(
     Ok(final_path)
 }
 
-fn sanitize_filename(name: &str) -> String {
+pub(crate) fn sanitize_filename(name: &str) -> String {
     name.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {

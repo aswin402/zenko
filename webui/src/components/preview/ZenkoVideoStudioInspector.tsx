@@ -22,36 +22,55 @@ import {
 } from 'react'
 import {
   Activity,
+  Check,
   ChevronLeft,
   ChevronRight,
+  Focus,
   Image as ImageIcon,
   LayoutGrid,
+  Loader2,
   Maximize2,
   Pause,
   Play,
   RefreshCw,
+  Scissors,
+  Sparkles,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { analyzeRgbaBuffer, drawScopeCanvas } from './image/analysis'
-import { INSPECTOR_MAX_ANALYSIS_DIM, SCOPE_MODE_DESCRIPTORS, type ImageAnalysisSummary } from './image/types'
+import { ZSTUDIO_API } from '@/lib/zcraft-links'
+import { analyzeRgbaBuffer, drawScopeCanvas, renderMonitorOverlayCanvas } from './image/analysis'
+import {
+  INSPECTOR_MAX_ANALYSIS_DIM,
+  MONITOR_OVERLAY_DESCRIPTORS,
+  SCOPE_MODE_DESCRIPTORS,
+  type ImageAnalysisSummary,
+  type MonitorOverlayMode,
+  type ZStudioPresetDescriptor,
+} from './image/types'
+import { drawMiniAudioStripCanvas } from './media/audioAnalysis'
 import {
   STUDIO_FPS_PRESETS,
   STUDIO_PLAYBACK_SPEEDS,
   VIDEO_SAFE_ZONE_DESCRIPTORS,
+  VIDEO_TRIM_EXPORT_DESCRIPTORS,
   formatMediaBytes,
   formatSmpteTimecode,
   readCssThemeToken,
+  type SceneCutMarker,
   type VideoSafeZoneMode,
   type VideoScopeHudMode,
+  type VideoTrimExportFormat,
 } from './media/types'
 
 export interface ZenkoVideoStudioInspectorProps {
   src: string
   title: string
+  filePath?: string
   fileBytes?: number
+  onOpenResultPath?: (hubPath: string) => void
   onOpenFullscreenBrowser?: () => void
   className?: string
 }
@@ -93,7 +112,9 @@ const GUIDE_OVERLAY_SVG: Readonly<Record<VideoSafeZoneMode, () => ReactNode>> = 
 export function ZenkoVideoStudioInspector({
   src,
   title,
+  filePath,
   fileBytes,
+  onOpenResultPath,
   onOpenFullscreenBrowser,
   className,
 }: ZenkoVideoStudioInspectorProps) {
@@ -101,7 +122,13 @@ export function ZenkoVideoStudioInspector({
   const videoRef = useRef<HTMLVideoElement>(null)
   const scrubRef = useRef<HTMLDivElement>(null)
   const scopeCanvasRef = useRef<HTMLCanvasElement>(null)
+  const monitorCanvasRef = useRef<HTMLCanvasElement>(null)
+  const audioStripCanvasRef = useRef<HTMLCanvasElement>(null)
   const offscreenCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const audioCtxRef = useRef<AudioContext | null>(null)
+  const analyserLRef = useRef<AnalyserNode | null>(null)
+  const analyserRRef = useRef<AnalyserNode | null>(null)
+  const audioPeakHoldRef = useRef<number>(0)
 
   const [playing, setPlaying] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
@@ -112,6 +139,7 @@ export function ZenkoVideoStudioInspector({
   const [muted, setMuted] = useState(false)
   const [volume, setVolume] = useState(1)
   const [safeZone, setSafeZone] = useState<VideoSafeZoneMode>('none')
+  const [monitorOverlay, setMonitorOverlay] = useState<MonitorOverlayMode>('off')
   const [scopeMode, setScopeMode] = useState<VideoScopeHudMode>('off')
   const [scopeSummary, setScopeSummary] = useState<ImageAnalysisSummary | null>(null)
   const [loopIn, setLoopIn] = useState<number | null>(null)
@@ -120,6 +148,17 @@ export function ZenkoVideoStudioInspector({
   const [hoverSec, setHoverSec] = useState<number | null>(null)
   const [scrubbing, setScrubbing] = useState(false)
   const [snapshotToast, setSnapshotToast] = useState(false)
+
+  // FilmCraft Scene-Cut Markers + Interactive Trim / Interchange Export State
+  const [sceneCuts, setSceneCuts] = useState<SceneCutMarker[]>([])
+  const [detectingCuts, setDetectingCuts] = useState(false)
+  const [showTrimPopover, setShowTrimPopover] = useState(false)
+  const [trimFormat, setTrimFormat] = useState<VideoTrimExportFormat>('mp4')
+  const [trimStabilize, setTrimStabilize] = useState(false)
+  const [trimPreset, setTrimPreset] = useState('')
+  const [presets, setPresets] = useState<ZStudioPresetDescriptor[]>([])
+  const [trimBusy, setTrimBusy] = useState(false)
+  const [trimStatus, setTrimStatus] = useState<string | null>(null)
 
   // Reset state cleanly on media switch
   useEffect(() => {
@@ -131,7 +170,65 @@ export function ZenkoVideoStudioInspector({
     setLoopOut(null)
     setLoopEnabled(false)
     setScopeSummary(null)
+    setMonitorOverlay('off')
+    setSceneCuts([])
+    setShowTrimPopover(false)
+    setTrimStatus(null)
+    audioPeakHoldRef.current = 0
   }, [src])
+
+  // Close Web Audio graph cleanly on unmount
+  useEffect(() => {
+    return () => {
+      if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
+        void audioCtxRef.current.close().catch(() => {})
+      }
+    }
+  }, [])
+
+  // Lazily fetch declarative LUT presets when Trim/Export popover opens
+  useEffect(() => {
+    if (!showTrimPopover || presets.length > 0) return
+    const controller = new AbortController()
+    void fetch(ZSTUDIO_API.presets, { signal: controller.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { presets?: ZStudioPresetDescriptor[] } | null) => {
+        if (data?.presets) setPresets(data.presets)
+      })
+      .catch(() => {})
+    return () => controller.abort()
+  }, [showTrimPopover, presets.length])
+
+  const ensureVideoAudioStrip = useCallback(() => {
+    const v = videoRef.current
+    if (!v) return
+    if (!audioCtxRef.current) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+      if (!AudioCtx) return
+      try {
+        const ctx = new AudioCtx()
+        const srcNode = ctx.createMediaElementSource(v)
+        const splitter = ctx.createChannelSplitter(2)
+        const aL = ctx.createAnalyser()
+        const aR = ctx.createAnalyser()
+        aL.fftSize = 256
+        aR.fftSize = 256
+        srcNode.connect(ctx.destination)
+        srcNode.connect(splitter)
+        splitter.connect(aL, 0)
+        splitter.connect(aR, 1)
+        audioCtxRef.current = ctx
+        analyserLRef.current = aL
+        analyserRRef.current = aR
+      } catch {
+        // Cross-origin or unsupported Web Audio capture degrades gracefully
+      }
+    } else if (audioCtxRef.current.state === 'suspended') {
+      void audioCtxRef.current.resume().catch(() => {})
+    }
+  }, [])
 
   useEffect(() => {
     const v = videoRef.current
@@ -166,6 +263,7 @@ export function ZenkoVideoStudioInspector({
     const v = videoRef.current
     if (!v) return
     if (v.paused || v.ended) {
+      ensureVideoAudioStrip()
       if (loopEnabled && loopIn !== null && loopOut !== null && v.currentTime >= loopOut) {
         v.currentTime = loopIn
       }
@@ -176,14 +274,26 @@ export function ZenkoVideoStudioInspector({
     } else {
       v.pause()
     }
-  }, [loopEnabled, loopIn, loopOut, muted, playbackRate, volume])
+  }, [ensureVideoAudioStrip, loopEnabled, loopIn, loopOut, muted, playbackRate, volume])
 
-  // Live Canvas2D Scope Analysis directly from the active `<video>` frame
-  const sampleVideoScopes = useCallback(() => {
-    if (scopeMode === 'off') return
+  // Live Canvas2D Scope Analysis & Monitor Overlays directly from the active `<video>` frame
+  const sampleVideoFrameTools = useCallback(() => {
     const v = videoRef.current
+    if (!v || v.videoWidth === 0 || v.videoHeight === 0 || v.readyState < 2) return
+
+    if (monitorOverlay !== 'off' && monitorCanvasRef.current) {
+      renderMonitorOverlayCanvas(
+        v,
+        monitorCanvasRef.current,
+        monitorOverlay,
+        readCssThemeToken('--accent', '#ea5829'),
+        720,
+      )
+    }
+
+    if (scopeMode === 'off') return
     const outCanvas = scopeCanvasRef.current
-    if (!v || !outCanvas || v.videoWidth === 0 || v.videoHeight === 0 || v.readyState < 2) return
+    if (!outCanvas) return
 
     const scale = Math.min(1, INSPECTOR_MAX_ANALYSIS_DIM / Math.max(v.videoWidth, v.videoHeight))
     const sw = Math.max(16, Math.round(v.videoWidth * scale))
@@ -214,15 +324,159 @@ export function ZenkoVideoStudioInspector({
     } catch {
       // Cross-origin tainted frame guard
     }
-  }, [scopeMode])
+  }, [monitorOverlay, scopeMode])
 
+  // Frame-exact sync via feature-detected `requestVideoFrameCallback` (fallback to rAF)
   useEffect(() => {
-    if (scopeMode === 'off') return
-    sampleVideoScopes()
+    const v = videoRef.current
+    if (!v) return
+    sampleVideoFrameTools()
     if (!playing) return
-    const id = window.setInterval(sampleVideoScopes, 90)
-    return () => window.clearInterval(id)
-  }, [scopeMode, playing, currentTime, sampleVideoScopes])
+
+    if (typeof v.requestVideoFrameCallback === 'function') {
+      let handle = 0
+      let active = true
+      const onFrame: VideoFrameRequestCallback = (_now, meta) => {
+        if (!active) return
+        if (loopEnabled && loopIn !== null && loopOut !== null && loopOut > loopIn) {
+          if (meta.mediaTime >= loopOut || meta.mediaTime < loopIn - 0.1) {
+            v.currentTime = loopIn
+          }
+        }
+        setCurrentTime(meta.mediaTime)
+        sampleVideoFrameTools()
+        handle = v.requestVideoFrameCallback(onFrame)
+      }
+      handle = v.requestVideoFrameCallback(onFrame)
+      return () => {
+        active = false
+        v.cancelVideoFrameCallback(handle)
+      }
+    }
+
+    let raf = 0
+    const tick = () => {
+      setCurrentTime(v.currentTime)
+      sampleVideoFrameTools()
+      raf = window.requestAnimationFrame(tick)
+    }
+    raf = window.requestAnimationFrame(tick)
+    return () => window.cancelAnimationFrame(raf)
+  }, [playing, loopEnabled, loopIn, loopOut, sampleVideoFrameTools])
+
+  // Re-sample monitor overlay / scopes when paused and scrubbing or switching modes
+  useEffect(() => {
+    if (!playing) sampleVideoFrameTools()
+  }, [playing, currentTime, monitorOverlay, scopeMode, sampleVideoFrameTools])
+
+  // Live Stereo Audio Strip meter animation loop
+  useEffect(() => {
+    let raf = 0
+    const bufL = new Uint8Array(128)
+    const bufR = new Uint8Array(128)
+    const rmsOf = (buf: Uint8Array) => {
+      let sq = 0
+      for (let i = 0; i < buf.length; i += 1) {
+        const d = (buf[i] - 128) / 128
+        sq += d * d
+      }
+      return Math.sqrt(sq / buf.length)
+    }
+    const tick = () => {
+      const c = audioStripCanvasRef.current
+      if (c) {
+        if (playing && !muted && analyserLRef.current && analyserRRef.current) {
+          analyserLRef.current.getByteTimeDomainData(bufL)
+          analyserRRef.current.getByteTimeDomainData(bufR)
+          const l = rmsOf(bufL)
+          const r = rmsOf(bufR)
+          audioPeakHoldRef.current = Math.max(l, r, audioPeakHoldRef.current * 0.94)
+          drawMiniAudioStripCanvas(c, l, r, audioPeakHoldRef.current)
+        } else {
+          audioPeakHoldRef.current *= 0.85
+          drawMiniAudioStripCanvas(c, 0, 0, audioPeakHoldRef.current)
+        }
+      }
+      if (playing || audioPeakHoldRef.current > 0.01) {
+        raf = window.requestAnimationFrame(tick)
+      }
+    }
+    raf = window.requestAnimationFrame(tick)
+    return () => window.cancelAnimationFrame(raf)
+  }, [playing, muted])
+
+  // Detect FilmCraft Scene Cuts via GET /api/zstudio/video-cuts
+  const handleDetectSceneCuts = useCallback(async () => {
+    if (!filePath || detectingCuts) return
+    setDetectingCuts(true)
+    try {
+      const qs = new URLSearchParams({ path: filePath }).toString()
+      const resp = await fetch(`${ZSTUDIO_API.videoCuts}?${qs}`)
+      if (!resp.ok) return
+      const data = (await resp.json()) as {
+        report?: { cuts?: SceneCutMarker[]; fps?: number }
+        probe?: { video?: { fps?: number } }
+      }
+      if (data.report?.cuts) setSceneCuts(data.report.cuts)
+      const detectedFps = data.probe?.video?.fps || data.report?.fps
+      if (detectedFps && detectedFps >= 12 && detectedFps <= 120) {
+        setFps(Math.round(detectedFps))
+      }
+    } catch {
+      // ignore
+    } finally {
+      setDetectingCuts(false)
+    }
+  }, [detectingCuts, filePath])
+
+  const jumpToAdjacentCut = useCallback(
+    (dir: -1 | 1) => {
+      if (sceneCuts.length === 0) return
+      if (dir < 0) {
+        const prev = [...sceneCuts].reverse().find((c) => c.time_sec < currentTime - 0.15)
+        seekTo(prev ? prev.time_sec : 0)
+      } else {
+        const next = sceneCuts.find((c) => c.time_sec > currentTime + 0.15)
+        if (next) seekTo(next.time_sec)
+      }
+    },
+    [currentTime, sceneCuts, seekTo],
+  )
+
+  // Execute interactive Trim / Grade / Stabilize / EDL / FCPXML / OTIO export
+  const handleRunVideoTrim = useCallback(async () => {
+    if (!filePath || trimBusy) return
+    setTrimBusy(true)
+    setTrimStatus(null)
+    try {
+      const startSec = loopIn ?? 0
+      const endSec = loopOut !== null && loopOut > startSec + 0.05 ? loopOut : duration > 0 ? duration : undefined
+      const resp = await fetch(ZSTUDIO_API.videoTrim, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          path: filePath,
+          start_sec: startSec,
+          end_sec: endSec,
+          speed: playbackRate !== 1 ? playbackRate : null,
+          grade_preset: trimPreset || null,
+          stabilize: trimStabilize,
+          export_format: trimFormat,
+        }),
+      })
+      const data = (await resp.json().catch(() => null)) as { hub_path?: string; error?: string } | null
+      if (!resp.ok || !data?.hub_path) {
+        setTrimStatus(data?.error || 'Export failed')
+        return
+      }
+      setTrimStatus(`Saved ${data.hub_path}`)
+      onOpenResultPath?.(data.hub_path)
+    } catch {
+      setTrimStatus('Export failed')
+    } finally {
+      setTrimBusy(false)
+    }
+  }, [duration, filePath, loopIn, loopOut, onOpenResultPath, playbackRate, trimBusy, trimFormat, trimPreset, trimStabilize])
 
   // Snapshot current exact frame as PNG download
   const captureFrameSnapshot = useCallback(() => {
@@ -296,9 +550,15 @@ export function ZenkoVideoStudioInspector({
       } else if (key === 'm') {
         e.preventDefault()
         setMuted((m) => !m)
+      } else if (key === '[') {
+        e.preventDefault()
+        jumpToAdjacentCut(-1)
+      } else if (key === ']') {
+        e.preventDefault()
+        jumpToAdjacentCut(1)
       }
     },
-    [currentTime, fps, loopIn, loopOut, stepFrames, togglePlay],
+    [currentTime, fps, jumpToAdjacentCut, loopIn, loopOut, stepFrames, togglePlay],
   )
 
   // Pointer scrubbing on timeline bar
@@ -360,8 +620,15 @@ export function ZenkoVideoStudioInspector({
     setSafeZone(VIDEO_SAFE_ZONE_DESCRIPTORS[(idx + 1) % VIDEO_SAFE_ZONE_DESCRIPTORS.length].id)
   }
 
+  const cycleMonitorOverlay = () => {
+    const idx = MONITOR_OVERLAY_DESCRIPTORS.findIndex((d) => d.id === monitorOverlay)
+    setMonitorOverlay(MONITOR_OVERLAY_DESCRIPTORS[(idx + 1) % MONITOR_OVERLAY_DESCRIPTORS.length].id)
+  }
+
   const activeGuideDesc =
     VIDEO_SAFE_ZONE_DESCRIPTORS.find((d) => d.id === safeZone) ?? VIDEO_SAFE_ZONE_DESCRIPTORS[0]
+  const activeMonitorDesc =
+    MONITOR_OVERLAY_DESCRIPTORS.find((d) => d.id === monitorOverlay) ?? MONITOR_OVERLAY_DESCRIPTORS[0]
   const GuideSvg = GUIDE_OVERLAY_SVG[safeZone]
 
   return (
@@ -422,8 +689,23 @@ export function ZenkoVideoStudioInspector({
 
           <button
             type="button"
-            onClick={() => setScopeMode((m) => (m === 'off' ? 'parade' : 'off'))}
-            title="Toggle Live Video Scopes HUD (Histogram / RGB Parade / CbCr Vectorscope)"
+            onClick={cycleMonitorOverlay}
+            title={`Monitor Overlay: ${activeMonitorDesc.label}`}
+            className={cn(
+              'inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[10.5px] font-medium transition-colors',
+              monitorOverlay !== 'off'
+                ? 'border-[var(--accent)]/60 bg-[var(--accent)]/12 text-[var(--accent)]'
+                : 'border-[var(--border)] bg-[var(--bg)] text-[var(--muted)] hover:text-[var(--fg)]',
+            )}
+          >
+            <Focus className="size-3" />
+            <span>{activeMonitorDesc.shortLabel}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setScopeMode((m) => (m === 'off' ? 'waveform' : 'off'))}
+            title="Toggle Live Video Scopes HUD (Histogram / Luma Waveform / RGB Parade / CbCr Vectorscope)"
             className={cn(
               'inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[10.5px] font-medium transition-colors',
               scopeMode !== 'off'
@@ -434,6 +716,112 @@ export function ZenkoVideoStudioInspector({
             <Activity className="size-3" />
             <span>Scopes</span>
           </button>
+
+          {filePath ? (
+            <>
+              <button
+                type="button"
+                disabled={detectingCuts}
+                onClick={() => void handleDetectSceneCuts()}
+                title="Detect Scene Cuts on timeline ([ / ] to jump between cuts)"
+                className={cn(
+                  'inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[10.5px] font-medium transition-colors',
+                  sceneCuts.length > 0
+                    ? 'border-[var(--accent)]/60 bg-[var(--accent)]/12 text-[var(--accent)]'
+                    : 'border-[var(--border)] bg-[var(--bg)] text-[var(--muted)] hover:text-[var(--fg)]',
+                )}
+              >
+                {detectingCuts ? <Loader2 className="size-3 animate-spin" /> : <Sparkles className="size-3" />}
+                <span>{sceneCuts.length > 0 ? `${sceneCuts.length} Cuts` : 'Cuts'}</span>
+              </button>
+
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setShowTrimPopover((v) => !v)}
+                  title="Trim active In/Out range or export EDL / FCPXML / OTIO"
+                  className={cn(
+                    'inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[10.5px] font-medium transition-colors',
+                    showTrimPopover
+                      ? 'border-[var(--accent)]/60 bg-[var(--accent)]/12 text-[var(--accent)]'
+                      : 'border-[var(--border)] bg-[var(--bg)] text-[var(--muted)] hover:text-[var(--fg)]',
+                  )}
+                >
+                  <Scissors className="size-3" />
+                  <span>Trim</span>
+                </button>
+
+                {showTrimPopover ? (
+                  <div className="absolute top-7 right-0 z-30 w-[230px] space-y-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-2.5 shadow-2xl">
+                    <div className="flex items-center justify-between font-mono text-[10px] text-[var(--muted)] uppercase">
+                      <span>Trim &amp; Export</span>
+                      <span>
+                        {formatSmpteTimecode(loopIn ?? 0, fps)} –{' '}
+                        {formatSmpteTimecode(loopOut ?? duration, fps)}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1">
+                      {VIDEO_TRIM_EXPORT_DESCRIPTORS.map((d) => (
+                        <button
+                          key={d.id}
+                          type="button"
+                          onClick={() => setTrimFormat(d.id)}
+                          className={cn(
+                            'flex items-center justify-between rounded-md border px-2 py-1 text-[10.5px] font-medium transition-colors',
+                            trimFormat === d.id
+                              ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)]'
+                              : 'border-[var(--border)] bg-[var(--bg)] text-[var(--muted)] hover:text-[var(--fg)]',
+                          )}
+                        >
+                          <span>{d.label}</span>
+                          {trimFormat === d.id ? <Check className="size-3" /> : null}
+                        </button>
+                      ))}
+                    </div>
+
+                    {trimFormat === 'mp4' || trimFormat === 'webm' ? (
+                      <div className="space-y-1.5 pt-0.5">
+                        <select
+                          value={trimPreset}
+                          onChange={(e) => setTrimPreset(e.target.value)}
+                          className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-[10.5px] text-[var(--fg)] outline-none"
+                        >
+                          <option value="">Grade: Original</option>
+                          {presets.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              Grade: {p.label}
+                            </option>
+                          ))}
+                        </select>
+                        <label className="flex cursor-pointer items-center gap-1.5 text-[10.5px] text-[var(--muted)]">
+                          <input
+                            type="checkbox"
+                            checked={trimStabilize}
+                            onChange={(e) => setTrimStabilize(e.target.checked)}
+                            className="accent-[var(--accent)]"
+                          />
+                          <span>Warp Stabilize (AutoScale)</span>
+                        </label>
+                      </div>
+                    ) : null}
+
+                    {trimStatus ? (
+                      <div className="truncate font-mono text-[9.5px] text-[var(--muted)]">{trimStatus}</div>
+                    ) : null}
+                    <button
+                      type="button"
+                      disabled={trimBusy}
+                      onClick={() => void handleRunVideoTrim()}
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--accent)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--primary-fg)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                    >
+                      {trimBusy ? <Loader2 className="size-3 animate-spin" /> : <Scissors className="size-3" />}
+                      <span>{trimBusy ? 'Exporting…' : `Export ${trimFormat.toUpperCase()}`}</span>
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            </>
+          ) : null}
 
           <button
             type="button"
@@ -475,8 +863,8 @@ export function ZenkoVideoStudioInspector({
               setDuration(Number.isFinite(v.duration) ? v.duration : 0)
               setVideoDims({ w: v.videoWidth, h: v.videoHeight })
             }}
-            onLoadedData={sampleVideoScopes}
-            onSeeked={sampleVideoScopes}
+            onLoadedData={sampleVideoFrameTools}
+            onSeeked={sampleVideoFrameTools}
             onPlay={() => setPlaying(true)}
             onPause={() => setPlaying(false)}
             onEnded={() => setPlaying(false)}
@@ -489,8 +877,17 @@ export function ZenkoVideoStudioInspector({
               }
               setCurrentTime(v.currentTime)
             }}
-            className="max-h-[68vh] max-w-full object-contain"
+            className={cn(
+              'max-h-[68vh] max-w-full object-contain',
+              monitorOverlay !== 'off' && 'opacity-0',
+            )}
           />
+          {monitorOverlay !== 'off' ? (
+            <canvas
+              ref={monitorCanvasRef}
+              className="pointer-events-none absolute inset-0 h-full w-full object-contain"
+            />
+          ) : null}
           <GuideSvg />
         </div>
 
@@ -576,6 +973,24 @@ export function ZenkoVideoStudioInspector({
               style={{ width: `${progressPct}%` }}
               className="absolute inset-y-0 left-0 bg-[var(--accent)]"
             />
+            {/* Clickable FilmCraft Scene Cut Markers on Timeline */}
+            {duration > 0 &&
+              sceneCuts.map((cut, idx) => {
+                const pct = Math.max(0, Math.min(100, (cut.time_sec / duration) * 100))
+                return (
+                  <button
+                    key={`${cut.frame_index}-${idx}`}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      seekTo(cut.time_sec)
+                    }}
+                    title={`Cut #${idx + 1} · ${formatSmpteTimecode(cut.time_sec, fps)} (score ${cut.score.toFixed(2)})`}
+                    style={{ left: `${pct}%` }}
+                    className="absolute inset-y-0 z-10 w-[2px] -translate-x-1/2 bg-[var(--fg)] transition-colors hover:bg-[var(--accent)]"
+                  />
+                )
+              })}
           </div>
           <div
             style={{ left: `${progressPct}%` }}
@@ -679,6 +1094,15 @@ export function ZenkoVideoStudioInspector({
           </div>
 
           <div className="flex items-center gap-2">
+            {/* Live Video Stereo Audio Strip */}
+            <canvas
+              ref={audioStripCanvasRef}
+              width={64}
+              height={16}
+              title="Live Stereo Audio Level"
+              className="hidden h-4 w-16 rounded-sm sm:block"
+            />
+
             {/* Compact Volume */}
             <div className="flex items-center gap-1.5">
               <button

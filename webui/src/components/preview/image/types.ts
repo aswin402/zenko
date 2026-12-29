@@ -4,9 +4,92 @@
  */
 
 export type BackdropMode = 'theme' | 'checker' | 'dark' | 'light'
-export type ScopeMode = 'histogram' | 'parade' | 'vectorscope'
+export type ScopeMode = 'histogram' | 'waveform' | 'parade' | 'vectorscope'
+export type MonitorOverlayMode = 'off' | 'false_color' | 'zebra' | 'focus_peaking'
 export type ChannelFilter = 'rgb' | 'r' | 'g' | 'b' | 'luma'
 export type SvgViewMode = 'rendered' | 'wireframe' | 'bounds' | 'source'
+
+export interface MonitorOverlayDescriptor {
+  id: MonitorOverlayMode
+  label: string
+  shortLabel: string
+}
+
+export interface ZStudioPresetDescriptor {
+  id: string
+  label: string
+}
+
+export interface LiveDarkroomParams {
+  exposure: number
+  contrast: number
+  highlights: number
+  shadows: number
+  temperature: number
+  saturation: number
+  clarity: number
+  preset: string
+  lut_strength: number
+  auto_levels: boolean
+  remove_bg: boolean
+}
+
+export type NumericDarkroomKey =
+  | 'exposure'
+  | 'contrast'
+  | 'highlights'
+  | 'shadows'
+  | 'temperature'
+  | 'saturation'
+  | 'clarity'
+
+export interface DarkroomSliderDescriptor {
+  key: NumericDarkroomKey
+  label: string
+  min: number
+  max: number
+  step: number
+  format: (v: number) => string
+}
+
+export const DEFAULT_LIVE_DARKROOM_PARAMS: LiveDarkroomParams = {
+  exposure: 0,
+  contrast: 0,
+  highlights: 0,
+  shadows: 0,
+  temperature: 0,
+  saturation: 0,
+  clarity: 0,
+  preset: '',
+  lut_strength: 1,
+  auto_levels: false,
+  remove_bg: false,
+}
+
+export const LIVE_DARKROOM_SLIDERS: readonly DarkroomSliderDescriptor[] = [
+  { key: 'exposure', label: 'Exposure', min: -2.0, max: 2.0, step: 0.05, format: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)} EV` },
+  { key: 'contrast', label: 'Contrast', min: -0.8, max: 0.8, step: 0.02, format: (v) => `${Math.round(v * 100)}` },
+  { key: 'highlights', label: 'Highlights', min: -1.0, max: 1.0, step: 0.05, format: (v) => `${Math.round(v * 100)}` },
+  { key: 'shadows', label: 'Shadows', min: -1.0, max: 1.0, step: 0.05, format: (v) => `${Math.round(v * 100)}` },
+  { key: 'temperature', label: 'Temp', min: -0.8, max: 0.8, step: 0.02, format: (v) => `${Math.round(v * 100)}` },
+  { key: 'saturation', label: 'Saturation', min: -1.0, max: 1.0, step: 0.02, format: (v) => `${Math.round(v * 100)}` },
+  { key: 'clarity', label: 'Clarity', min: -0.8, max: 0.8, step: 0.05, format: (v) => `${Math.round(v * 100)}` },
+]
+
+export function isDarkroomModified(p: LiveDarkroomParams): boolean {
+  return (
+    Math.abs(p.exposure) > 1e-3 ||
+    Math.abs(p.contrast) > 1e-3 ||
+    Math.abs(p.highlights) > 1e-3 ||
+    Math.abs(p.shadows) > 1e-3 ||
+    Math.abs(p.temperature) > 1e-3 ||
+    Math.abs(p.saturation) > 1e-3 ||
+    Math.abs(p.clarity) > 1e-3 ||
+    p.preset.trim().length > 0 ||
+    p.auto_levels ||
+    p.remove_bg
+  )
+}
 
 export interface BackdropDescriptor {
   id: BackdropMode
@@ -39,8 +122,16 @@ export const BACKDROP_DESCRIPTORS: readonly BackdropDescriptor[] = [
 
 export const SCOPE_MODE_DESCRIPTORS: readonly ScopeModeDescriptor[] = [
   { id: 'histogram', label: 'RGB Histogram', shortLabel: 'Hist' },
+  { id: 'waveform', label: 'Luma Waveform (IRE)', shortLabel: 'Wave' },
   { id: 'parade', label: 'RGB Parade', shortLabel: 'Parade' },
   { id: 'vectorscope', label: 'CbCr Vectorscope', shortLabel: 'Vector' },
+]
+
+export const MONITOR_OVERLAY_DESCRIPTORS: readonly MonitorOverlayDescriptor[] = [
+  { id: 'off', label: 'Clean Monitor', shortLabel: 'Off' },
+  { id: 'false_color', label: 'False Color (IRE Exposure)', shortLabel: 'IRE' },
+  { id: 'zebra', label: 'Zebra 95% (Clip Warning)', shortLabel: 'Zebra' },
+  { id: 'focus_peaking', label: 'Focus Peaking (Sobel)', shortLabel: 'Peak' },
 ]
 
 export const CHANNEL_DESCRIPTORS: readonly ChannelDescriptor[] = [

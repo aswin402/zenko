@@ -287,7 +287,11 @@ export function FullscreenPreviewStage() {
           />
         ) : params.kind === 'video' ? (
           mediaUrl ? (
-            <ZenkoVideoStudioInspector src={mediaUrl} title={params.title} />
+            <ZenkoVideoStudioInspector
+              src={mediaUrl}
+              title={params.title}
+              filePath={params.path || undefined}
+            />
           ) : (
             <div className="flex h-full items-center justify-center text-xs text-[var(--muted)]">
               Video source unavailable.
@@ -303,7 +307,12 @@ export function FullscreenPreviewStage() {
           )
         ) : params.kind === 'image' ? (
           mediaUrl ? (
-            <ZenkoImageSvgInspector src={mediaUrl} ext={params.ext} title={params.title} />
+            <ZenkoImageSvgInspector
+              src={mediaUrl}
+              ext={params.ext}
+              title={params.title}
+              filePath={params.path || undefined}
+            />
           ) : (
             <div className="flex h-full items-center justify-center text-xs text-[var(--muted)]">
               Image source unavailable.

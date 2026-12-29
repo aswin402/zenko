@@ -4,6 +4,19 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.356] - 2026-12-29
+
+Shipped **Phase 5 (Final Phase) of the PhotoCraft + FilmCraft Pro WebUI Studio Monitors & Live Interactive Darkroom / Video Trim / Cut-Detection API upgrade** (`crates/zenko-webui/src/api/zstudio.rs`, `webui/src/components/preview/{ZenkoImageSvgInspector,ZenkoVideoStudioInspector,ZenkoAudioStudioInspector}.tsx`, zero new external crate or npm dependencies, strict 60/30/10 active-theme compliance):
+
+### Live Pure-Rust Interactive Studio Endpoints (`crates/zenko-webui/src/api/zstudio.rs`, `lib.rs`)
+- **Live 32-Bit Linear Darkroom API (`GET /api/zstudio/presets`, `POST /api/zstudio/photo-grade`):** Exposes Zenko's declarative `COLOR_GRADE_PRESET_TABLE` directly to the WebUI (zero hardcoded preset lists), renders bounded `<= 1280 px` live PNG grading previews with `Cache-Control: no-store`, and saves full-resolution 8/16-bit graded outputs safely into `hub:zstudio/` via Zenko's symlink-safe workspace/hub jail.
+- **Scene-Cut Detection & Video Trim / Interchange API (`GET /api/zstudio/video-cuts`, `POST /api/zstudio/video-trim`):** Runs pure-Rust FilmCraft Scene Edit Detection + media probing on jailed video files, and trims/grades/stabilizes active `In..Out` spans to `.mp4` / `.webm` or exports CMX 3600 `.edl`, FCPXML 1.11 `.fcpxml`, and `.otio` timeline interchange files directly into `hub:zstudio/`. Verified with `tower::ServiceExt` HTTP integration tests covering jail traversal blocking, live grading, vault saving, and EDL export.
+
+### Pro Photo, Video & Audio Studio Monitors (`webui/src/components/preview/`)
+- **Image & SVG Monitor (`ZenkoImageSvgInspector.tsx`, `image/{types,analysis}.ts`):** Added **Luma Waveform (`Wave`)** IRE scope, shared **Monitor Overlays (`M`)** (**False Color IRE Exposure**, **Zebra 95% Clip Warning**, and **Sobel Focus Peaking** in `var(--accent)`), and a collapsible **32f Live Darkroom Drawer (`G`)** with declarative LUT Preset picker, live sliders, `Auto Levels` / `Cutout`, **LUT/Grade Bypass (`\`)**, automatic Original-vs-Graded Split-Wipe (`C`), and 1-click **Save to ZStudio Vault**.
+- **Video Studio Monitor (`ZenkoVideoStudioInspector.tsx`, `media/types.ts`):** Added feature-detected **`requestVideoFrameCallback`** frame-exact SMPTE timecode & scope sync, live **False Color / Zebra / Focus Peaking** overlays + **Luma Waveform** scope, real-time **Stereo Audio Strip** meter, clickable **FilmCraft Scene-Cut Markers** on the scrub bar (`[` / `]` jump), and a **Trim & Export** popover (`MP4`, `WebM`, `EDL`, `FCPXML`, `OTIO`, optional LUT grade & AutoScale Warp Stabilize).
+- **Audio Studio Monitor (`ZenkoAudioStudioInspector.tsx`, `media/audioAnalysis.ts`):** Added a scrubbable pure-TS Radix-2 STFT **Time-Frequency Spectrogram (`Spectro`)** and a 60fps dual-channel Web Audio **Stereo Phase Goniometer (`Phase`)** with M/S Lissajous vectorscope and live Pearson phase-correlation meter (`-1 .. 0 .. +1`), all strictly inheriting Zenko's 60/30/10 CSS variables.
+
 ## [0.1.355] - 2026-12-29
 
 Shipped **Phase 4 of the PhotoCraft + FilmCraft Pro Video Tracking, Warp Stabilizer, Tracked Power Windows, Pro NLE Timeline, Broadcast Color VFX, Pro Audio DSP + PDC & CMX 3600 EDL / FCPXML 1.11 Interchange upgrade** (`crates/zenko-zstudio/src/{nle_ops/{track_stabilize,timeline_pro,streaming_bridge},compositor/cinema_fx,audio/{dsp_rack,mixer}}.rs`, zero new external crate dependencies):

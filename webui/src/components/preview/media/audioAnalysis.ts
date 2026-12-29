@@ -17,10 +17,101 @@ export interface DecodedAudioSummary {
   /** Interleaved `[min, max, rms]` triplets across `bucketCount` columns for instant rendering. */
   peaks: Float32Array
   bucketCount: number
+  /** Pre-computed STFT spectrogram magnitudes in `[0..1]`, row-major `[col * specBins + bin]`. */
+  spectrogram: Float32Array
+  specCols: number
+  specBins: number
 }
 
 const DEFAULT_WAVEFORM_BUCKETS = 720
+const SPEC_FFT_SIZE = 256
+const SPEC_COLS = 180
+const SPEC_BINS = 36
 const MAX_DECODE_AUDIO_BYTES = 64 * 1024 * 1024
+
+/** Minimal pure-TS in-place Radix-2 Cooley-Tukey FFT for offline STFT spectrogram preview. */
+function fftRadix2(re: Float32Array, im: Float32Array): void {
+  const n = re.length
+  let j = 0
+  for (let i = 1; i < n; i += 1) {
+    let bit = n >> 1
+    while (j & bit) {
+      j ^= bit
+      bit >>= 1
+    }
+    j ^= bit
+    if (i < j) {
+      const tr = re[i]
+      re[i] = re[j]
+      re[j] = tr
+      const ti = im[i]
+      im[i] = im[j]
+      im[j] = ti
+    }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = (-2 * Math.PI) / len
+    const wLenRe = Math.cos(ang)
+    const wLenIm = Math.sin(ang)
+    for (let i = 0; i < n; i += len) {
+      let wRe = 1
+      let wIm = 0
+      const half = len >> 1
+      for (let k = 0; k < half; k += 1) {
+        const uRe = re[i + k]
+        const uIm = im[i + k]
+        const vRe = re[i + k + half] * wRe - im[i + k + half] * wIm
+        const vIm = re[i + k + half] * wIm + im[i + k + half] * wRe
+        re[i + k] = uRe + vRe
+        im[i + k] = uIm + vIm
+        re[i + k + half] = uRe - vRe
+        im[i + k + half] = uIm - vIm
+        const nextWRe = wRe * wLenRe - wIm * wLenIm
+        wIm = wRe * wLenIm + wIm * wLenRe
+        wRe = nextWRe
+      }
+    }
+  }
+}
+
+function buildOfflineSpectrogram(
+  ch0: Float32Array,
+  ch1: Float32Array,
+  channels: number,
+  len: number,
+): Float32Array {
+  const out = new Float32Array(SPEC_COLS * SPEC_BINS)
+  if (len < SPEC_FFT_SIZE) return out
+  const hann = new Float32Array(SPEC_FFT_SIZE)
+  for (let i = 0; i < SPEC_FFT_SIZE; i += 1) {
+    hann[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (SPEC_FFT_SIZE - 1)))
+  }
+  const re = new Float32Array(SPEC_FFT_SIZE)
+  const im = new Float32Array(SPEC_FFT_SIZE)
+  const half = SPEC_FFT_SIZE >> 1
+
+  for (let col = 0; col < SPEC_COLS; col += 1) {
+    const start = Math.min(len - SPEC_FFT_SIZE, Math.floor((col / SPEC_COLS) * len))
+    for (let i = 0; i < SPEC_FFT_SIZE; i += 1) {
+      const s = channels > 1 ? 0.5 * (ch0[start + i] + ch1[start + i]) : ch0[start + i]
+      re[i] = s * hann[i]
+      im[i] = 0
+    }
+    fftRadix2(re, im)
+    for (let b = 0; b < SPEC_BINS; b += 1) {
+      const k0 = Math.max(1, Math.floor(Math.pow(half, b / SPEC_BINS)))
+      const k1 = Math.max(k0 + 1, Math.min(half, Math.ceil(Math.pow(half, (b + 1) / SPEC_BINS))))
+      let peak = 0
+      for (let k = k0; k < k1; k += 1) {
+        const m = Math.hypot(re[k], im[k]) / half
+        if (m > peak) peak = m
+      }
+      const db = peak > 1e-6 ? 20 * Math.log10(peak) : -72
+      out[col * SPEC_BINS + b] = Math.max(0, Math.min(1, (db + 66) / 60))
+    }
+  }
+  return out
+}
 
 /**
  * Computes broadcast loudness & waveform peaks from a Web Audio `AudioBuffer`.
@@ -124,6 +215,8 @@ export function summarizeAudioBuffer(
   const rmsDbfs = rmsAll > 1e-9 ? 20 * Math.log10(rmsAll) : -96
   const crestDb = Math.max(0, peakDbfs - rmsDbfs)
 
+  const spectrogram = buildOfflineSpectrogram(ch0, ch1, channels, len)
+
   return {
     sampleRate: sr,
     channels,
@@ -133,6 +226,9 @@ export function summarizeAudioBuffer(
     crestDb,
     peaks,
     bucketCount: count,
+    spectrogram,
+    specCols: SPEC_COLS,
+    specBins: SPEC_BINS,
   }
 }
 
@@ -419,5 +515,307 @@ export function drawSpectrumCanvas(
 
   ctx.fillStyle = muted
   ctx.fillText('VU', vx + 4, cssH - 4)
+  ctx.restore()
+}
+
+function parseHexColorRgb(hex: string, fallback: [number, number, number]): [number, number, number] {
+  const clean = hex.trim().replace(/^#/, '')
+  if (clean.length === 3) {
+    const r = parseInt(clean[0] + clean[0], 16)
+    const g = parseInt(clean[1] + clean[1], 16)
+    const b = parseInt(clean[2] + clean[2], 16)
+    return Number.isFinite(r + g + b) ? [r, g, b] : fallback
+  }
+  if (clean.length >= 6) {
+    const r = parseInt(clean.slice(0, 2), 16)
+    const g = parseInt(clean.slice(2, 4), 16)
+    const b = parseInt(clean.slice(4, 6), 16)
+    return Number.isFinite(r + g + b) ? [r, g, b] : fallback
+  }
+  return fallback
+}
+
+/**
+ * Renders a 60/30/10 theme-aligned Time-Frequency STFT Spectrogram (`var(--bg)` -> `var(--fg)` -> `var(--accent)`)
+ * with playhead, hover cursor, zoom window, and A/B loop overlay.
+ */
+export function drawSpectrogramCanvas(canvas: HTMLCanvasElement, opts: WaveformDrawOptions): void {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2)
+  const rect = canvas.getBoundingClientRect()
+  const cssW = Math.max(120, Math.round(rect.width))
+  const cssH = Math.max(84, Math.round(rect.height))
+  if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+    canvas.width = Math.round(cssW * dpr)
+    canvas.height = Math.round(cssH * dpr)
+  }
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  ctx.save()
+  ctx.scale(dpr, dpr)
+
+  const bg = readCssThemeToken('--bg', '#0a0a0b')
+  const fg = readCssThemeToken('--fg', '#f5f5f6')
+  const muted = readCssThemeToken('--muted', '#9ca3af')
+  const accent = readCssThemeToken('--accent', '#ea5829')
+
+  const [bgR, bgG, bgB] = parseHexColorRgb(bg, [10, 10, 11])
+  const [fgR, fgG, fgB] = parseHexColorRgb(fg, [245, 245, 246])
+  const [acR, acG, acB] = parseHexColorRgb(accent, [234, 88, 41])
+
+  ctx.fillStyle = bg
+  ctx.fillRect(0, 0, cssW, cssH)
+
+  const zoom = Math.max(1, opts.zoom)
+  const viewSpan = 1 / zoom
+  const viewStart = Math.max(0, Math.min(1 - viewSpan, opts.progress - viewSpan * 0.5))
+  const fracToX = (f: number) => ((f - viewStart) / viewSpan) * cssW
+
+  if (opts.summary && opts.summary.specCols > 0 && opts.summary.specBins > 0) {
+    const { spectrogram, specCols, specBins } = opts.summary
+    const colStart = Math.floor(viewStart * specCols)
+    const colEnd = Math.min(specCols, Math.ceil((viewStart + viewSpan) * specCols))
+    const visibleCols = Math.max(1, colEnd - colStart)
+    const cellW = Math.ceil(cssW / visibleCols) + 0.5
+    const cellH = cssH / specBins
+
+    for (let c = colStart; c < colEnd; c += 1) {
+      const x = ((c - colStart) / visibleCols) * cssW
+      const base = c * specBins
+      for (let b = 0; b < specBins; b += 1) {
+        const v = spectrogram[base + b]
+        if (v < 0.04) continue
+        let r: number
+        let g: number
+        let bl: number
+        if (v < 0.58) {
+          const t = v / 0.58
+          r = Math.round(bgR + (fgR - bgR) * t * 0.55)
+          g = Math.round(bgG + (fgG - bgG) * t * 0.55)
+          bl = Math.round(bgB + (fgB - bgB) * t * 0.55)
+        } else {
+          const t = (v - 0.58) / 0.42
+          r = Math.round(bgR * 0.45 + fgR * 0.55 * (1 - t) + acR * t)
+          g = Math.round(bgG * 0.45 + fgG * 0.55 * (1 - t) + acG * t)
+          bl = Math.round(bgB * 0.45 + fgB * 0.55 * (1 - t) + acB * t)
+        }
+        ctx.fillStyle = `rgb(${r},${g},${bl})`
+        const y = cssH - (b + 1) * cellH
+        ctx.fillRect(x, y, cellW, cellH + 0.5)
+      }
+    }
+  }
+
+  // Frequency axis reference markers
+  ctx.fillStyle = muted
+  ctx.font = '9.5px ui-monospace, SFMono-Regular, Menlo, monospace'
+  ctx.fillText('12kHz', 5, 11)
+  ctx.fillText('2kHz', 5, cssH * 0.5 + 3)
+  ctx.fillText('120Hz', 5, cssH - 5)
+
+  // A/B Loop Region markers
+  if (opts.loopInFrac !== null && opts.loopOutFrac !== null && opts.loopOutFrac > opts.loopInFrac) {
+    const x0 = Math.max(0, fracToX(opts.loopInFrac))
+    const x1 = Math.min(cssW, fracToX(opts.loopOutFrac))
+    if (x1 > x0) {
+      ctx.fillStyle = accent
+      ctx.globalAlpha = opts.loopEnabled ? 0.14 : 0.06
+      ctx.fillRect(x0, 0, x1 - x0, cssH)
+      ctx.globalAlpha = 0.8
+      ctx.fillRect(x0, 0, 1.5, cssH)
+      ctx.fillRect(x1 - 1.5, 0, 1.5, cssH)
+      ctx.globalAlpha = 1
+    }
+  }
+
+  if (opts.hoverFrac !== null) {
+    const hx = fracToX(opts.hoverFrac)
+    if (hx >= 0 && hx <= cssW) {
+      ctx.strokeStyle = fg
+      ctx.globalAlpha = 0.35
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      ctx.moveTo(hx, 0)
+      ctx.lineTo(hx, cssH)
+      ctx.stroke()
+      ctx.globalAlpha = 1
+    }
+  }
+
+  const px = fracToX(opts.progress)
+  if (px >= 0 && px <= cssW) {
+    ctx.fillStyle = accent
+    ctx.fillRect(px - 1, 0, 2, cssH)
+  }
+  ctx.restore()
+}
+
+/**
+ * Renders a broadcast Stereo Phase Goniometer (M/S Lissajous vectorscope) + Pearson Phase
+ * Correlation Meter (`-1 .. 0 .. +1`) in strict 60/30/10 theme tokens.
+ */
+export function drawPhaseGoniometerCanvas(
+  canvas: HTMLCanvasElement,
+  leftData: Float32Array | null,
+  rightData: Float32Array | null,
+  corrRef: { current: number },
+): void {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2)
+  const rect = canvas.getBoundingClientRect()
+  const cssW = Math.max(120, Math.round(rect.width))
+  const cssH = Math.max(96, Math.round(rect.height))
+  if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+    canvas.width = Math.round(cssW * dpr)
+    canvas.height = Math.round(cssH * dpr)
+  }
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  ctx.save()
+  ctx.scale(dpr, dpr)
+
+  const bg = readCssThemeToken('--bg', '#0a0a0b')
+  const surface = readCssThemeToken('--surface', '#141417')
+  const fg = readCssThemeToken('--fg', '#f5f5f6')
+  const muted = readCssThemeToken('--muted', '#9ca3af')
+  const border = readCssThemeToken('--border', '#27272a')
+  const accent = readCssThemeToken('--accent', '#ea5829')
+
+  ctx.fillStyle = bg
+  ctx.fillRect(0, 0, cssW, cssH)
+
+  const meterH = 18
+  const plotH = cssH - meterH - 6
+  const cx = cssW * 0.5
+  const cy = plotH * 0.5 + 2
+  const rad = Math.min(cssW * 0.42, plotH * 0.44)
+
+  // Calibrated M/S Goniometer graticule
+  ctx.strokeStyle = border
+  ctx.lineWidth = 1
+  ctx.globalAlpha = 0.65
+  ctx.beginPath()
+  ctx.arc(cx, cy, rad, 0, Math.PI * 2)
+  ctx.stroke()
+  // L (+45°) and R (-45°) diagonals + M (vertical) & S (horizontal) axes
+  const diag = rad * Math.SQRT1_2
+  ctx.beginPath()
+  ctx.moveTo(cx, cy - rad)
+  ctx.lineTo(cx, cy + rad)
+  ctx.moveTo(cx - rad, cy)
+  ctx.lineTo(cx + rad, cy)
+  ctx.moveTo(cx - diag, cy - diag)
+  ctx.lineTo(cx + diag, cy + diag)
+  ctx.moveTo(cx + diag, cy - diag)
+  ctx.lineTo(cx - diag, cy + diag)
+  ctx.stroke()
+  ctx.globalAlpha = 1
+
+  ctx.fillStyle = muted
+  ctx.font = '9.5px ui-monospace, SFMono-Regular, Menlo, monospace'
+  ctx.fillText('M', cx - 3, cy - rad + 10)
+  ctx.fillText('L', cx - diag - 9, cy - diag + 4)
+  ctx.fillText('R', cx + diag + 3, cy - diag + 4)
+
+  // Compute Pearson stereo phase correlation + Lissajous points
+  let sumLR = 0
+  let sumLL = 0
+  let sumRR = 0
+  if (leftData && rightData && leftData.length > 0) {
+    const n = Math.min(leftData.length, rightData.length)
+    const step = Math.max(1, Math.floor(n / 512))
+    ctx.fillStyle = accent
+    ctx.globalAlpha = 0.72
+    for (let i = 0; i < n; i += step) {
+      const l = leftData[i]
+      const r = rightData[i]
+      sumLR += l * r
+      sumLL += l * l
+      sumRR += r * r
+      const side = (r - l) * Math.SQRT1_2
+      const mid = (l + r) * Math.SQRT1_2
+      const px = cx + Math.max(-1, Math.min(1, side * 1.45)) * rad
+      const py = cy - Math.max(-1, Math.min(1, mid * 1.45)) * rad
+      ctx.fillRect(px - 0.9, py - 0.9, 1.8, 1.8)
+    }
+    ctx.globalAlpha = 1
+  }
+
+  const denom = Math.sqrt(sumLL * sumRR)
+  const instCorr = denom > 1e-6 ? Math.max(-1, Math.min(1, sumLR / denom)) : 0
+  corrRef.current = denom > 1e-6 ? corrRef.current * 0.72 + instCorr * 0.28 : corrRef.current * 0.9
+
+  // Bottom Phase Correlation Meter (`-1 .. 0 .. +1`)
+  const barX = 28
+  const barW = Math.max(40, cssW - 56)
+  const barY = cssH - 13
+  ctx.fillStyle = surface
+  ctx.fillRect(barX, barY, barW, 6)
+  ctx.strokeStyle = border
+  ctx.strokeRect(barX, barY, barW, 6)
+
+  const midX = barX + barW * 0.5
+  const fillW = (corrRef.current * 0.5) * barW
+  ctx.fillStyle = corrRef.current < 0 ? accent : fg
+  ctx.globalAlpha = corrRef.current < 0 ? 0.92 : 0.78
+  if (fillW >= 0) {
+    ctx.fillRect(midX, barY + 1, fillW, 4)
+  } else {
+    ctx.fillRect(midX + fillW, barY + 1, -fillW, 4)
+  }
+  ctx.globalAlpha = 1
+
+  ctx.fillStyle = muted
+  ctx.fillText('-1', 8, barY + 6)
+  ctx.fillText('+1', barX + barW + 5, barY + 6)
+  ctx.fillText(`r ${corrRef.current >= 0 ? '+' : ''}${corrRef.current.toFixed(2)}`, cssW - 58, 12)
+  ctx.restore()
+}
+
+/**
+ * Compact dual-channel horizontal stereo audio meter bar for Video Studio Inspector transport.
+ */
+export function drawMiniAudioStripCanvas(
+  canvas: HTMLCanvasElement,
+  levelL: number,
+  levelR: number,
+  peakHold: number,
+): void {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2)
+  const cssW = canvas.clientWidth || 72
+  const cssH = canvas.clientHeight || 16
+  if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+    canvas.width = Math.round(cssW * dpr)
+    canvas.height = Math.round(cssH * dpr)
+  }
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  ctx.save()
+  ctx.scale(dpr, dpr)
+
+  const bg = readCssThemeToken('--bg', '#0a0a0b')
+  const fg = readCssThemeToken('--fg', '#f5f5f6')
+  const border = readCssThemeToken('--border', '#27272a')
+  const accent = readCssThemeToken('--accent', '#ea5829')
+
+  ctx.fillStyle = bg
+  ctx.fillRect(0, 0, cssW, cssH)
+  ctx.strokeStyle = border
+  ctx.strokeRect(0.5, 0.5, cssW - 1, cssH - 1)
+
+  const innerW = cssW - 4
+  const drawTrack = (lvl: number, y: number) => {
+    const w = Math.max(0, Math.min(1, lvl * 2.2)) * innerW
+    ctx.fillStyle = lvl > 0.85 ? accent : fg
+    ctx.globalAlpha = lvl > 0.85 ? 0.95 : 0.72
+    ctx.fillRect(2, y, w, 4)
+  }
+  drawTrack(levelL, 3)
+  drawTrack(levelR, 9)
+  ctx.globalAlpha = 1
+
+  if (peakHold > 0.02) {
+    const px = 2 + Math.min(1, peakHold * 2.2) * innerW
+    ctx.fillStyle = accent
+    ctx.fillRect(Math.min(cssW - 3, px), 2, 1.5, cssH - 4)
+  }
   ctx.restore()
 }

@@ -26,8 +26,10 @@ import {
   Code,
   Columns2,
   Copy,
+  Download,
   Eye,
   EyeOff,
+  Focus,
   LayoutGrid,
   ListTree,
   Loader2,
@@ -35,36 +37,46 @@ import {
   Pipette,
   RotateCcw,
   SlidersHorizontal,
+  Sparkles,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { ZSTUDIO_API } from '@/lib/zcraft-links'
 import {
   analyzeImageElement,
   drawScopeCanvas,
   parseSvgForInspection,
   renderChannelCanvas,
+  renderMonitorOverlayCanvas,
   rgbaToSampledPixel,
 } from './image/analysis'
 import {
   BACKDROP_DESCRIPTORS,
   CHANNEL_DESCRIPTORS,
+  DEFAULT_LIVE_DARKROOM_PARAMS,
   INSPECTOR_LOUPE_CELLS,
   INSPECTOR_MAX_SWATCHES,
   INSPECTOR_MAX_ZOOM,
   INSPECTOR_MIN_ZOOM,
   INSPECTOR_PIXELATED_THRESHOLD,
   INSPECTOR_ZOOM_STEP,
+  LIVE_DARKROOM_SLIDERS,
+  MONITOR_OVERLAY_DESCRIPTORS,
   SCOPE_MODE_DESCRIPTORS,
   SVG_VIEW_DESCRIPTORS,
+  isDarkroomModified,
   type BackdropMode,
   type ChannelFilter,
   type ImageAnalysisSummary,
   type ImageCompareCandidate,
+  type LiveDarkroomParams,
+  type MonitorOverlayMode,
   type ParsedSvgInspection,
   type SampledPixelColor,
   type ScopeMode,
   type SvgViewMode,
+  type ZStudioPresetDescriptor,
 } from './image/types'
 
 interface PanZoomState {
@@ -105,15 +117,19 @@ export function ZenkoImageSvgInspector({
   src,
   ext,
   title,
+  filePath,
   fileBytes,
   compareCandidates = [],
+  onOpenResultPath,
   onOpenFullscreenBrowser,
 }: {
   src: string
   ext: string
   title: string
+  filePath?: string
   fileBytes?: number
   compareCandidates?: ImageCompareCandidate[]
+  onOpenResultPath?: (hubPath: string) => void
   onOpenFullscreenBrowser?: () => void
 }) {
   const isSvg = ext.toLowerCase() === 'svg'
@@ -121,10 +137,12 @@ export function ZenkoImageSvgInspector({
   const stageRef = useRef<HTMLDivElement | null>(null)
   const imgRef = useRef<HTMLImageElement | null>(null)
   const channelCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const monitorCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const readbackCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const loupeCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const scopeCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const svgContainerRef = useRef<HTMLDivElement | null>(null)
+  const gradedUrlRef = useRef<string | null>(null)
 
   const [panZoom, setPanZoom] = useState<PanZoomState>(DEFAULT_PAN_ZOOM)
   const [imgLoaded, setImgLoaded] = useState(false)
@@ -134,11 +152,22 @@ export function ZenkoImageSvgInspector({
   // Tools & modes
   const [backdrop, setBackdrop] = useState<BackdropMode>(isSvg ? 'checker' : 'theme')
   const [channel, setChannel] = useState<ChannelFilter>('rgb')
+  const [monitorOverlay, setMonitorOverlay] = useState<MonitorOverlayMode>('off')
   const [eyedropperOn, setEyedropperOn] = useState(false)
   const [sampledPixel, setSampledPixel] = useState<SampledPixelColor | null>(null)
   const [loupeScreenPos, setLoupeScreenPos] = useState<{ x: number; y: number } | null>(null)
   const [savedSwatches, setSavedSwatches] = useState<SampledPixelColor[]>([])
   const [copiedToken, setCopiedToken] = useState<string | null>(null)
+
+  // Live Interactive Rust Darkroom & LUT Preview state
+  const [showDarkroom, setShowDarkroom] = useState(false)
+  const [darkroomParams, setDarkroomParams] = useState<LiveDarkroomParams>(DEFAULT_LIVE_DARKROOM_PARAMS)
+  const [bypassGrade, setBypassGrade] = useState(false)
+  const [presets, setPresets] = useState<ZStudioPresetDescriptor[]>([])
+  const [gradedPreviewUrl, setGradedPreviewUrl] = useState<string | null>(null)
+  const [gradingBusy, setGradingBusy] = useState(false)
+  const [savingGrade, setSavingGrade] = useState(false)
+  const [gradeStatus, setGradeStatus] = useState<string | null>(null)
 
   // Scopes HUD
   const [showScopes, setShowScopes] = useState(false)
@@ -151,7 +180,7 @@ export function ZenkoImageSvgInspector({
   const draggingSplitRef = useRef(false)
 
   // Popover toggles
-  const [openMenu, setOpenMenu] = useState<'backdrop' | 'channel' | 'compare' | null>(null)
+  const [openMenu, setOpenMenu] = useState<'backdrop' | 'channel' | 'monitor' | 'compare' | null>(null)
 
   // SVG Inspector State
   const [svgRawText, setSvgRawText] = useState<string>('')
@@ -193,6 +222,7 @@ export function ZenkoImageSvgInspector({
     setImgError(false)
     setAnalysis(null)
     setChannel('rgb')
+    setMonitorOverlay('off')
     setSampledPixel(null)
     setLoupeScreenPos(null)
     setOpenMenu(null)
@@ -200,8 +230,119 @@ export function ZenkoImageSvgInspector({
     setSvgViewMode('rendered')
     setHiddenSvgLayers(new Set())
     setHighlightSvgLayer(null)
+    setDarkroomParams(DEFAULT_LIVE_DARKROOM_PARAMS)
+    setBypassGrade(false)
+    setGradeStatus(null)
+    if (gradedUrlRef.current) {
+      URL.revokeObjectURL(gradedUrlRef.current)
+      gradedUrlRef.current = null
+    }
+    setGradedPreviewUrl(null)
     readbackCanvasRef.current = null
   }, [src, isSvg])
+
+  // Revoke any active graded preview Blob URL on unmount
+  useEffect(() => {
+    return () => {
+      if (gradedUrlRef.current) {
+        URL.revokeObjectURL(gradedUrlRef.current)
+        gradedUrlRef.current = null
+      }
+    }
+  }, [])
+
+  // Fetch declarative LUT / Color Grade presets lazily when Live Darkroom opens
+  useEffect(() => {
+    if (!showDarkroom || presets.length > 0) return
+    const controller = new AbortController()
+    void fetch(ZSTUDIO_API.presets, { signal: controller.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { presets?: ZStudioPresetDescriptor[] } | null) => {
+        if (data?.presets) setPresets(data.presets)
+      })
+      .catch(() => {})
+    return () => controller.abort()
+  }, [showDarkroom, presets.length])
+
+  // Debounced live 32-bit float darkroom preview via POST /api/zstudio/photo-grade
+  const darkroomModified = useMemo(() => isDarkroomModified(darkroomParams), [darkroomParams])
+  useEffect(() => {
+    if (isSvg || !filePath || !darkroomModified) {
+      if (gradedUrlRef.current) {
+        URL.revokeObjectURL(gradedUrlRef.current)
+        gradedUrlRef.current = null
+      }
+      setGradedPreviewUrl(null)
+      setGradingBusy(false)
+      return
+    }
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      setGradingBusy(true)
+      void fetch(ZSTUDIO_API.photoGrade, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          path: filePath,
+          ...darkroomParams,
+          preset: darkroomParams.preset || null,
+          save: false,
+        }),
+        signal: controller.signal,
+      })
+        .then(async (r) => {
+          if (!r.ok) return null
+          return r.blob()
+        })
+        .then((blob) => {
+          if (!blob || controller.signal.aborted) return
+          const nextUrl = URL.createObjectURL(blob)
+          if (gradedUrlRef.current) URL.revokeObjectURL(gradedUrlRef.current)
+          gradedUrlRef.current = nextUrl
+          setGradedPreviewUrl(nextUrl)
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!controller.signal.aborted) setGradingBusy(false)
+        })
+    }, 150)
+
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [isSvg, filePath, darkroomModified, darkroomParams])
+
+  const handleSaveGradedPhoto = useCallback(async () => {
+    if (!filePath || savingGrade || !darkroomModified) return
+    setSavingGrade(true)
+    setGradeStatus(null)
+    try {
+      const resp = await fetch(ZSTUDIO_API.photoGrade, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          path: filePath,
+          ...darkroomParams,
+          preset: darkroomParams.preset || null,
+          save: true,
+        }),
+      })
+      const data = (await resp.json().catch(() => null)) as { hub_path?: string; error?: string } | null
+      if (!resp.ok || !data?.hub_path) {
+        setGradeStatus(data?.error || 'Save failed')
+        return
+      }
+      setGradeStatus(`Saved ${data.hub_path}`)
+      onOpenResultPath?.(data.hub_path)
+    } catch {
+      setGradeStatus('Save failed')
+    } finally {
+      setSavingGrade(false)
+    }
+  }, [darkroomModified, darkroomParams, filePath, onOpenResultPath, savingGrade])
+
+  const effectiveDisplaySrc = !bypassGrade && gradedPreviewUrl ? gradedPreviewUrl : src
 
   // Auto-select first open comparison candidate when available
   useEffect(() => {
@@ -272,11 +413,18 @@ export function ZenkoImageSvgInspector({
     if (summary) setAnalysis(summary)
   }, [])
 
-  // Re-render isolated channel preview canvas whenever channel filter changes
+  // Re-render isolated channel preview canvas whenever channel filter or graded frame changes
   useEffect(() => {
     if (channel === 'rgb' || !imgLoaded || !imgRef.current || !channelCanvasRef.current) return
     renderChannelCanvas(imgRef.current, channelCanvasRef.current, channel)
-  }, [channel, imgLoaded])
+  }, [channel, imgLoaded, effectiveDisplaySrc])
+
+  // Re-render Pro Monitor Overlay (False Color IRE / Zebra 95% / Focus Peaking) whenever mode or graded frame changes
+  useEffect(() => {
+    if (monitorOverlay === 'off' || !imgLoaded || !imgRef.current || !monitorCanvasRef.current) return
+    const accent = readThemeVar('--accent', '#ea5829')
+    renderMonitorOverlayCanvas(imgRef.current, monitorCanvasRef.current, monitorOverlay, accent)
+  }, [monitorOverlay, imgLoaded, effectiveDisplaySrc])
 
   // Re-draw live scopes canvas when scopes HUD opens, mode changes, or analysis completes
   useEffect(() => {
@@ -412,6 +560,24 @@ export function ZenkoImageSvgInspector({
         case 'c':
           setCompareOn((v) => !v)
           break
+        case 'm':
+          if (!isSvg) {
+            setMonitorOverlay((prev) => {
+              const idx = MONITOR_OVERLAY_DESCRIPTORS.findIndex((d) => d.id === prev)
+              return MONITOR_OVERLAY_DESCRIPTORS[(idx + 1) % MONITOR_OVERLAY_DESCRIPTORS.length].id
+            })
+          }
+          break
+        case 'g':
+          if (!isSvg && filePath) {
+            setShowDarkroom((v) => !v)
+          }
+          break
+        case '\\':
+          if (!isSvg && darkroomModified) {
+            setBypassGrade((v) => !v)
+          }
+          break
         case 'w':
           if (isSvg) {
             setSvgViewMode((m) => (m === 'wireframe' ? 'rendered' : 'wireframe'))
@@ -426,7 +592,7 @@ export function ZenkoImageSvgInspector({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [isSvg, resetView, zoomAtPoint])
+  }, [darkroomModified, filePath, isSvg, resetView, zoomAtPoint])
 
   // Sample exact pixel color + paint 9x9 magnifier loupe
   const sampleAtPointer = useCallback(
@@ -781,43 +947,127 @@ export function ZenkoImageSvgInspector({
               </button>
             </>
           ) : (
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setOpenMenu((m) => (m === 'channel' ? null : 'channel'))}
-                title="Channel isolation (RGB / R / G / B / Luma)"
-                className={cn(
-                  'inline-flex h-7 items-center gap-1 rounded-lg border px-2 font-mono text-[10.5px] font-medium transition-colors',
-                  channel !== 'rgb'
-                    ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)]'
-                    : 'border-[var(--border)] bg-[var(--bg)]/80 text-[var(--muted)] hover:text-[var(--fg)]',
-                )}
-              >
-                <SlidersHorizontal className="size-3" />
-                <span>{CHANNEL_DESCRIPTORS.find((c) => c.id === channel)?.label}</span>
-              </button>
-              {openMenu === 'channel' ? (
-                <div className="absolute top-8 right-0 z-30 flex items-center gap-0.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1 shadow-xl">
-                  {CHANNEL_DESCRIPTORS.map((ch) => (
+            <div className="flex items-center gap-1">
+              {/* Pro Exposure / Focus Monitor Overlay (False Color / Zebra 95% / Focus Peaking) */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setOpenMenu((m) => (m === 'monitor' ? null : 'monitor'))}
+                  title="Monitor Overlay: False Color IRE / Zebra 95% / Focus Peaking (M)"
+                  className={cn(
+                    'inline-flex h-7 items-center gap-1 rounded-lg border px-2 font-mono text-[10.5px] font-medium transition-colors',
+                    monitorOverlay !== 'off'
+                      ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)]'
+                      : 'border-[var(--border)] bg-[var(--bg)]/80 text-[var(--muted)] hover:text-[var(--fg)]',
+                  )}
+                >
+                  <Focus className="size-3" />
+                  <span>{MONITOR_OVERLAY_DESCRIPTORS.find((d) => d.id === monitorOverlay)?.shortLabel}</span>
+                </button>
+                {openMenu === 'monitor' ? (
+                  <div className="absolute top-8 right-0 z-30 min-w-[186px] rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1 shadow-xl">
+                    {MONITOR_OVERLAY_DESCRIPTORS.map((desc) => (
+                      <button
+                        key={desc.id}
+                        type="button"
+                        onClick={() => {
+                          setMonitorOverlay(desc.id)
+                          if (desc.id !== 'off') setChannel('rgb')
+                          setOpenMenu(null)
+                        }}
+                        className={cn(
+                          'flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[11.5px] transition-colors',
+                          monitorOverlay === desc.id
+                            ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
+                            : 'text-[var(--fg)] hover:bg-[var(--bg)]/70',
+                        )}
+                      >
+                        <span>{desc.label}</span>
+                        {monitorOverlay === desc.id ? <Check className="size-3" /> : null}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+
+              {/* Live 32-Bit Darkroom + LUT Preview Toggle */}
+              {filePath ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowDarkroom((v) => !v)}
+                    title="Live 32-bit Rust Darkroom & LUT Preview (G)"
+                    className={cn(
+                      'inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition-colors',
+                      showDarkroom || darkroomModified
+                        ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)]'
+                        : 'border-[var(--border)] bg-[var(--bg)]/80 text-[var(--muted)] hover:text-[var(--fg)]',
+                    )}
+                  >
+                    {gradingBusy ? (
+                      <Loader2 className="size-3 animate-spin" />
+                    ) : (
+                      <Sparkles className="size-3" />
+                    )}
+                    <span className="hidden sm:inline">Grade</span>
+                  </button>
+                  {darkroomModified ? (
                     <button
-                      key={ch.id}
                       type="button"
-                      onClick={() => {
-                        setChannel(ch.id)
-                        setOpenMenu(null)
-                      }}
+                      onClick={() => setBypassGrade((v) => !v)}
+                      title="Toggle LUT / Grade Bypass (\)"
                       className={cn(
-                        'rounded-md px-2 py-1 font-mono text-[11px] font-medium transition-colors',
-                        channel === ch.id
-                          ? 'bg-[var(--accent)] text-white'
-                          : 'text-[var(--muted)] hover:bg-[var(--bg)] hover:text-[var(--fg)]',
+                        'inline-flex h-7 items-center rounded-lg border px-1.5 font-mono text-[10px] font-medium transition-colors',
+                        bypassGrade
+                          ? 'border-[var(--border)] bg-[var(--bg)] text-[var(--muted)]'
+                          : 'border-[var(--accent)]/60 bg-[var(--accent)]/12 text-[var(--accent)]',
                       )}
                     >
-                      {ch.label}
+                      {bypassGrade ? 'Orig' : 'LUT'}
                     </button>
-                  ))}
-                </div>
+                  ) : null}
+                </>
               ) : null}
+
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setOpenMenu((m) => (m === 'channel' ? null : 'channel'))}
+                  title="Channel isolation (RGB / R / G / B / Luma)"
+                  className={cn(
+                    'inline-flex h-7 items-center gap-1 rounded-lg border px-2 font-mono text-[10.5px] font-medium transition-colors',
+                    channel !== 'rgb'
+                      ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)]'
+                      : 'border-[var(--border)] bg-[var(--bg)]/80 text-[var(--muted)] hover:text-[var(--fg)]',
+                  )}
+                >
+                  <SlidersHorizontal className="size-3" />
+                  <span>{CHANNEL_DESCRIPTORS.find((c) => c.id === channel)?.label}</span>
+                </button>
+                {openMenu === 'channel' ? (
+                  <div className="absolute top-8 right-0 z-30 flex items-center gap-0.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1 shadow-xl">
+                    {CHANNEL_DESCRIPTORS.map((ch) => (
+                      <button
+                        key={ch.id}
+                        type="button"
+                        onClick={() => {
+                          setChannel(ch.id)
+                          if (ch.id !== 'rgb') setMonitorOverlay('off')
+                          setOpenMenu(null)
+                        }}
+                        className={cn(
+                          'rounded-md px-2 py-1 font-mono text-[11px] font-medium transition-colors',
+                          channel === ch.id
+                            ? 'bg-[var(--accent)] text-white'
+                            : 'text-[var(--muted)] hover:bg-[var(--bg)] hover:text-[var(--fg)]',
+                        )}
+                      >
+                        {ch.label}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
             </div>
           )}
 
@@ -962,7 +1212,7 @@ export function ZenkoImageSvgInspector({
               {/* Underlying <img> stays mounted for natural dimensions, scopes, and eyedropper readback */}
               <img
                 ref={imgRef}
-                src={src}
+                src={effectiveDisplaySrc}
                 alt={title}
                 crossOrigin="anonymous"
                 draggable={false}
@@ -971,7 +1221,8 @@ export function ZenkoImageSvgInspector({
                 style={{ imageRendering: pixelated ? 'pixelated' : 'auto' }}
                 className={cn(
                   'block max-h-[76vh] max-w-full rounded-lg border border-[var(--border)]/70 object-contain shadow-md',
-                  (channel !== 'rgb' || useInteractiveSvgDom) && 'pointer-events-none invisible',
+                  (channel !== 'rgb' || monitorOverlay !== 'off' || useInteractiveSvgDom) &&
+                    'pointer-events-none invisible',
                 )}
               />
 
@@ -979,6 +1230,15 @@ export function ZenkoImageSvgInspector({
               {channel !== 'rgb' && !isSvg ? (
                 <canvas
                   ref={channelCanvasRef}
+                  style={{ imageRendering: pixelated ? 'pixelated' : 'auto' }}
+                  className="pointer-events-none absolute inset-0 h-full w-full rounded-lg border border-[var(--border)]/70 object-contain shadow-md"
+                />
+              ) : null}
+
+              {/* Pro Studio Monitor Overlay (False Color IRE / Zebra 95% / Focus Peaking) */}
+              {monitorOverlay !== 'off' && !isSvg ? (
+                <canvas
+                  ref={monitorCanvasRef}
                   style={{ imageRendering: pixelated ? 'pixelated' : 'auto' }}
                   className="pointer-events-none absolute inset-0 h-full w-full rounded-lg border border-[var(--border)]/70 object-contain shadow-md"
                 />
@@ -1003,7 +1263,15 @@ export function ZenkoImageSvgInspector({
                   style={{ clipPath: `inset(0 ${100 - splitPct}% 0 0)` }}
                   className="pointer-events-none absolute inset-0 overflow-hidden rounded-lg"
                 >
-                  {activeCompareCandidate ? (
+                  {darkroomModified && gradedPreviewUrl && !bypassGrade ? (
+                    <img
+                      src={src}
+                      alt={`${title} original`}
+                      draggable={false}
+                      style={{ imageRendering: pixelated ? 'pixelated' : 'auto' }}
+                      className="h-full w-full object-contain"
+                    />
+                  ) : activeCompareCandidate ? (
                     <img
                       src={activeCompareCandidate.src}
                       alt={activeCompareCandidate.title}
@@ -1050,14 +1318,18 @@ export function ZenkoImageSvgInspector({
                   </div>
                 </div>
                 <div className="pointer-events-none absolute top-2.5 left-2.5 z-10 rounded-md border border-[var(--border)] bg-[var(--bg)]/85 px-2 py-0.5 font-mono text-[10px] text-[var(--fg)] backdrop-blur-md">
-                  {activeCompareCandidate
-                    ? `Before · ${activeCompareCandidate.title}`
-                    : isSvg
-                      ? 'Wireframe'
-                      : 'Luma'}
+                  {darkroomModified && gradedPreviewUrl && !bypassGrade
+                    ? 'Before · Original'
+                    : activeCompareCandidate
+                      ? `Before · ${activeCompareCandidate.title}`
+                      : isSvg
+                        ? 'Wireframe'
+                        : 'Luma'}
                 </div>
                 <div className="pointer-events-none absolute top-2.5 right-2.5 z-10 rounded-md border border-[var(--border)] bg-[var(--bg)]/85 px-2 py-0.5 font-mono text-[10px] text-[var(--accent)] backdrop-blur-md">
-                  After · {title}
+                  {darkroomModified && gradedPreviewUrl && !bypassGrade
+                    ? 'After · 32f Grade'
+                    : `After · ${title}`}
                 </div>
               </>
             ) : null}
@@ -1148,6 +1420,159 @@ export function ZenkoImageSvgInspector({
             ) : null}
           </div>
         )}
+
+        {/* Collapsible Live 32-Bit Darkroom & LUT Preview Drawer */}
+        {!isSvg && showDarkroom && filePath ? (
+          <div className="z-20 flex w-[238px] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--surface)]/95">
+            <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-2">
+              <div className="flex items-center gap-1.5 font-mono text-[10px] font-semibold tracking-wider text-[var(--muted)] uppercase">
+                <Sparkles className="size-3 text-[var(--accent)]" />
+                <span>32f Darkroom</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setDarkroomParams(DEFAULT_LIVE_DARKROOM_PARAMS)
+                  setBypassGrade(false)
+                  setGradeStatus(null)
+                }}
+                title="Reset all darkroom controls"
+                className="font-mono text-[10px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
+              >
+                Reset
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-2.5">
+              {/* Declarative LUT / Color Grade Preset Selector */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between font-mono text-[10px] text-[var(--muted)] uppercase">
+                  <span>LUT Preset</span>
+                  {darkroomParams.preset ? (
+                    <button
+                      type="button"
+                      onClick={() => setBypassGrade((v) => !v)}
+                      className="text-[var(--accent)] hover:underline"
+                    >
+                      {bypassGrade ? 'Show LUT' : 'Bypass'}
+                    </button>
+                  ) : null}
+                </div>
+                <select
+                  value={darkroomParams.preset}
+                  onChange={(e) =>
+                    setDarkroomParams((p) => ({ ...p, preset: e.target.value }))
+                  }
+                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-[11px] text-[var(--fg)] outline-none focus:border-[var(--accent)]"
+                >
+                  <option value="">None (Neutral)</option>
+                  {presets.map((pr) => (
+                    <option key={pr.id} value={pr.id}>
+                      {pr.label}
+                    </option>
+                  ))}
+                </select>
+                {darkroomParams.preset ? (
+                  <div className="pt-0.5">
+                    <div className="flex items-center justify-between font-mono text-[9.5px] text-[var(--muted)]">
+                      <span>Strength</span>
+                      <span>{Math.round(darkroomParams.lut_strength * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1.5}
+                      step={0.05}
+                      value={darkroomParams.lut_strength}
+                      onChange={(e) =>
+                        setDarkroomParams((p) => ({ ...p, lut_strength: Number(e.target.value) }))
+                      }
+                      className="w-full accent-[var(--accent)]"
+                    />
+                  </div>
+                ) : null}
+              </div>
+
+              {/* Declarative 32-bit Linear Sliders */}
+              <div className="space-y-2">
+                {LIVE_DARKROOM_SLIDERS.map((s) => {
+                  const val = darkroomParams[s.key]
+                  return (
+                    <div key={s.key} className="space-y-0.5">
+                      <div className="flex items-center justify-between font-mono text-[10px]">
+                        <span className="text-[var(--muted)]">{s.label}</span>
+                        <span className={cn(Math.abs(val) > 1e-3 ? 'text-[var(--accent)]' : 'text-[var(--fg)]')}>
+                          {s.format(val)}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={s.min}
+                        max={s.max}
+                        step={s.step}
+                        value={val}
+                        onDoubleClick={() => setDarkroomParams((p) => ({ ...p, [s.key]: 0 }))}
+                        onChange={(e) =>
+                          setDarkroomParams((p) => ({ ...p, [s.key]: Number(e.target.value) }))
+                        }
+                        className="w-full accent-[var(--accent)]"
+                      />
+                    </div>
+                  )
+                })}
+              </div>
+
+              {/* Quick Zero-ML Darkroom Toggles */}
+              <div className="flex items-center gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setDarkroomParams((p) => ({ ...p, auto_levels: !p.auto_levels }))}
+                  className={cn(
+                    'flex-1 rounded-lg border px-2 py-1 text-[10.5px] font-medium transition-colors',
+                    darkroomParams.auto_levels
+                      ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)]'
+                      : 'border-[var(--border)] bg-[var(--bg)] text-[var(--muted)] hover:text-[var(--fg)]',
+                  )}
+                >
+                  Auto Levels
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDarkroomParams((p) => ({ ...p, remove_bg: !p.remove_bg }))}
+                  className={cn(
+                    'flex-1 rounded-lg border px-2 py-1 text-[10.5px] font-medium transition-colors',
+                    darkroomParams.remove_bg
+                      ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)]'
+                      : 'border-[var(--border)] bg-[var(--bg)] text-[var(--muted)] hover:text-[var(--fg)]',
+                  )}
+                >
+                  Cutout
+                </button>
+              </div>
+            </div>
+
+            {/* Save to Vault Footer */}
+            <div className="space-y-1.5 border-t border-[var(--border)] p-2.5">
+              {gradeStatus ? (
+                <div className="truncate font-mono text-[9.5px] text-[var(--muted)]">{gradeStatus}</div>
+              ) : null}
+              <button
+                type="button"
+                disabled={!darkroomModified || savingGrade}
+                onClick={() => void handleSaveGradedPhoto()}
+                className={cn(
+                  'inline-flex w-full items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition-opacity',
+                  darkroomModified
+                    ? 'bg-[var(--accent)] text-[var(--primary-fg)] hover:opacity-90'
+                    : 'cursor-not-allowed border border-[var(--border)] bg-[var(--bg)] text-[var(--muted)] opacity-50',
+                )}
+              >
+                {savingGrade ? <Loader2 className="size-3 animate-spin" /> : <Download className="size-3" />}
+                <span>{savingGrade ? 'Saving…' : 'Save to ZStudio Vault'}</span>
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         {/* Collapsible SVG Layers & Color Palette Drawer */}
         {isSvg && showSvgDrawer && svgInspection ? (
@@ -1266,7 +1691,7 @@ export function ZenkoImageSvgInspector({
             </div>
           ) : (
             <span className="hidden truncate text-[10px] sm:inline">
-              Wheel zoom · Drag pan · I pick · H scopes · C split{isSvg ? ' · W wire · L layers' : ''}
+              Wheel zoom · I pick · H scopes · C split{isSvg ? ' · W wire · L layers' : ' · M monitor · G grade · \\ bypass'}
             </span>
           )}
         </div>

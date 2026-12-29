@@ -14,7 +14,20 @@ export type VideoSafeZoneMode =
 
 export type VideoScopeHudMode = 'off' | ScopeMode
 
-export type AudioVisualizerMode = 'waveform' | 'spectrum' | 'dual'
+export type VideoTrimExportFormat = 'mp4' | 'webm' | 'edl' | 'fcpxml' | 'otio'
+
+export interface VideoTrimExportDescriptor {
+  id: VideoTrimExportFormat
+  label: string
+}
+
+export interface SceneCutMarker {
+  time_sec: number
+  frame_index: number
+  score: number
+}
+
+export type AudioVisualizerMode = 'waveform' | 'spectrum' | 'spectrogram' | 'goniometer' | 'dual'
 
 export interface SafeZoneDescriptor {
   id: VideoSafeZoneMode
@@ -41,12 +54,22 @@ export const VIDEO_SAFE_ZONE_DESCRIPTORS: readonly SafeZoneDescriptor[] = [
   { id: 'rule_of_thirds', label: 'Rule of Thirds Grid', shortLabel: '3×3' },
 ]
 
+export const VIDEO_TRIM_EXPORT_DESCRIPTORS: readonly VideoTrimExportDescriptor[] = [
+  { id: 'mp4', label: 'MP4 Trim' },
+  { id: 'webm', label: 'WebM Trim' },
+  { id: 'edl', label: 'CMX 3600 EDL' },
+  { id: 'fcpxml', label: 'FCPXML 1.11' },
+  { id: 'otio', label: 'OpenTimelineIO' },
+]
+
 export const AUDIO_VISUALIZER_DESCRIPTORS: readonly {
   id: AudioVisualizerMode
   label: string
 }[] = [
-  { id: 'waveform', label: 'Waveform' },
-  { id: 'spectrum', label: 'Spectrum' },
+  { id: 'waveform', label: 'Wave' },
+  { id: 'spectrum', label: 'FFT' },
+  { id: 'spectrogram', label: 'Spectro' },
+  { id: 'goniometer', label: 'Phase' },
   { id: 'dual', label: 'Dual' },
 ]
 

@@ -31,6 +31,8 @@ import {
 import { cn } from '@/lib/utils'
 import {
   decodeAudioSummaryFromUrl,
+  drawPhaseGoniometerCanvas,
+  drawSpectrogramCanvas,
   drawSpectrumCanvas,
   drawWaveformCanvas,
   type DecodedAudioSummary,
@@ -65,10 +67,15 @@ export function ZenkoAudioStudioInspector({
   const audioRef = useRef<HTMLAudioElement>(null)
   const waveCanvasRef = useRef<HTMLCanvasElement>(null)
   const specCanvasRef = useRef<HTMLCanvasElement>(null)
+  const spectrogramCanvasRef = useRef<HTMLCanvasElement>(null)
+  const gonioCanvasRef = useRef<HTMLCanvasElement>(null)
   const audioCtxRef = useRef<AudioContext | null>(null)
   const analyserRef = useRef<AnalyserNode | null>(null)
+  const analyserLRef = useRef<AnalyserNode | null>(null)
+  const analyserRRef = useRef<AnalyserNode | null>(null)
   const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null)
   const peakHoldRef = useRef<number>(0)
+  const phaseCorrRef = useRef<number>(0)
 
   const [summary, setSummary] = useState<DecodedAudioSummary | null>(null)
   const [decoding, setDecoding] = useState(true)
@@ -120,6 +127,8 @@ export function ZenkoAudioStudioInspector({
     return () => {
       sourceNodeRef.current?.disconnect()
       analyserRef.current?.disconnect()
+      analyserLRef.current?.disconnect()
+      analyserRRef.current?.disconnect()
       if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
         void audioCtxRef.current.close().catch(() => {})
       }
@@ -146,12 +155,22 @@ export function ZenkoAudioStudioInspector({
       const analyser = ctx.createAnalyser()
       analyser.fftSize = 2048
       analyser.smoothingTimeConstant = 0.78
+      const splitter = ctx.createChannelSplitter(2)
+      const analyserL = ctx.createAnalyser()
+      const analyserR = ctx.createAnalyser()
+      analyserL.fftSize = 1024
+      analyserR.fftSize = 1024
       try {
         const node = ctx.createMediaElementSource(el)
         node.connect(analyser)
         analyser.connect(ctx.destination)
+        node.connect(splitter)
+        splitter.connect(analyserL, 0)
+        splitter.connect(analyserR, 1)
         audioCtxRef.current = ctx
         analyserRef.current = analyser
+        analyserLRef.current = analyserL
+        analyserRRef.current = analyserR
         sourceNodeRef.current = node
       } catch {
         void ctx.close().catch(() => {})
@@ -194,8 +213,13 @@ export function ZenkoAudioStudioInspector({
   const loopInFrac = loopIn !== null && duration > 0 ? loopIn / duration : null
   const loopOutFrac = loopOut !== null && duration > 0 ? loopOut / duration : null
 
+  const showWaveform = vizMode === 'waveform' || vizMode === 'dual'
+  const showSpectrum = vizMode === 'spectrum' || vizMode === 'dual'
+  const showSpectrogram = vizMode === 'spectrogram'
+  const showGoniometer = vizMode === 'goniometer' || vizMode === 'dual'
+
   useEffect(() => {
-    if (vizMode === 'spectrum' || !waveCanvasRef.current) return
+    if (!showWaveform || !waveCanvasRef.current) return
     drawWaveformCanvas(waveCanvasRef.current, {
       summary,
       progress,
@@ -205,11 +229,24 @@ export function ZenkoAudioStudioInspector({
       loopEnabled,
       zoom,
     })
-  }, [vizMode, summary, progress, hoverFrac, loopInFrac, loopOutFrac, loopEnabled, zoom])
+  }, [showWaveform, summary, progress, hoverFrac, loopInFrac, loopOutFrac, loopEnabled, zoom])
 
-  // 60fps Live FFT Spectrum & VU Meter loop
   useEffect(() => {
-    if (vizMode === 'waveform') return
+    if (!showSpectrogram || !spectrogramCanvasRef.current) return
+    drawSpectrogramCanvas(spectrogramCanvasRef.current, {
+      summary,
+      progress,
+      hoverFrac,
+      loopInFrac,
+      loopOutFrac,
+      loopEnabled,
+      zoom,
+    })
+  }, [showSpectrogram, summary, progress, hoverFrac, loopInFrac, loopOutFrac, loopEnabled, zoom])
+
+  // 60fps Live FFT Spectrum, VU Meter & Stereo Phase Goniometer loop
+  useEffect(() => {
+    if (!showSpectrum && !showGoniometer) return
     let raf = 0
     const freqBuf = analyserRef.current
       ? new Uint8Array(analyserRef.current.frequencyBinCount)
@@ -217,18 +254,30 @@ export function ZenkoAudioStudioInspector({
     const timeBuf = analyserRef.current
       ? new Uint8Array(analyserRef.current.frequencyBinCount)
       : null
+    const leftBuf = analyserLRef.current ? new Float32Array(analyserLRef.current.fftSize) : null
+    const rightBuf = analyserRRef.current ? new Float32Array(analyserRRef.current.fftSize) : null
 
     const tick = () => {
-      const canvas = specCanvasRef.current
-      if (canvas) {
+      const specCanvas = specCanvasRef.current
+      if (showSpectrum && specCanvas) {
         const analyser = analyserRef.current
         if (analyser && freqBuf && timeBuf && playing) {
           analyser.getByteFrequencyData(freqBuf)
           analyser.getByteTimeDomainData(timeBuf)
-          drawSpectrumCanvas(canvas, freqBuf, timeBuf, peakHoldRef)
+          drawSpectrumCanvas(specCanvas, freqBuf, timeBuf, peakHoldRef)
         } else {
           peakHoldRef.current *= 0.88
-          drawSpectrumCanvas(canvas, null, null, peakHoldRef)
+          drawSpectrumCanvas(specCanvas, null, null, peakHoldRef)
+        }
+      }
+      const gonioCanvas = gonioCanvasRef.current
+      if (showGoniometer && gonioCanvas) {
+        if (analyserLRef.current && analyserRRef.current && leftBuf && rightBuf && playing) {
+          analyserLRef.current.getFloatTimeDomainData(leftBuf)
+          analyserRRef.current.getFloatTimeDomainData(rightBuf)
+          drawPhaseGoniometerCanvas(gonioCanvas, leftBuf, rightBuf, phaseCorrRef)
+        } else {
+          drawPhaseGoniometerCanvas(gonioCanvas, null, null, phaseCorrRef)
         }
       }
       if (playing || peakHoldRef.current > 0.01) {
@@ -237,13 +286,11 @@ export function ZenkoAudioStudioInspector({
     }
     raf = window.requestAnimationFrame(tick)
     return () => window.cancelAnimationFrame(raf)
-  }, [vizMode, playing])
+  }, [showSpectrum, showGoniometer, playing])
 
-  // Pointer scrubbing mapped accurately through waveform zoom window
-  const fracFromWavePointer = useCallback(
-    (clientX: number): number => {
-      const canvas = waveCanvasRef.current
-      if (!canvas) return 0
+  // Pointer scrubbing mapped accurately through waveform/spectrogram zoom window
+  const fracFromCanvasPointer = useCallback(
+    (canvas: HTMLCanvasElement, clientX: number): number => {
       const rect = canvas.getBoundingClientRect()
       const local = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)))
       const viewSpan = 1 / Math.max(1, zoom)
@@ -256,12 +303,12 @@ export function ZenkoAudioStudioInspector({
   const onWavePointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId)
     setScrubbing(true)
-    const f = fracFromWavePointer(e.clientX)
+    const f = fracFromCanvasPointer(e.currentTarget, e.clientX)
     seekTo(f * duration)
   }
 
   const onWavePointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
-    const f = fracFromWavePointer(e.clientX)
+    const f = fracFromCanvasPointer(e.currentTarget, e.clientX)
     setHoverFrac(f)
     if (scrubbing) seekTo(f * duration)
   }
@@ -374,7 +421,7 @@ export function ZenkoAudioStudioInspector({
         </div>
 
         <div className="flex items-center gap-1">
-          {vizMode !== 'spectrum' ? (
+          {showWaveform || showSpectrogram ? (
             <button
               type="button"
               onClick={cycleZoom}
@@ -502,7 +549,7 @@ export function ZenkoAudioStudioInspector({
         </div>
 
         {/* HiDPI Scrubbable Waveform Canvas */}
-        {vizMode !== 'spectrum' ? (
+        {showWaveform ? (
           <div className="relative overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg)]">
             {hoverFrac !== null && duration > 0 ? (
               <div className="pointer-events-none absolute top-2 right-2.5 z-10 rounded border border-[var(--border)] bg-[var(--surface)]/92 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-[var(--fg)]">
@@ -517,19 +564,55 @@ export function ZenkoAudioStudioInspector({
               onPointerLeave={() => setHoverFrac(null)}
               className={cn(
                 'block w-full cursor-pointer select-none',
-                vizMode === 'dual' ? 'h-[150px]' : 'h-[240px]',
+                vizMode === 'dual' ? 'h-[136px]' : 'h-[240px]',
               )}
             />
           </div>
         ) : null}
 
-        {/* Live 60fps Logarithmic FFT Spectrum & VU Meter Canvas */}
-        {vizMode !== 'waveform' ? (
-          <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg)]">
+        {/* HiDPI Scrubbable Time-Frequency STFT Spectrogram */}
+        {showSpectrogram ? (
+          <div className="relative overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg)]">
+            {hoverFrac !== null && duration > 0 ? (
+              <div className="pointer-events-none absolute top-2 right-2.5 z-10 rounded border border-[var(--border)] bg-[var(--surface)]/92 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-[var(--fg)]">
+                {formatAudioClock(hoverFrac * duration)}
+              </div>
+            ) : null}
             <canvas
-              ref={specCanvasRef}
-              className={cn('block w-full', vizMode === 'dual' ? 'h-[126px]' : 'h-[220px]')}
+              ref={spectrogramCanvasRef}
+              onPointerDown={onWavePointerDown}
+              onPointerMove={onWavePointerMove}
+              onPointerUp={onWavePointerUp}
+              onPointerLeave={() => setHoverFrac(null)}
+              className="block h-[230px] w-full cursor-pointer select-none"
             />
+          </div>
+        ) : null}
+
+        {/* Live 60fps Logarithmic FFT Spectrum & Stereo Phase Goniometer */}
+        {showSpectrum || showGoniometer ? (
+          <div
+            className={cn(
+              'grid gap-3',
+              showSpectrum && showGoniometer ? 'grid-cols-1 sm:grid-cols-[1fr_180px]' : 'grid-cols-1',
+            )}
+          >
+            {showSpectrum ? (
+              <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg)]">
+                <canvas
+                  ref={specCanvasRef}
+                  className={cn('block w-full', vizMode === 'dual' ? 'h-[126px]' : 'h-[220px]')}
+                />
+              </div>
+            ) : null}
+            {showGoniometer ? (
+              <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg)]">
+                <canvas
+                  ref={gonioCanvasRef}
+                  className={cn('block w-full', vizMode === 'dual' ? 'h-[126px]' : 'h-[220px]')}
+                />
+              </div>
+            ) : null}
           </div>
         ) : null}
       </div>

@@ -446,6 +446,11 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/zcraft/from-template", post(api::api_zcraft_from_template))
         .route("/api/zcraft/meta", get(api::api_zcraft_meta))
         .route("/api/zcraft/open", post(api::api_zcraft_open))
+        // ZStudio live interactive darkroom grading, scene-cut detection & video trim/interchange
+        .route("/api/zstudio/presets", get(api::api_zstudio_presets))
+        .route("/api/zstudio/photo-grade", post(api::api_zstudio_photo_grade))
+        .route("/api/zstudio/video-cuts", get(api::api_zstudio_video_cuts))
+        .route("/api/zstudio/video-trim", post(api::api_zstudio_video_trim))
         // Component Customization Engine
         .route("/api/ui/active", put(api::api_update_active_ui))
         .route("/api/ui/preset/{preset_id}", post(api::api_apply_ui_preset))
@@ -1740,6 +1745,126 @@ mod tests {
             .await
             .expect("open escape resp");
         assert_eq!(open_escape.status(), StatusCode::FORBIDDEN);
+
+        // Regression test: /api/zstudio/{presets,photo-grade,video-cuts,video-trim} jail + live grade + EDL/FCPXML
+        let presets_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/zstudio/presets")
+                    .body(Body::empty())
+                    .expect("presets req"),
+            )
+            .await
+            .expect("presets resp");
+        assert_eq!(presets_resp.status(), StatusCode::OK);
+        let presets_body = axum::body::to_bytes(presets_resp.into_body(), 1024 * 64)
+            .await
+            .expect("presets body");
+        let presets_json: serde_json::Value =
+            serde_json::from_slice(&presets_body).expect("presets json");
+        assert!(
+            presets_json
+                .get("presets")
+                .and_then(|v| v.as_array())
+                .is_some_and(|a| !a.is_empty()),
+            "GET /api/zstudio/presets must expose declarative color grade presets"
+        );
+
+        let grade_escape = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zstudio/photo-grade")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"path":"../../../etc/passwd","exposure":0.2}"#))
+                    .expect("grade escape req"),
+            )
+            .await
+            .expect("grade escape resp");
+        assert_eq!(grade_escape.status(), StatusCode::FORBIDDEN);
+
+        let mut test_lin =
+            zenko_zstudio::LinearImageF32::new_zeroed(32, 32).expect("test linear img");
+        test_lin.pixels.fill([0.35, 0.25, 0.18, 1.0]);
+        let test_png = test_lin.to_rgba8().encode_png().expect("encode test png");
+        std::fs::write(ws_dir.join("studio_live_test.png"), &test_png).expect("write test png");
+
+        let grade_preview = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zstudio/photo-grade")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"path":"studio_live_test.png","exposure":0.4,"preset":"obsidian_cinema","save":false}"#,
+                    ))
+                    .expect("grade preview req"),
+            )
+            .await
+            .expect("grade preview resp");
+        assert_eq!(grade_preview.status(), StatusCode::OK);
+        assert_eq!(
+            grade_preview
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("image/png")
+        );
+        let preview_bytes = axum::body::to_bytes(grade_preview.into_body(), 1024 * 512)
+            .await
+            .expect("preview bytes");
+        assert!(preview_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let grade_save = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zstudio/photo-grade")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"path":"studio_live_test.png","contrast":0.25,"save":true}"#,
+                    ))
+                    .expect("grade save req"),
+            )
+            .await
+            .expect("grade save resp");
+        assert_eq!(grade_save.status(), StatusCode::OK);
+        let save_body = axum::body::to_bytes(grade_save.into_body(), 1024 * 64)
+            .await
+            .expect("save body");
+        let save_json: serde_json::Value = serde_json::from_slice(&save_body).expect("save json");
+        assert!(
+            save_json
+                .get("hub_path")
+                .and_then(|v| v.as_str())
+                .is_some_and(|p| p.starts_with("hub:zstudio/")),
+            "saved photo grade must write into hub:zstudio/"
+        );
+
+        let trim_edl = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zstudio/video-trim")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"path":"studio_live_test.png","start_sec":0.0,"end_sec":2.5,"export_format":"edl"}"#,
+                    ))
+                    .expect("trim edl req"),
+            )
+            .await
+            .expect("trim edl resp");
+        assert_eq!(trim_edl.status(), StatusCode::OK);
+        let edl_body = axum::body::to_bytes(trim_edl.into_body(), 1024 * 64)
+            .await
+            .expect("edl body");
+        let edl_json: serde_json::Value = serde_json::from_slice(&edl_body).expect("edl json");
+        assert_eq!(edl_json.get("format").and_then(|v| v.as_str()), Some("edl"));
 
         // Regression test: Host guard blocks DNS rebinding and Sec-Fetch-Site blocks cross-site POST
         let bad_host = app

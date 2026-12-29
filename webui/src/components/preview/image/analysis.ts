@@ -8,6 +8,7 @@ import {
   INSPECTOR_MAX_ANALYSIS_DIM,
   type ChannelFilter,
   type ImageAnalysisSummary,
+  type MonitorOverlayMode,
   type ParsedSvgInspection,
   type SampledPixelColor,
   type ScopeMode,
@@ -196,13 +197,49 @@ export function drawScopeCanvas(
   }
   ctx.globalAlpha = 1
 
-  if (mode === 'histogram') {
-    drawHistogramScope(ctx, w, h, analysis, fgHex)
-  } else if (mode === 'parade') {
-    drawParadeScope(ctx, w, h, analysis, borderHex)
-  } else {
-    drawVectorscope(ctx, w, h, analysis, accentHex, borderHex)
+  const scopeRenderers: Readonly<Record<ScopeMode, () => void>> = {
+    histogram: () => drawHistogramScope(ctx, w, h, analysis, fgHex),
+    waveform: () => drawLumaWaveformScope(ctx, w, h, analysis, accentHex, fgHex),
+    parade: () => drawParadeScope(ctx, w, h, analysis, borderHex),
+    vectorscope: () => drawVectorscope(ctx, w, h, analysis, accentHex, borderHex),
   }
+  scopeRenderers[mode]()
+}
+
+function drawLumaWaveformScope(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  analysis: ImageAnalysisSummary,
+  accentHex: string,
+  fgHex: string,
+): void {
+  const sw = analysis.sampleWidth
+  const sh = analysis.sampleHeight
+  const px = analysis.pixels
+  const total = sw * sh
+  const step = Math.max(1, Math.floor(total / 14000))
+
+  // IRE labels (100 / 75 / 50 / 25 / 0)
+  ctx.fillStyle = fgHex
+  ctx.globalAlpha = 0.45
+  ctx.font = `${Math.max(8, Math.round(h * 0.085))}px ui-monospace, SFMono-Regular, Menlo, monospace`
+  ctx.fillText('100', 3, 10)
+  ctx.fillText('50', 3, h * 0.5 + 3)
+  ctx.fillText('0', 3, h - 3)
+
+  for (let idx = 0; idx < total; idx += step) {
+    const o = idx * 4
+    if (px[o + 3] < 16) continue
+    const sx = idx % sw
+    const luma = (0.2126 * px[o] + 0.7152 * px[o + 1] + 0.0722 * px[o + 2]) / 255
+    const dx = (sx / Math.max(1, sw - 1)) * (w - 4) + 2
+    const dy = h - 3 - luma * (h - 6)
+    ctx.fillStyle = luma >= 0.94 || luma <= 0.03 ? accentHex : fgHex
+    ctx.globalAlpha = luma >= 0.94 ? 0.55 : 0.24
+    ctx.fillRect(dx, dy, 1.5, 1.5)
+  }
+  ctx.globalAlpha = 1
 }
 
 function drawHistogramScope(
@@ -363,6 +400,160 @@ function drawVectorscope(
     const dy = cy - cr * 2.0 * rad
     ctx.fillStyle = `rgba(${px[o]}, ${px[o + 1]}, ${px[o + 2]}, 0.38)`
     ctx.fillRect(dx, dy, 1.6, 1.6)
+  }
+}
+
+/**
+ * Parses a `#rrggbb` or `#rgb` CSS hex token into an `[r, g, b]` tuple for pixel-level overlays.
+ */
+function parseHexRgbTuple(hex: string): [number, number, number] {
+  const clean = hex.trim().replace(/^#/, '')
+  if (clean.length === 3) {
+    const r = parseInt(clean[0] + clean[0], 16)
+    const g = parseInt(clean[1] + clean[1], 16)
+    const b = parseInt(clean[2] + clean[2], 16)
+    return Number.isFinite(r + g + b) ? [r, g, b] : [234, 88, 41]
+  }
+  if (clean.length >= 6) {
+    const r = parseInt(clean.slice(0, 2), 16)
+    const g = parseInt(clean.slice(2, 4), 16)
+    const b = parseInt(clean.slice(4, 6), 16)
+    return Number.isFinite(r + g + b) ? [r, g, b] : [234, 88, 41]
+  }
+  return [234, 88, 41]
+}
+
+/** Broadcast False-Color IRE exposure palette table (7 standard cinema IRE zones). */
+const FALSE_COLOR_IRE_ZONES: ReadonlyArray<{ maxIre: number; rgb: readonly [number, number, number] }> = [
+  { maxIre: 8, rgb: [92, 46, 178] },     // 0-3 IRE crushed shadow purple
+  { maxIre: 38, rgb: [38, 102, 224] },   // 3-15 IRE deep shadow blue
+  { maxIre: 108, rgb: [34, 178, 170] },  // 15-42 IRE low midtone cyan/teal
+  { maxIre: 142, rgb: [72, 188, 86] },   // 42-56 IRE 18% middle gray green
+  { maxIre: 184, rgb: [224, 146, 172] }, // 56-72 IRE skin-tone pink
+  { maxIre: 235, rgb: [242, 196, 52] },  // 72-92 IRE high key amber
+  { maxIre: 256, rgb: [236, 54, 48] },   // 92-100 IRE clipped highlight red
+]
+
+function lookupFalseColorIre(lumaByte: number): readonly [number, number, number] {
+  for (const zone of FALSE_COLOR_IRE_ZONES) {
+    if (lumaByte < zone.maxIre) return zone.rgb
+  }
+  return FALSE_COLOR_IRE_ZONES[FALSE_COLOR_IRE_ZONES.length - 1].rgb
+}
+
+/**
+ * Shared Pro Studio Monitor Overlay renderer (`false_color` IRE exposure map, `zebra` 95% clip
+ * hatch, and `focus_peaking` 3x3 Sobel edge highlight in the active theme's accent color).
+ * Works cleanly on both `HTMLImageElement` and live `HTMLVideoElement` sources.
+ */
+export function renderMonitorOverlayCanvas(
+  source: HTMLImageElement | HTMLVideoElement,
+  canvas: HTMLCanvasElement,
+  mode: MonitorOverlayMode,
+  accentHex: string,
+  maxDim: number = 960,
+): boolean {
+  if (mode === 'off') return false
+  const srcW = source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth
+  const srcH = source instanceof HTMLVideoElement ? source.videoHeight : source.naturalHeight
+  if (!srcW || !srcH) return false
+
+  const scale = Math.min(1, maxDim / Math.max(srcW, srcH))
+  const cw = Math.max(16, Math.round(srcW * scale))
+  const ch = Math.max(16, Math.round(srcH * scale))
+  if (canvas.width !== cw || canvas.height !== ch) {
+    canvas.width = cw
+    canvas.height = ch
+  }
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
+  if (!ctx) return false
+
+  try {
+    ctx.drawImage(source, 0, 0, cw, ch)
+    const imgData = ctx.getImageData(0, 0, cw, ch)
+    const d = imgData.data
+    const [ar, ag, ab] = parseHexRgbTuple(accentHex)
+
+    if (mode === 'false_color') {
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] < 8) continue
+        const y = Math.round(0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2])
+        const [fr, fg, fb] = lookupFalseColorIre(y)
+        d[i] = fr
+        d[i + 1] = fg
+        d[i + 2] = fb
+      }
+      ctx.putImageData(imgData, 0, 0)
+      return true
+    }
+
+    if (mode === 'zebra') {
+      const thresh = 242 // ~95 IRE highlight clip warning
+      for (let y = 0; y < ch; y += 1) {
+        for (let x = 0; x < cw; x += 1) {
+          const i = (y * cw + x) * 4
+          if (d[i + 3] < 8) continue
+          const lum = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]
+          if (lum >= thresh) {
+            const stripe = ((x + y) >> 2) & 1
+            if (stripe === 0) {
+              d[i] = ar
+              d[i + 1] = ag
+              d[i + 2] = ab
+            } else {
+              d[i] = 18
+              d[i + 1] = 18
+              d[i + 2] = 22
+            }
+          }
+        }
+      }
+      ctx.putImageData(imgData, 0, 0)
+      return true
+    }
+
+    // `focus_peaking`: fast 3x3 Sobel gradient magnitude highlighting razor-sharp edges in accent color
+    const luma = new Uint8Array(cw * ch)
+    for (let idx = 0; idx < cw * ch; idx += 1) {
+      const o = idx * 4
+      luma[idx] = Math.round(0.2126 * d[o] + 0.7152 * d[o + 1] + 0.0722 * d[o + 2])
+    }
+    const edgeThreshold = 135
+    for (let y = 1; y < ch - 1; y += 1) {
+      const row = y * cw
+      for (let x = 1; x < cw - 1; x += 1) {
+        const idx = row + x
+        const o = idx * 4
+        if (d[o + 3] < 16) continue
+        const tl = luma[idx - cw - 1]
+        const tc = luma[idx - cw]
+        const tr = luma[idx - cw + 1]
+        const ml = luma[idx - 1]
+        const mr = luma[idx + 1]
+        const bl = luma[idx + cw - 1]
+        const bc = luma[idx + cw]
+        const br = luma[idx + cw + 1]
+        const gx = -tl + tr - 2 * ml + 2 * mr - bl + br
+        const gy = -tl - 2 * tc - tr + bl + 2 * bc + br
+        const mag = Math.abs(gx) + Math.abs(gy)
+        if (mag >= edgeThreshold) {
+          const blend = Math.min(1, (mag - edgeThreshold) / 140)
+          d[o] = Math.round(d[o] * (1 - blend) + ar * blend)
+          d[o + 1] = Math.round(d[o + 1] * (1 - blend) + ag * blend)
+          d[o + 2] = Math.round(d[o + 2] * (1 - blend) + ab * blend)
+        } else {
+          // Slightly dim background chroma so focus peaks pop crisply
+          const yv = luma[idx]
+          d[o] = Math.round(d[o] * 0.45 + yv * 0.35)
+          d[o + 1] = Math.round(d[o + 1] * 0.45 + yv * 0.35)
+          d[o + 2] = Math.round(d[o + 2] * 0.45 + yv * 0.35)
+        }
+      }
+    }
+    ctx.putImageData(imgData, 0, 0)
+    return true
+  } catch {
+    return false
   }
 }
 

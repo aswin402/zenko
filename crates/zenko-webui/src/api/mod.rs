@@ -70,6 +70,7 @@ mod voice;
 mod voice_live;
 mod widgets;
 mod zcraft;
+mod zstudio;
 
 pub use agents::*;
 pub use attachments::*;
@@ -92,3 +93,4 @@ pub use voice::*;
 pub use voice_live::*;
 pub use widgets::*;
 pub use zcraft::*;
+pub use zstudio::*;

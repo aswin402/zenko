@@ -17,6 +17,13 @@ export const ZCRAFT_API = {
   fromTemplate: '/api/zcraft/from-template',
 } as const
 
+export const ZSTUDIO_API = {
+  presets: '/api/zstudio/presets',
+  photoGrade: '/api/zstudio/photo-grade',
+  videoCuts: '/api/zstudio/video-cuts',
+  videoTrim: '/api/zstudio/video-trim',
+} as const
+
 export const ZENKO_BROWSER_API = {
   open: '/api/browser/open',
 } as const
@@ -84,6 +91,11 @@ export const LOCAL_DOWNLOADABLE_FILE_EXTS: ReadonlySet<string> = new Set([
   'webp',
   'gif',
   'apng',
+  'tif',
+  'tiff',
+  'dng',
+  'hdr',
+  'cube',
   'mp3',
   'wav',
   'ogg',
@@ -97,6 +109,8 @@ export const LOCAL_DOWNLOADABLE_FILE_EXTS: ReadonlySet<string> = new Set([
   'mov',
   'mkv',
   'otio',
+  'edl',
+  'fcpxml',
   'srt',
   'vtt',
   'glb',

@@ -1419,8 +1419,12 @@ export function GlobalPreviewSidebar({
           src={mediaUrl}
           ext={target.ext}
           title={target.title}
+          filePath={filePath || undefined}
           fileBytes={fileMeta?.bytes ?? target.bytes}
           compareCandidates={compareCandidates}
+          onOpenResultPath={
+            !inlinePreview ? (hubPath) => ctx.openItem(createFilePreviewItem(hubPath)) : undefined
+          }
           onOpenFullscreenBrowser={
             !inlinePreview ? () => void handleOpenFullscreenInZenkoBrowser() : undefined
           }
@@ -1459,7 +1463,11 @@ export function GlobalPreviewSidebar({
           key={videoUrl}
           src={videoUrl}
           title={target.title}
+          filePath={filePath || undefined}
           fileBytes={fileMeta?.bytes ?? target.bytes}
+          onOpenResultPath={
+            !inlinePreview ? (hubPath) => ctx.openItem(createFilePreviewItem(hubPath)) : undefined
+          }
           onOpenFullscreenBrowser={
             !inlinePreview ? () => void handleOpenFullscreenInZenkoBrowser() : undefined
           }
