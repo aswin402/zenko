@@ -41,11 +41,12 @@ use zenko_zstudio::{
     AudioMixSpec, AudioMixTrack, AudioTrackRole, Axis3D, BLEND_MODE_NAMES, BROADCAST_SAMPLE_RATE,
     BlendMode, BrandKitSpec, CANVAS_PRESETS, CaptionStyle, CinemaFxOp, DEFAULT_MIN_SHOT_SEC,
     DEFAULT_SCENE_CUT_THRESHOLD, DEFAULT_STUDIO_AUDIO_RATE, DIAGRAM_KIND_NAMES,
-    DeckToVideoOptions, DiagramSpec, Export3DFormat, HtmlCompileOptions, HtmlRenderEngineMode,
-    ImageStackMode, ImageTraceOptions, LinearImageF32, MAX_ANIM_FRAMES, MaskSpec, MulticamAngle,
-    MulticamSwitch, NleAdjustmentClip, NleClip, NleColorGrade, NleEditOp, NleEditSpec, NleOverlay,
-    NleVideoTrack, PHOTO_LUT_PRESETS, PanoramaLayout, PhotoDocumentSpec, PhotoLayerNode, PhotoOp,
-    ProjectPatchOp, ProxyPolicy, SOUNDTRACK_KINDS, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS,
+    DeckToVideoOptions, DiagramSpec, Export3DFormat, ExportPackPreset, HtmlCompileOptions,
+    HtmlRenderEngineMode, ImageStackMode, ImageTraceOptions, LinearImageF32, MATERIAL_PRESET_NAMES,
+    MAX_ANIM_FRAMES, MaskSpec, Material3D, MaterialGraphSpec, MulticamAngle, MulticamSwitch,
+    NleAdjustmentClip, NleClip, NleColorGrade, NleEditOp, NleEditSpec, NleOverlay, NleVideoTrack,
+    Object3D, PHOTO_LUT_PRESETS, PanoramaLayout, PhotoDocumentSpec, PhotoLayerNode, PhotoOp,
+    Primitive3D, ProjectPatchOp, ProxyPolicy, SOUNDTRACK_KINDS, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS,
     STUDIO_RECIPES, STUDIO_TEMPLATES, STUDIO_VIDEO_FORMATS, SafeZoneProfile, Scene3DSessionStore,
     Scene3DSpec, Scene3DTxOp, SceneTransitionKind, SfxEvent, SfxKind, SoundtrackKind,
     StudioAnimFormat, StudioCanvasSpec, StudioImageFormat, StudioMotionSpec, StudioPhotoSpec,
@@ -55,10 +56,10 @@ use zenko_zstudio::{
     apply_brand_kit_to_motion, apply_nle_edit_ops, apply_photo_pipeline_f32,
     apply_project_patches, audit_3d_print_dfm, bake_ops_to_cube_lut, compare_png_renders,
     compile_html_to_canvas, compile_html_to_motion, compile_markdown_to_motion_spec,
-    compile_multicam_to_nle_clips, compile_pdf_to_motion_spec, compile_pptx_to_motion_spec,
-    compile_studio_recipe, compile_studio_template, compile_website_to_motion_spec,
-    compile_zstudio_dsl, compose_pixmaps_contact_sheet_png, compute_part_clearance,
-    concat_scene_wav_tracks, decode_image_linear_f32, decode_image_rgba, decode_png_to_rgba8,
+    compile_material_preset, compile_multicam_to_nle_clips, compile_pdf_to_motion_spec,
+    compile_pptx_to_motion_spec, compile_studio_recipe, compile_studio_template,
+    compile_website_to_motion_spec, compile_zstudio_dsl, compose_pixmaps_contact_sheet_png,
+    compute_part_clearance, concat_scene_wav_tracks, cook_material_graph, decode_image_linear_f32, decode_image_rgba, decode_png_to_rgba8,
     decode_wav_mono_f32, decode_wav_stereo_f32, detect_browser_required_features,
     detect_faces_linear, detect_scene_cuts_file, encode_hdr_rgbe, encode_jpeg_baseline,
     encode_pixmaps_to_animated_webp, encode_pixmaps_to_apng, encode_pixmaps_to_gif,
@@ -67,9 +68,10 @@ use zenko_zstudio::{
     export_nle_to_fcpxml, export_nle_to_otio_json, export_scene3d_to_3mf,
     export_scene3d_to_blueprint_svg, export_scene3d_to_glb, export_scene3d_to_obj,
     export_scene3d_to_step, export_scene3d_to_stl, extract_brand_from_html_or_css,
-    extract_color_match_stats, ffmpeg_is_available, flatten_scene3d_public, html_has_scene_blocks,
-    import_edl_to_nle_spec, import_fcpxml_to_nle_spec, import_otio_to_nle_spec, inspect_project,
-    lint_assembly, list_studio_recipes, list_studio_templates, mix_voice_bgm_and_sfx, optimize_svg,
+    extract_color_match_stats, extract_pbr_from_photo, ffmpeg_is_available, flatten_scene3d_public,
+    html_has_scene_blocks, import_edl_to_nle_spec, import_fcpxml_to_nle_spec,
+    import_otio_to_nle_spec, inspect_project, lint_assembly, list_studio_recipes,
+    list_studio_templates, mix_voice_bgm_and_sfx, optimize_svg, pack_material_export_files,
     parse_srt, parse_vtt, probe_media_metadata, reflow_motion_spec_for_preset, render_audio_mix,
     render_motion_storyboard_with_safe_zone, render_nle_edit, render_photo_document,
     render_scene3d_to_pixmap, render_scene3d_to_png, render_scene3d_to_rgba8, render_scopes_rgba,
@@ -127,7 +129,18 @@ impl Tool for ZStudioTool {
         let templates: Vec<&str> = STUDIO_TEMPLATES.iter().map(|t| t.id).collect();
         let themes: Vec<&str> = DOCUMENT_THEMES.iter().map(|t| t.id).collect();
         let props: serde_json::Map<String, Value> = [
-            ("action", json!({ "type": "string", "enum": ZSTUDIO_ACTIONS, "description": "Studio action: `list_templates`, `list_presets`, `list_recipes`, `render_template`, `render_recipe`, `render_html`, `create_diagram`, `create_svg`, `create_image`, `create_3d`, `edit_image`, `patch_project`, `render_storyboard`, `snapshot_frames`, `compare_renders`, `create_animation`, `create_video`, `edit_video`, `deck_to_video`, `website_to_video`, `brand_kit`, `synthesize_voice`, `analyze_audio`, `mix_audio`, `probe_media`, or `analyze_reference`." })),
+            ("action", json!({ "type": "string", "enum": ZSTUDIO_ACTIONS, "description": "Studio action: `list_templates`, `list_presets`, `list_recipes`, `render_template`, `render_recipe`, `render_html`, `create_diagram`, `create_svg`, `create_image`, `create_3d`, `create_material`, `edit_image`, `patch_project`, `render_storyboard`, `snapshot_frames`, `compare_renders`, `create_animation`, `create_video`, `edit_video`, `deck_to_video`, `website_to_video`, `brand_kit`, `synthesize_voice`, `analyze_audio`, `mix_audio`, `probe_media`, or `analyze_reference`." })),
+            ("material_preset", json!({ "type": "string", "enum": MATERIAL_PRESET_NAMES, "description": "Built-in procedural PBR material preset slug for `create_material` or `create_3d` (`brushed_steel`, `worn_painted_metal`, `oxidized_copper`, `brushed_gold`, `carbon_fiber`, `anodized_aluminum`, `oak_wood`, `brick_mortar`, `weathered_concrete`, `mossy_cobblestone`, `pebbled_leather`, `woven_fabric`, `ceramic_tile`, `hammered_iron`)." })),
+            ("material_graph", json!({ "type": "object", "description": "Declarative procedural PBR node DAG (`name`, `size`, `seed`, `nodes`: [{`id`, `op`, ...}], `outputs`: {`base_color`, `roughness`, `metallic`, `height`, `normal`, `ao`, `emissive`, `opacity`}) for `create_material`." })),
+            ("photo_path", json!({ "type": "string", "description": "Optional workspace or `hub:` photograph path for `create_material` Photo-to-PBR extraction (auto delighting, seamless tiling, height/normal/roughness/AO derivation)." })),
+            ("pack_preset", json!({ "type": "string", "enum": ["gltf_orm", "unreal_orm_dx", "unity_hdrp_mask_map", "unity_urp_metallic_smoothness", "blender_principled", "godot_orm", "open_pbr_separate", "material_x139"], "description": "Target engine texture channel-packing preset for `create_material` (default `gltf_orm`; `material_x139` also emits MaterialX 1.39 OpenPBR `.mtlx`)." })),
+            ("material_size", json!({ "type": "integer", "description": "Output map resolution (`32..=2048`, default `512`) for `create_material`." })),
+            ("material_seed", json!({ "type": "integer", "description": "Deterministic PRNG seed for `create_material` procedural noise/scatter graphs (default `42`)." })),
+            ("bit_depth_16", json!({ "type": "boolean", "description": "Encode linear data maps (height/normal/ORM) as true 16-bit PNGs in `create_material` (default `false`, 8-bit Bayer-dithered)." })),
+            ("delight_strength", json!({ "type": "number", "description": "De-lighting strength (`0.0..=1.0`, default `0.65`) for `create_material` Photo-to-PBR extraction." })),
+            ("make_seamless", json!({ "type": "boolean", "description": "Make `photo_path` seamlessly tileable via half-offset cosine crossfade in `create_material` (default `true`)." })),
+            ("normal_strength", json!({ "type": "number", "description": "Height-to-normal Scharr intensity (`0.5..=16.0`, default `4.5`) for `create_material` Photo-to-PBR." })),
+            ("render_preview", json!({ "type": "boolean", "description": "Render and attach a studio 3D PBR preview sphere of the cooked material in `create_material` (default `true`)." })),
             ("scene_3d", json!({ "type": "object", "description": "Pure-Rust multi-core tiled 3D PBR + SAH-BVH hybrid raytracing engine spec for `create_3d` (`objects`, `camera` [incl. `spline` Catmull-Rom flythrough], `view`: `iso|front|back|left|right|top|quad|custom`, `shading`: `pbr|path_trace|cel_toon|clay|normal|wireframe`, `environment`: `{preset: studio|daylight|sunset|overcast|night_neon|clean_white|void, intensity, rotation_deg, rotation_xyz_deg, sun_elevation_deg, visible_background, background_blurriness, background_intensity}`, `fog`, `lights` [incl. analytical LTC `rect_area`, `directional`, `point`, `spot`, `hemisphere`, `ambient`], `ground_grid`, `shadow_catcher_ground`, `transparent_bg`, `post`: `{ssaa, shadows, pcss_shadows, raytraced_shadows, raytraced_reflections, raytraced_ao, path_trace_spp, denoise, ssao, bloom_strength, outline_width, tone_mapping: aces_filmic|agx|pbr_neutral|reinhard|linear, chromatic_aberration, film_grain, fxaa, color_grade, dof}`). Physical materials support Fdez-Agüera multi-scattering GGX, `metallic`, `roughness`, `clearcoat`+`clearcoat_roughness`, `anisotropy`, `dispersion`, `specular_intensity`/`specular_color`, `transmission`/`ior`/`thickness`/`attenuation_color`, `sheen`, `iridescence`, `subsurface`, `alpha_cutoff`, `shadow_catcher`, `unlit`, `bump_strength`, `triplanar`, and procedural `fbm_noise`/`voronoi`/`brick`/`fabric`." })),
             ("objects", json!({ "type": "array", "items": { "type": "object" }, "description": "Top-level 3D `Object3D` array shorthand for `create_3d` (`geometry`, `material`, `position`, `pivot`, `rotation_deg`, `scale`, `spin_deg_per_sec`, `bob_amp`, `sway_deg`, `keyframes`, `loop_mode`, `pattern_linear`, `pattern_radial`, `children`)." })),
             ("script", json!({ "type": "string", "description": "Compact `ZStudio-Pipe` parametric 3D DSL for `create_3d` (5x-15x fewer tokens than JSON! Supports `def` macros, `[expr for i in range(n)]`, `loft`/`sweep`/`nurbs`/`thread`, `mirror(\"x\")`, relational `on(base)`/`align(axis,min|center|max,val)`, BVH4 exact CSG `union`/`cut`/`intersect`, CAD ops `bevel`/`shell`/`solidify`/`subsurf`/`extrude_faces`/`inset`/`deform`/`decimate`/`simplify`/`unwrap_uv`, `mat(...)`, `pivot`/`sway`/`kf`/`anim_part`, `env(...)`, `camera(...)`)." })),
@@ -274,7 +287,7 @@ impl Tool for ZStudioTool {
         .collect();
         ToolSpec {
             name: TOOL_ZSTUDIO.into(),
-            description: "Pure-Rust 2D/3D visual media, CAD/PBR 3D studio (`create_3d` -> PNG/WebP/Quad/MP4/GIF/GLB/OBJ/STL/3MF+DFM/STEP-BRep/Blueprint-SVG), HTML/CSS/Tailwind renderer, photo/video editor, Anime.js v4 motion & Cinema VFX compositor (Lottie v5.9.6 export), 48 kHz broadcast stereo audio DSP & multi-bus mixer (`mix_audio`, BS.1770-4 LUFS, WSOLA stretch, GCC-PHAT-beta sync, local STT forced alignment), and standalone `synthesize_voice` WAV+SRT+lip-sync generator.".into(),
+            description: "Pure-Rust 2D/3D creative studio: procedural PBR materials & Photo-to-PBR (`create_material`, MaterialX 1.39), CAD/PBR 3D modeling (`create_3d`, GLB/OBJ/STL/3MF/STEP), SVG/diagrams/HTML visuals, 32-bit photo darkroom, NLE video/motion/VFX (Lottie/EDL/FCPXML/OTIO), 48 kHz stereo audio DSP/mixing (`mix_audio`), and TTS voiceover (`synthesize_voice`).".into(),
             parameters: json!({
                 "type": "object",
                 "properties": props,
@@ -316,6 +329,7 @@ impl Tool for ZStudioTool {
             ZStudioAction::Create3d => {
                 Box::pin(handle_create_3d(ctx, &self.scenes_3d, &args)).await
             }
+            ZStudioAction::CreateMaterial => Box::pin(handle_create_material(ctx, &args)).await,
             ZStudioAction::EditImage => handle_edit_image(ctx, &args).await,
             ZStudioAction::PatchProject => handle_patch_project(ctx, raw_action, &args).await,
             ZStudioAction::CreateAnimation => handle_create_animation(ctx, &args).await,
@@ -768,6 +782,17 @@ fn parse_motion_spec(args: &Value) -> std::result::Result<StudioMotionSpec, ZStu
             "attach_preview",
             "cols",
             "rows",
+            "material_preset",
+            "material_graph",
+            "photo_path",
+            "pack_preset",
+            "material_size",
+            "material_seed",
+            "bit_depth_16",
+            "delight_strength",
+            "make_seamless",
+            "normal_strength",
+            "render_preview",
         ] {
             obj.remove(key);
         }
@@ -7016,6 +7041,9 @@ async fn handle_create_3d(
         ));
     }
 
+    // Jail every external 2D PBR map path inside the 3D object tree so untrusted paths cannot escape workspace/hub!
+    jail_scene3d_material_paths(ctx, &mut spec.objects)?;
+
     let preset = args
         .get("preset")
         .and_then(Value::as_str)
@@ -7606,6 +7634,390 @@ async fn handle_create_3d(
         "bytes": bytes.len(),
         "vision_attached": vision_attached,
     }));
+    Ok(out)
+}
+
+fn jail_material_map_slot(ctx: &ToolContext, slot: &mut Option<String>, field: &str) -> std::result::Result<(), ZStudioError> {
+    let Some(raw) = slot.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let resolved = resolve_readable_path_for_session(
+        &ctx.workspace_dir,
+        &ctx.hub_dir,
+        &ctx.data_dir,
+        &ctx.session_id,
+        raw,
+        true,
+    )
+    .map_err(|e| {
+        ZStudioError::invalid_arg(
+            format!("material `{field}` path `{raw}` rejected: {e}"),
+            "Use a valid relative workspace or `hub:` path to a PNG/JPEG/WebP texture image.",
+        )
+    })?;
+    *slot = Some(resolved.display().to_string());
+    Ok(())
+}
+
+fn jail_scene3d_material_paths(
+    ctx: &ToolContext,
+    objects: &mut [Object3D],
+) -> std::result::Result<(), ZStudioError> {
+    for obj in objects {
+        jail_material_map_slot(ctx, &mut obj.material.base_color_map_path, "base_color_map_path")?;
+        jail_material_map_slot(ctx, &mut obj.material.normal_map_path, "normal_map_path")?;
+        jail_material_map_slot(ctx, &mut obj.material.metallic_roughness_map_path, "metallic_roughness_map_path")?;
+        jail_material_map_slot(ctx, &mut obj.material.roughness_map_path, "roughness_map_path")?;
+        jail_material_map_slot(ctx, &mut obj.material.metallic_map_path, "metallic_map_path")?;
+        jail_material_map_slot(ctx, &mut obj.material.ao_map_path, "ao_map_path")?;
+        jail_material_map_slot(ctx, &mut obj.material.emissive_map_path, "emissive_map_path")?;
+        jail_material_map_slot(ctx, &mut obj.material.height_map_path, "height_map_path")?;
+        if !obj.children.is_empty() {
+            jail_scene3d_material_paths(ctx, &mut obj.children)?;
+        }
+    }
+    Ok(())
+}
+
+fn parse_export_pack_preset(raw: Option<&str>) -> ExportPackPreset {
+    match raw.unwrap_or("gltf_orm").trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "unreal_orm_dx" | "unreal" | "ue5" => ExportPackPreset::UnrealOrmDx,
+        "unity_hdrp_mask_map" | "unity_hdrp" | "hdrp" => ExportPackPreset::UnityHdrpMaskMap,
+        "unity_urp_metallic_smoothness" | "unity_urp" | "urp" => {
+            ExportPackPreset::UnityUrpMetallicSmoothness
+        }
+        "blender_principled" | "blender" => ExportPackPreset::BlenderPrincipled,
+        "godot_orm" | "godot" => ExportPackPreset::GodotOrm,
+        "open_pbr_separate" | "open_pbr" | "separate" => ExportPackPreset::OpenPbrSeparate,
+        "material_x139" | "materialx" | "mtlx" => ExportPackPreset::MaterialX139,
+        _ => ExportPackPreset::GltfOrm,
+    }
+}
+
+/// Pure-Rust MaterialCraft + Photo-to-PBR authoring action (`create_material`):
+/// cooks 14 built-in procedural PBR presets, custom 25-op procedural node DAGs, or real
+/// photographs into tileable PBR texture sets, packs them for any 3D engine (glTF ORM,
+/// Unreal DX, Unity HDRP/URP, Blender, Godot, OpenPBR, MaterialX 1.39 `.mtlx`), and renders
+/// an optional studio 3D PBR preview sphere.
+async fn handle_create_material(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    if let Some(op) = args.get("op").and_then(Value::as_str)
+        && matches!(
+            op.trim().to_ascii_lowercase().as_str(),
+            "list" | "list_presets" | "presets"
+        )
+    {
+        return Ok(ToolOutput::ok(
+            json!({
+                "success": true,
+                "action": "create_material",
+                "presets": MATERIAL_PRESET_NAMES,
+                "pack_presets": [
+                    "gltf_orm",
+                    "unreal_orm_dx",
+                    "unity_hdrp_mask_map",
+                    "unity_urp_metallic_smoothness",
+                    "blender_principled",
+                    "godot_orm",
+                    "open_pbr_separate",
+                    "material_x139"
+                ],
+            })
+            .to_string(),
+        ));
+    }
+
+    let size = args
+        .get("material_size")
+        .or_else(|| args.get("size"))
+        .and_then(Value::as_u64)
+        .unwrap_or(512)
+        .clamp(32, 2048) as u32;
+    let seed = args
+        .get("material_seed")
+        .or_else(|| args.get("seed"))
+        .and_then(Value::as_u64)
+        .unwrap_or(42) as u32;
+    let pack_preset = parse_export_pack_preset(args.get("pack_preset").and_then(Value::as_str));
+    let bit_depth_16 = args
+        .get("bit_depth_16")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let render_preview = args
+        .get("render_preview")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let attach_preview = args
+        .get("attach_preview")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let theme_id = args
+        .get("theme")
+        .and_then(Value::as_str)
+        .unwrap_or(DEFAULT_DECK_THEME_ID);
+    let theme = resolve_theme(Some(theme_id));
+
+    let raw_photo = args
+        .get("photo_path")
+        .or_else(|| args.get("input"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let photo_bytes_opt = if let Some(p) = raw_photo {
+        let resolved = resolve_readable_path_for_session(
+            &ctx.workspace_dir,
+            &ctx.hub_dir,
+            &ctx.data_dir,
+            &ctx.session_id,
+            p,
+            true,
+        )
+        .map_err(|e| {
+            ZStudioError::invalid_arg(
+                format!("`photo_path` rejected: {e}"),
+                "Use a valid relative workspace or `hub:` path to a PNG/JPEG/WebP/TIFF image.",
+            )
+        })?;
+        let bytes = tokio::fs::read(&resolved).await?;
+        let stem_hint = resolved
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("photo_pbr")
+            .to_string();
+        Some((bytes, stem_hint))
+    } else {
+        None
+    };
+
+    let graph_opt: Option<MaterialGraphSpec> = if let Some(g) = args.get("material_graph") {
+        let spec: MaterialGraphSpec = serde_json::from_value(g.clone()).map_err(|e| {
+            ZStudioError::invalid_arg(
+                format!("invalid `material_graph` spec: {e}"),
+                "Provide `{name, size, seed, nodes: [{id, op, ...}], outputs: {base_color, roughness, ...}}`.",
+            )
+        })?;
+        Some(spec)
+    } else {
+        None
+    };
+
+    let preset_opt = args
+        .get("material_preset")
+        .or_else(|| args.get("preset"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
+    let custom_name = args
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let delight_strength = args
+        .get("delight_strength")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.65) as f32;
+    let make_seamless = args
+        .get("make_seamless")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let normal_strength = args
+        .get("normal_strength")
+        .and_then(Value::as_f64)
+        .unwrap_or(4.5) as f32;
+
+    if graph_opt.is_none() && photo_bytes_opt.is_none() && preset_opt.is_none() {
+        return Err(ZStudioError::invalid_arg(
+            "`create_material` requires `material_preset`, `material_graph`, or `photo_path`",
+            format!(
+                "Pass `material_preset` (one of: {}), `material_graph`, `photo_path`, or `op: \"list_presets\"`.",
+                MATERIAL_PRESET_NAMES.join(", ")
+            ),
+        ));
+    }
+
+    let (source_kind, mat_name, map_w, map_h, exported_files, preview_png_opt) =
+        tokio::task::spawn_blocking(move || {
+            let (source_kind, baked) = if let Some(mut graph) = graph_opt {
+                if let Some(ref n) = custom_name {
+                    graph.name = n.clone();
+                }
+                if graph.size == 0 {
+                    graph.size = size;
+                }
+                let set = cook_material_graph(&graph, None)?;
+                ("material_graph", set)
+            } else if let Some((photo_bytes, photo_stem)) = photo_bytes_opt {
+                let lin = decode_image_linear_f32(&photo_bytes)?;
+                let name = custom_name.unwrap_or(photo_stem);
+                let set = extract_pbr_from_photo(
+                    &lin,
+                    &name,
+                    normal_strength,
+                    delight_strength,
+                    make_seamless,
+                )?;
+                ("photo_to_pbr", set)
+            } else {
+                let slug = preset_opt.as_deref().unwrap_or("brushed_steel");
+                let mut graph = compile_material_preset(slug, size, seed).ok_or_else(|| {
+                    ZStudioError::invalid_arg(
+                        format!("unknown `material_preset` `{slug}`"),
+                        format!("Valid presets: {}", MATERIAL_PRESET_NAMES.join(", ")),
+                    )
+                })?;
+                if let Some(ref n) = custom_name {
+                    graph.name = n.clone();
+                }
+                let set = cook_material_graph(&graph, None)?;
+                ("material_preset", set)
+            };
+
+            let files = pack_material_export_files(&baked, pack_preset, bit_depth_16)?;
+            let preview_png = if render_preview {
+                // Render a crisp 512x512 studio PBR sphere showcasing the cooked material!
+                let tmp_dir = std::env::temp_dir().join(format!(
+                    "zenko_mat_prev_{}_{}",
+                    std::process::id(),
+                    Utc::now().timestamp_nanos_opt().unwrap_or(0)
+                ));
+                let _ = std::fs::create_dir_all(&tmp_dir);
+                let base_p = tmp_dir.join("base.png");
+                let nrm_p = tmp_dir.join("nrm.png");
+                let orm_p = tmp_dir.join("orm.png");
+                let mut mat3d = Material3D::default();
+                if let Ok(b_png) = baked.base_color_with_opacity_texture().encode_png_bytes(true)
+                    && std::fs::write(&base_p, b_png).is_ok()
+                {
+                    mat3d.base_color_map_path = Some(base_p.display().to_string());
+                }
+                if let Ok(n_png) = baked.normal.encode_png(false, false)
+                    && std::fs::write(&nrm_p, n_png).is_ok()
+                {
+                    mat3d.normal_map_path = Some(nrm_p.display().to_string());
+                }
+                if let Ok(o_png) = baked.pack_gltf_orm_texture().encode_png_bytes(false)
+                    && std::fs::write(&orm_p, o_png).is_ok()
+                {
+                    mat3d.metallic_roughness_map_path = Some(orm_p.display().to_string());
+                    mat3d.ao_map_path = Some(orm_p.display().to_string());
+                }
+                let preview_scene = Scene3DSpec {
+                    objects: vec![Object3D {
+                        id: Some("material_sphere".into()),
+                        geometry: Some(Primitive3D::Sphere {
+                            radius: 1.0,
+                            segments: 48,
+                            rings: 32,
+                        }),
+                        material: mat3d,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                };
+                let png_res = render_scene3d_to_png(&preview_scene, 512, 512, 0.0, theme).ok();
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+                png_res.map(|(png, _)| png)
+            } else {
+                None
+            };
+
+            Ok::<_, ZStudioError>((
+                source_kind,
+                baked.name,
+                baked.map_width,
+                baked.map_height,
+                files,
+                preview_png,
+            ))
+        })
+        .await
+        .map_err(|e| ZStudioError::render(format!("material cook worker failed: {e}")))??;
+
+    let slug = sanitize_slug(&mat_name);
+    let base_dir_str = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| format!("hub:{HUB_SUBDIR_ZSTUDIO}/materials/{slug}"));
+    let out_dir = resolve_output_path(ctx, &base_dir_str)?;
+    tokio::fs::create_dir_all(&out_dir).await?;
+
+    let mut written_maps = Vec::with_capacity(exported_files.len());
+    for mf in &exported_files {
+        let map_path = out_dir.join(&mf.filename);
+        tokio::fs::write(&map_path, &mf.bytes).await?;
+        let display_rel = format_display_rel_path(
+            &map_path,
+            &ctx.workspace_dir,
+            &ctx.hub_dir,
+            &format!("{base_dir_str}/{}", mf.filename),
+        );
+        written_maps.push(json!({
+            "filename": mf.filename,
+            "usage": mf.usage,
+            "mime_type": mf.mime_type,
+            "path": display_rel,
+            "bytes": mf.bytes.len(),
+        }));
+    }
+
+    let mut preview_display: Option<String> = None;
+    let mut preview_vault_ref: Option<String> = None;
+    let mut preview_path_str: Option<String> = None;
+    let mut preview_bytes_len = 0usize;
+    let mut vision_attached = false;
+
+    if let Some(png_bytes) = preview_png_opt {
+        let prev_name = format!("{slug}_preview.png");
+        let prev_path = out_dir.join(&prev_name);
+        tokio::fs::write(&prev_path, &png_bytes).await?;
+        let display_rel = format_display_rel_path(
+            &prev_path,
+            &ctx.workspace_dir,
+            &ctx.hub_dir,
+            &format!("{base_dir_str}/{prev_name}"),
+        );
+        preview_bytes_len = png_bytes.len();
+        vision_attached =
+            attach_preview && preview_bytes_len > 0 && preview_bytes_len <= ZCRAFT_VISION_MAX_IMAGE_BYTES;
+        preview_path_str = Some(prev_path.display().to_string());
+        if display_rel.starts_with("hub:") {
+            preview_vault_ref = Some(display_rel.clone());
+        }
+        preview_display = Some(display_rel);
+    }
+
+    let payload = json!({
+        "success": true,
+        "action": "create_material",
+        "source": source_kind,
+        "name": mat_name,
+        "width": map_w,
+        "height": map_h,
+        "pack_preset": pack_preset,
+        "bit_depth_16": bit_depth_16,
+        "output_dir": format_display_rel_path(&out_dir, &ctx.workspace_dir, &ctx.hub_dir, &base_dir_str),
+        "preview": preview_display,
+        "maps": written_maps,
+    })
+    .to_string();
+
+    let mut out = ToolOutput::ok(payload);
+    if let Some(p_str) = preview_path_str {
+        out.metadata = Some(json!({
+            "path": p_str,
+            "hub_path": preview_vault_ref,
+            "bytes": preview_bytes_len,
+            "vision_attached": vision_attached,
+        }));
+    }
     Ok(out)
 }
 

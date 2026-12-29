@@ -2468,20 +2468,99 @@ fn apply_material_args(
     if let Some(c) = kw.get("attenuation").or_else(|| kw.get("attenuation_color")).and_then(DslVal::as_str) {
         mat.attenuation_color = Some(c.to_string());
     }
+    if let Some(v) = kw.get("atten_dist").or_else(|| kw.get("attenuation_distance")).and_then(DslVal::as_f32) {
+        mat.attenuation_distance = v;
+    }
     if let Some(v) = kw.get("sheen").and_then(DslVal::as_f32) {
         mat.sheen = v;
+    }
+    if let Some(v) = kw.get("sheen_rough").or_else(|| kw.get("sheen_roughness")).and_then(DslVal::as_f32) {
+        mat.sheen_roughness = v;
+    }
+    if let Some(c) = kw.get("sheen_color").and_then(DslVal::as_str) {
+        mat.sheen_color = Some(c.to_string());
     }
     if let Some(v) = kw.get("irid").or_else(|| kw.get("iridescence")).and_then(DslVal::as_f32) {
         mat.iridescence = v;
     }
+    if let Some(v) = kw.get("irid_ior").or_else(|| kw.get("iridescence_ior")).and_then(DslVal::as_f32) {
+        mat.iridescence_ior = v;
+    }
+    if let Some(v) = kw.get("irid_thickness").or_else(|| kw.get("iridescence_thickness_nm")).and_then(DslVal::as_f32) {
+        mat.iridescence_thickness_nm = v;
+    }
     if let Some(v) = kw.get("sss").or_else(|| kw.get("subsurface")).and_then(DslVal::as_f32) {
         mat.subsurface = v;
+    }
+    if let Some(c) = kw.get("sss_color").or_else(|| kw.get("subsurface_color")).and_then(DslVal::as_str) {
+        mat.subsurface_color = Some(c.to_string());
+    }
+    if let Some(v) = kw.get("rim").or_else(|| kw.get("rim_strength")).and_then(DslVal::as_f32) {
+        mat.rim_strength = v;
     }
     if let Some(v) = kw.get("bump").or_else(|| kw.get("bump_strength")).and_then(DslVal::as_f32) {
         mat.bump_strength = v;
     }
     if let Some(v) = kw.get("triplanar").and_then(DslVal::as_bool) {
         mat.triplanar = v;
+    }
+    if let Some(v) = kw.get("normal_scale").and_then(DslVal::as_f32) {
+        mat.normal_scale = v;
+    }
+    if let Some(v) = kw.get("height_scale").and_then(DslVal::as_f32) {
+        mat.height_scale = v;
+    }
+    if let Some(v) = kw.get("uv_scale") {
+        if let Some(s) = v.as_f32() {
+            mat.uv_transform.scale = [s, s];
+        } else if let DslVal::List(ref items) = *v
+            && items.len() >= 2
+            && let (Some(sx), Some(sy)) = (items[0].as_f32(), items[1].as_f32())
+        {
+            mat.uv_transform.scale = [sx, sy];
+        }
+    }
+    if let Some(v) = kw.get("uv_rot").or_else(|| kw.get("uv_rotation")).and_then(DslVal::as_f32) {
+        mat.uv_transform.rotation_deg = v;
+    }
+    if let Some(DslVal::List(items)) = kw.get("uv_offset")
+        && items.len() >= 2
+        && let (Some(ox), Some(oy)) = (items[0].as_f32(), items[1].as_f32())
+    {
+        mat.uv_transform.offset = [ox, oy];
+    }
+    if let Some(p) = kw.get("map_albedo").or_else(|| kw.get("base_color_map")).and_then(DslVal::as_str) {
+        mat.base_color_map_path = Some(p.to_string());
+    }
+    if let Some(p) = kw.get("map_normal").or_else(|| kw.get("normal_map")).and_then(DslVal::as_str) {
+        mat.normal_map_path = Some(p.to_string());
+    }
+    if let Some(p) = kw.get("map_mr").or_else(|| kw.get("metallic_roughness_map")).and_then(DslVal::as_str) {
+        mat.metallic_roughness_map_path = Some(p.to_string());
+    }
+    if let Some(p) = kw.get("map_rough").or_else(|| kw.get("roughness_map")).and_then(DslVal::as_str) {
+        mat.roughness_map_path = Some(p.to_string());
+    }
+    if let Some(p) = kw.get("map_metal").or_else(|| kw.get("metallic_map")).and_then(DslVal::as_str) {
+        mat.metallic_map_path = Some(p.to_string());
+    }
+    if let Some(p) = kw.get("map_ao").or_else(|| kw.get("ao_map")).and_then(DslVal::as_str) {
+        mat.ao_map_path = Some(p.to_string());
+    }
+    if let Some(p) = kw.get("map_height").or_else(|| kw.get("height_map")).and_then(DslVal::as_str) {
+        mat.height_map_path = Some(p.to_string());
+    }
+    if let Some(p) = kw.get("map_emissive").or_else(|| kw.get("emissive_map")).and_then(DslVal::as_str) {
+        mat.emissive_map_path = Some(p.to_string());
+    }
+    if let Some(p) = kw.get("preset").or_else(|| kw.get("mat_preset")).or_else(|| kw.get("material_preset")).and_then(DslVal::as_str) {
+        mat.material_preset = Some(p.to_string());
+    }
+    if let Some(v) = kw.get("mat_seed").or_else(|| kw.get("material_seed")).and_then(DslVal::as_f32) {
+        mat.material_seed = v.max(0.0) as u32;
+    }
+    if let Some(v) = kw.get("mat_size").or_else(|| kw.get("material_size")).and_then(DslVal::as_f32) {
+        mat.material_size = v.max(32.0) as u32;
     }
     if let Some(c) = kw.get("emissive").and_then(DslVal::as_str) {
         mat.emissive = Some(c.to_string());

@@ -561,13 +561,19 @@ fn pack_charts_maxrects(charts: &[UnwrappedChart]) -> (Vec<[f64; 2]>, f64) {
 }
 
 /// Unwraps any `RawMesh` into non-overlapping `[0, 1]^2` conformal LSCM UVs (splitting vertices
-/// cleanly along chart seams so texture seams never stretch!).
+/// cleanly along chart seams while preserving smooth interpolated vertex normals!).
 pub fn unwrap_lscm_in_place(mesh: &mut RawMesh) {
+    unwrap_lscm_with_angle(mesh, 45.0);
+}
+
+/// Unwraps any `RawMesh` into non-overlapping `[0, 1]^2` conformal LSCM UVs with configurable
+/// chart crease angle threshold (degrees), preserving original smooth per-corner vertex normals.
+pub fn unwrap_lscm_with_angle(mesh: &mut RawMesh, crease_angle_deg: f64) {
     if mesh.indices.is_empty() {
         return;
     }
     let poly = PolyMesh::from_raw_mesh(mesh);
-    let chart_lists = segment_charts(&poly, 45.0);
+    let chart_lists = segment_charts(&poly, crease_angle_deg.clamp(5.0, 179.0));
     if chart_lists.is_empty() {
         return;
     }
@@ -578,13 +584,56 @@ pub fn unwrap_lscm_in_place(mesh: &mut RawMesh) {
     let (placements, bin_size) = pack_charts_maxrects(&unwrapped);
     let inv_bin = 1.0 / bin_size.max(1e-6);
 
-    // Rebuild render vertices with crisp chart-seam UV splits + preserved outward normals
+    // Match each `poly.faces[fi]` monotonically back to original `mesh.indices` so smooth vertex
+    // normals are preserved verbatim (falling back to face normal only if degenerate/missing).
+    let mut orig_face_normals: Vec<[Vec3; 3]> = Vec::with_capacity(poly.faces.len());
+    let mut orig_cursor = 0usize;
+    let eps_sq = 1e-4_f32;
+    for (fi, f) in poly.faces.iter().enumerate() {
+        let fn_f = poly.face_normal(fi).to_f32();
+        let target = [
+            poly.positions[f.verts[0] as usize].to_f32(),
+            poly.positions[f.verts[1] as usize].to_f32(),
+            poly.positions[f.verts[2] as usize].to_f32(),
+        ];
+        let mut matched = None;
+        let scan_start = orig_cursor;
+        while orig_cursor < mesh.indices.len() {
+            let [ia, ib, ic] = mesh.indices[orig_cursor];
+            orig_cursor += 1;
+            let (Some(va), Some(vb), Some(vc)) = (
+                mesh.vertices.get(ia as usize),
+                mesh.vertices.get(ib as usize),
+                mesh.vertices.get(ic as usize),
+            ) else {
+                continue;
+            };
+            if va.pos.sub(target[0]).len_sq() <= eps_sq
+                && vb.pos.sub(target[1]).len_sq() <= eps_sq
+                && vc.pos.sub(target[2]).len_sq() <= eps_sq
+            {
+                let na = if va.normal.len_sq() > 1e-6 { va.normal.normalize() } else { fn_f };
+                let nb = if vb.normal.len_sq() > 1e-6 { vb.normal.normalize() } else { fn_f };
+                let nc = if vc.normal.len_sq() > 1e-6 { vc.normal.normalize() } else { fn_f };
+                matched = Some([na, nb, nc]);
+                break;
+            }
+        }
+        if let Some(norms) = matched {
+            orig_face_normals.push(norms);
+        } else {
+            orig_cursor = scan_start;
+            orig_face_normals.push([fn_f, fn_f, fn_f]);
+        }
+    }
+
+    // Rebuild render vertices with crisp chart-seam UV splits + preserved smooth vertex normals
     let mut out = RawMesh::default();
     for (ci, chart) in unwrapped.iter().enumerate() {
         let origin = placements[ci];
         for (ti, &fi) in chart.faces.iter().enumerate() {
             let f = &poly.faces[fi];
-            let fn_f = poly.face_normal(fi).to_f32();
+            let corner_normals = orig_face_normals[fi];
             let base = out.vertices.len() as u32;
             for k in 0..3 {
                 let gv = f.verts[k] as usize;
@@ -594,7 +643,7 @@ pub fn unwrap_lscm_in_place(mesh: &mut RawMesh) {
                 let v = ((raw_uv[1] - chart.uv_min[1]) + origin[1]) * inv_bin;
                 out.vertices.push(Vertex3D {
                     pos: poly.positions[gv].to_f32(),
-                    normal: fn_f,
+                    normal: corner_normals[k],
                     uv: Vec2::new(u.clamp(0.0, 1.0) as f32, v.clamp(0.0, 1.0) as f32),
                 });
             }

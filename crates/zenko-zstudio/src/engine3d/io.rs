@@ -11,6 +11,7 @@ use super::constants::{
     MAX_3D_MORPH_TARGETS, MAX_3D_TRIANGLES,
 };
 use super::geometry::{RawMesh, Vertex3D};
+use super::material_graph::bake_procedural_material_to_textures;
 use super::math::{Mat4, Vec2, Vec3};
 use super::pbr_extra::Texture2D;
 use super::rigging::{
@@ -18,7 +19,10 @@ use super::rigging::{
     MorphTarget3D, Skeleton3D, SkinVertexInfluence, TrackKeyframe3D, compute_skeleton_bind_matrices,
 };
 use super::uv_unwrap::compute_mikktspace_tangents;
-use super::{Easing3D, FlattenedScene3D, LoopMode3D, ProceduralTexture3D, ResolvedMaterial3D, Scene3DStats};
+use super::{
+    Easing3D, FlattenedScene3D, LoopMode3D, ProceduralTexture3D, ResolvedMaterial3D, Scene3DStats,
+    UvTransform2D,
+};
 use crate::error::{ZStudioError, ZStudioResult};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -82,11 +86,62 @@ pub(crate) fn write_full_scene_to_glb(
     let mut meshes = Vec::<Value>::new();
     let mut nodes = Vec::<Value>::new();
     let mut scene_nodes = Vec::<usize>::new();
+    let mut images = Vec::<Value>::new();
+    let mut gltf_textures = Vec::<Value>::new();
+    let mut gltf_samplers = Vec::<Value>::new();
+    let mut tex_dedup = std::collections::BTreeMap::<(usize, bool), usize>::new();
     let mut used_extensions = Vec::<&'static str>::new();
     let mut register_ext = |ext: &'static str| {
         if !used_extensions.contains(&ext) {
             used_extensions.push(ext);
         }
+    };
+
+    let embed_tex = |tex: &Arc<Texture2D>,
+                     is_srgb: bool,
+                     bin: &mut Vec<u8>,
+                     buffer_views: &mut Vec<Value>,
+                     images: &mut Vec<Value>,
+                     gltf_textures: &mut Vec<Value>,
+                     gltf_samplers: &mut Vec<Value>,
+                     tex_dedup: &mut std::collections::BTreeMap<(usize, bool), usize>|
+     -> Option<usize> {
+        let key = (Arc::as_ptr(tex) as usize, is_srgb);
+        if let Some(&idx) = tex_dedup.get(&key) {
+            return Some(idx);
+        }
+        let png_bytes = tex.encode_png_bytes(is_srgb).ok()?;
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+        let off = bin.len();
+        bin.extend_from_slice(&png_bytes);
+        let bv_idx = buffer_views.len();
+        buffer_views.push(json!({
+            "buffer": 0,
+            "byteOffset": off,
+            "byteLength": png_bytes.len()
+        }));
+        let img_idx = images.len();
+        images.push(json!({
+            "bufferView": bv_idx,
+            "mimeType": "image/png"
+        }));
+        if gltf_samplers.is_empty() {
+            gltf_samplers.push(json!({
+                "magFilter": 9729,
+                "minFilter": 9987,
+                "wrapS": 10497,
+                "wrapT": 10497
+            }));
+        }
+        let tex_idx = gltf_textures.len();
+        gltf_textures.push(json!({
+            "sampler": 0,
+            "source": img_idx
+        }));
+        tex_dedup.insert(key, tex_idx);
+        Some(tex_idx)
     };
 
     for (mi, mesh) in flattened.meshes.iter().enumerate() {
@@ -211,17 +266,139 @@ pub(crate) fn write_full_scene_to_glb(
 
         let mat_idx = materials.len();
         let m = &mesh.material;
-        let bc = m.base_color.clamp01();
+        let auto_baked = m.base_color_map.is_none()
+            && m.normal_map.is_none()
+            && m.metallic_roughness_map.is_none()
+            && m.texture != ProceduralTexture3D::None;
+        let (eff_base_map, eff_mr_map, eff_ao_map, eff_nrm_map) = if auto_baked {
+            let (b_base, b_orm, b_nrm) = bake_procedural_material_to_textures(m, 256);
+            (
+                Some(b_base),
+                Some(Arc::clone(&b_orm)),
+                Some(b_orm),
+                Some(b_nrm),
+            )
+        } else {
+            (
+                m.base_color_map.clone(),
+                m.metallic_roughness_map.clone(),
+                m.ao_map.clone(),
+                m.normal_map.clone(),
+            )
+        };
+        let eff_em_map = m.emissive_map.clone();
+
+        let (bc_factor, met_factor, rough_factor) = if auto_baked {
+            ([1.0_f32, 1.0, 1.0, 1.0], 1.0_f32, 1.0_f32)
+        } else {
+            let bc = m.base_color.clamp01();
+            ([bc.x, bc.y, bc.z, m.opacity], m.metallic, m.roughness)
+        };
         let em = m.emissive.clamp01();
+        let mut pbr_mr = json!({
+            "baseColorFactor": bc_factor,
+            "metallicFactor": met_factor,
+            "roughnessFactor": rough_factor
+        });
+        let uv_xf = m.uv_transform;
+        let has_uv_xf = !uv_xf.is_identity();
+        let make_tex_info = |tex_idx: usize, register_ext: &mut dyn FnMut(&'static str)| -> Value {
+            let mut obj = json!({ "index": tex_idx });
+            if has_uv_xf {
+                register_ext("KHR_texture_transform");
+                obj["extensions"] = json!({
+                    "KHR_texture_transform": {
+                        "offset": uv_xf.offset,
+                        "scale": uv_xf.scale,
+                        "rotation": uv_xf.rotation_deg.to_radians()
+                    }
+                });
+            }
+            obj
+        };
+        if let Some(ref tex) = eff_base_map
+            && let Some(ti) = embed_tex(
+                tex,
+                true,
+                &mut bin,
+                &mut buffer_views,
+                &mut images,
+                &mut gltf_textures,
+                &mut gltf_samplers,
+                &mut tex_dedup,
+            )
+        {
+            pbr_mr["baseColorTexture"] = make_tex_info(ti, &mut register_ext);
+        }
+        if let Some(ref tex) = eff_mr_map
+            && let Some(ti) = embed_tex(
+                tex,
+                false,
+                &mut bin,
+                &mut buffer_views,
+                &mut images,
+                &mut gltf_textures,
+                &mut gltf_samplers,
+                &mut tex_dedup,
+            )
+        {
+            pbr_mr["metallicRoughnessTexture"] = make_tex_info(ti, &mut register_ext);
+        }
+
         let mut mat_json = json!({
             "name": format!("mat_{mi}"),
-            "pbrMetallicRoughness": {
-                "baseColorFactor": [bc.x, bc.y, bc.z, m.opacity],
-                "metallicFactor": m.metallic,
-                "roughnessFactor": m.roughness
-            },
+            "pbrMetallicRoughness": pbr_mr,
             "doubleSided": m.double_sided
         });
+        if let Some(ref tex) = eff_nrm_map
+            && let Some(ti) = embed_tex(
+                tex,
+                false,
+                &mut bin,
+                &mut buffer_views,
+                &mut images,
+                &mut gltf_textures,
+                &mut gltf_samplers,
+                &mut tex_dedup,
+            )
+        {
+            let mut info = make_tex_info(ti, &mut register_ext);
+            if (m.normal_scale - 1.0).abs() > 1e-3 {
+                info["scale"] = json!(m.normal_scale);
+            }
+            mat_json["normalTexture"] = info;
+        }
+        if let Some(ref tex) = eff_ao_map
+            && let Some(ti) = embed_tex(
+                tex,
+                false,
+                &mut bin,
+                &mut buffer_views,
+                &mut images,
+                &mut gltf_textures,
+                &mut gltf_samplers,
+                &mut tex_dedup,
+            )
+        {
+            mat_json["occlusionTexture"] = make_tex_info(ti, &mut register_ext);
+        }
+        if let Some(ref tex) = eff_em_map
+            && let Some(ti) = embed_tex(
+                tex,
+                true,
+                &mut bin,
+                &mut buffer_views,
+                &mut images,
+                &mut gltf_textures,
+                &mut gltf_samplers,
+                &mut tex_dedup,
+            )
+        {
+            mat_json["emissiveTexture"] = make_tex_info(ti, &mut register_ext);
+            if em.len_sq() <= 1e-6 {
+                mat_json["emissiveFactor"] = json!([1.0, 1.0, 1.0]);
+            }
+        }
         if let Some(cutoff) = m.alpha_cutoff {
             mat_json["alphaMode"] = json!("MASK");
             mat_json["alphaCutoff"] = json!(cutoff);
@@ -774,6 +951,11 @@ pub(crate) fn write_full_scene_to_glb(
         "bufferViews": buffer_views,
         "buffers": [{ "byteLength": bin.len() }]
     });
+    if !images.is_empty() {
+        gltf_json["images"] = json!(images);
+        gltf_json["textures"] = json!(gltf_textures);
+        gltf_json["samplers"] = json!(gltf_samplers);
+    }
     if !skins.is_empty() {
         gltf_json["skins"] = json!(skins);
     }
@@ -830,6 +1012,64 @@ pub fn write_scene_to_obj(flattened: &FlattenedScene3D) -> (String, Scene3DStats
     }
 
     (out, flattened.stats())
+}
+
+/// Exports a Wavefront `.obj` paired with a PBR-extended `.mtl` material library
+/// (`Kd`, `Ke`, `d`, `Ni`, `Pr`, `Pm`, `Pc`, `Pcr`, `Ps`, `aniso`, `anisor`).
+pub fn write_scene_to_obj_with_mtl(
+    flattened: &FlattenedScene3D,
+    mtl_filename: &str,
+) -> (String, String, Scene3DStats) {
+    let mut obj = format!("# Zenko ZStudio 3D Engine (.obj)\nmtllib {mtl_filename}\n");
+    let mut mtl = String::from("# Zenko ZStudio 3D PBR Material Library (.mtl)\n");
+    let mut v_offset = 1u32;
+
+    for (mi, mesh) in flattened.meshes.iter().enumerate() {
+        let mat_name = format!("mat_{mi}");
+        let m = &mesh.material;
+        let bc = m.base_color.clamp01();
+        let em = m.emissive.clamp01();
+        let _ = writeln!(mtl, "\nnewmtl {mat_name}");
+        let _ = writeln!(mtl, "Kd {:.5} {:.5} {:.5}", bc.x, bc.y, bc.z);
+        let _ = writeln!(mtl, "Ke {:.5} {:.5} {:.5}", em.x, em.y, em.z);
+        let _ = writeln!(mtl, "d {:.5}", m.opacity.clamp(0.0, 1.0));
+        let _ = writeln!(mtl, "Ni {:.5}", m.ior.clamp(1.0, 2.6));
+        let _ = writeln!(mtl, "Pr {:.5}", m.roughness.clamp(0.04, 1.0));
+        let _ = writeln!(mtl, "Pm {:.5}", m.metallic.clamp(0.0, 1.0));
+        let _ = writeln!(mtl, "Pc {:.5}", m.clearcoat.clamp(0.0, 1.0));
+        let _ = writeln!(mtl, "Pcr {:.5}", m.clearcoat_roughness.clamp(0.02, 1.0));
+        let _ = writeln!(mtl, "Ps {:.5}", m.sheen.clamp(0.0, 1.0));
+        if m.anisotropy.abs() > 1e-3 {
+            let _ = writeln!(mtl, "aniso {:.5}", m.anisotropy.abs());
+            let _ = writeln!(
+                mtl,
+                "anisor {:.5}",
+                (m.anisotropy_rotation_rad / std::f32::consts::TAU).rem_euclid(1.0)
+            );
+        }
+        let _ = writeln!(mtl, "illum {}", if m.transmission > 0.05 { 7 } else { 2 });
+
+        let _ = writeln!(obj, "o {}", mesh.name);
+        let _ = writeln!(obj, "usemtl {mat_name}");
+        for v in &mesh.vertices {
+            let _ = writeln!(obj, "v {:.6} {:.6} {:.6}", v.pos.x, v.pos.y, v.pos.z);
+        }
+        for v in &mesh.vertices {
+            let _ = writeln!(obj, "vt {:.6} {:.6}", v.uv.x, v.uv.y);
+        }
+        for v in &mesh.vertices {
+            let _ = writeln!(obj, "vn {:.6} {:.6} {:.6}", v.normal.x, v.normal.y, v.normal.z);
+        }
+        for &[a, b, c] in &mesh.indices {
+            let ia = v_offset + a;
+            let ib = v_offset + b;
+            let ic = v_offset + c;
+            let _ = writeln!(obj, "f {ia}/{ia}/{ia} {ib}/{ib}/{ib} {ic}/{ic}/{ic}");
+        }
+        v_offset += mesh.vertices.len() as u32;
+    }
+
+    (obj, mtl, flattened.stats())
 }
 
 pub fn write_scene_to_stl(flattened: &FlattenedScene3D) -> (Vec<u8>, Scene3DStats) {
@@ -1104,6 +1344,46 @@ fn parse_gltf_material(
         tex_cache,
     );
 
+    let parse_khr_uv_xf = |tex_info: &Value| -> Option<UvTransform2D> {
+        let xf = tex_info["extensions"]["KHR_texture_transform"].as_object()?;
+        let offset = xf
+            .get("offset")
+            .and_then(Value::as_array)
+            .filter(|a| a.len() >= 2)
+            .map(|a| {
+                [
+                    a[0].as_f64().unwrap_or(0.0) as f32,
+                    a[1].as_f64().unwrap_or(0.0) as f32,
+                ]
+            })
+            .unwrap_or([0.0, 0.0]);
+        let scale = xf
+            .get("scale")
+            .and_then(Value::as_array)
+            .filter(|a| a.len() >= 2)
+            .map(|a| {
+                [
+                    a[0].as_f64().unwrap_or(1.0) as f32,
+                    a[1].as_f64().unwrap_or(1.0) as f32,
+                ]
+            })
+            .unwrap_or([1.0, 1.0]);
+        let rotation_deg = xf
+            .get("rotation")
+            .and_then(Value::as_f64)
+            .map(|r| (r as f32).to_degrees())
+            .unwrap_or(0.0);
+        Some(UvTransform2D {
+            offset,
+            scale,
+            rotation_deg,
+        })
+    };
+    let uv_transform = parse_khr_uv_xf(&pbr["baseColorTexture"])
+        .or_else(|| parse_khr_uv_xf(&mat["normalTexture"]))
+        .or_else(|| parse_khr_uv_xf(&pbr["metallicRoughnessTexture"]))
+        .unwrap_or_default();
+
     ResolvedMaterial3D {
         base_color,
         secondary_color: base_color.scale(0.55),
@@ -1147,6 +1427,9 @@ fn parse_gltf_material(
         metallic_roughness_map,
         emissive_map,
         ao_map,
+        height_map: None,
+        height_scale: 0.04,
+        uv_transform,
     }
 }
 

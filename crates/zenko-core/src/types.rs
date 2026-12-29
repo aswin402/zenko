@@ -10785,6 +10785,7 @@ pub const ZSTUDIO_ACTIONS: &[&str] = &[
     "list_recipes",
     "create_image",
     "create_3d",
+    "create_material",
     "edit_image",
     "patch_project",
     "create_svg",
@@ -10816,6 +10817,7 @@ pub enum ZStudioAction {
     ListRecipes,
     CreateImage,
     Create3d,
+    CreateMaterial,
     EditImage,
     PatchProject,
     CreateSvg,
@@ -10849,6 +10851,8 @@ impl ZStudioAction {
             "create_3d" | "render_3d" | "3d" | "model_3d" | "cad" | "sculta" | "export_3d" => {
                 Some(Self::Create3d)
             }
+            "create_material" | "material" | "pbr_material" | "texture_gen" | "photo_to_pbr"
+            | "material_graph" => Some(Self::CreateMaterial),
             "edit_image" | "photo_edit" | "filter_image" | "grade_image" | "retouch" => {
                 Some(Self::EditImage)
             }
@@ -10901,6 +10905,7 @@ impl ZStudioAction {
             Self::ListRecipes => "list_recipes",
             Self::CreateImage => "create_image",
             Self::Create3d => "create_3d",
+            Self::CreateMaterial => "create_material",
             Self::EditImage => "edit_image",
             Self::PatchProject => "patch_project",
             Self::CreateSvg => "create_svg",
@@ -10935,6 +10940,7 @@ impl ZStudioAction {
             | Self::AnalyzeReference => false,
             Self::CreateImage
             | Self::Create3d
+            | Self::CreateMaterial
             | Self::EditImage
             | Self::PatchProject
             | Self::CreateSvg
@@ -10968,6 +10974,15 @@ pub fn is_zstudio_args_mutating(args: &serde_json::Value) -> bool {
     if matches!(action, ZStudioAction::PatchProject)
         && let Some(op) = args.get("op").and_then(serde_json::Value::as_str)
         && matches!(op.trim().to_ascii_lowercase().as_str(), "list" | "inspect")
+    {
+        return false;
+    }
+    if matches!(action, ZStudioAction::CreateMaterial)
+        && let Some(op) = args.get("op").and_then(serde_json::Value::as_str)
+        && matches!(
+            op.trim().to_ascii_lowercase().as_str(),
+            "list" | "list_presets" | "presets"
+        )
     {
         return false;
     }

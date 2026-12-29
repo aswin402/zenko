@@ -12,6 +12,7 @@ use super::constants::{BVH_LEAF_MAX_TRIS, BVH_SAH_BINS, RAY_EPSILON};
 use super::geometry::RawMesh;
 use super::math::{Vec2, Vec3, build_onb, halton, hash_pixel_seed};
 use super::scene_extras::{ClippingPlane3D, point_clipped_by_planes};
+use super::uv_unwrap::compute_mikktspace_tangents;
 use super::WorldMesh;
 use std::f32::consts::TAU;
 
@@ -32,6 +33,9 @@ pub struct BvhTri {
     pub n0: Vec3,
     pub n1: Vec3,
     pub n2: Vec3,
+    pub t0: [f32; 4],
+    pub t1: [f32; 4],
+    pub t2: [f32; 4],
     pub uv0: Vec2,
     pub uv1: Vec2,
     pub uv2: Vec2,
@@ -48,6 +52,7 @@ pub struct RayHit {
     pub mesh_idx: usize,
     pub world_pos: Vec3,
     pub world_normal: Vec3,
+    pub tangent: [f32; 4],
     pub uv: Vec2,
     pub front_facing: bool,
 }
@@ -319,10 +324,14 @@ impl SceneBvh {
             } else {
                 Vec3::ZERO
             };
+            let tangents = compute_mikktspace_tangents(&mesh.vertices, &mesh.indices);
             for &[i0, i1, i2] in &mesh.indices {
                 let v0 = mesh.vertices[i0 as usize];
                 let v1 = mesh.vertices[i1 as usize];
                 let v2 = mesh.vertices[i2 as usize];
+                let t0 = tangents.get(i0 as usize).copied().unwrap_or([1.0, 0.0, 0.0, 1.0]);
+                let t1 = tangents.get(i1 as usize).copied().unwrap_or([1.0, 0.0, 0.0, 1.0]);
+                let t2 = tangents.get(i2 as usize).copied().unwrap_or([1.0, 0.0, 0.0, 1.0]);
                 let e1 = v1.pos.sub(v0.pos);
                 let e2 = v2.pos.sub(v0.pos);
                 let face_n = e1.cross(e2).normalize();
@@ -333,6 +342,9 @@ impl SceneBvh {
                     n0: if mesh.material.flat_shading { face_n } else { v0.normal },
                     n1: if mesh.material.flat_shading { face_n } else { v1.normal },
                     n2: if mesh.material.flat_shading { face_n } else { v2.normal },
+                    t0,
+                    t1,
+                    t2,
                     uv0: v0.uv,
                     uv1: v1.uv,
                     uv2: v2.uv,
@@ -493,11 +505,25 @@ impl SceneBvh {
             tri.uv0.x * w + tri.uv1.x * u + tri.uv2.x * v,
             tri.uv0.y * w + tri.uv1.y * u + tri.uv2.y * v,
         );
+        let tan_v = Vec3::new(
+            tri.t0[0] * w + tri.t1[0] * u + tri.t2[0] * v,
+            tri.t0[1] * w + tri.t1[1] * u + tri.t2[1] * v,
+            tri.t0[2] * w + tri.t1[2] * u + tri.t2[2] * v,
+        );
+        let tan_ortho = tan_v.sub(world_normal.scale(world_normal.dot(tan_v)));
+        let tangent = if tan_ortho.len_sq() > 1e-6 {
+            let tn = tan_ortho.normalize();
+            [tn.x, tn.y, tn.z, if tri.t0[3] < 0.0 { -1.0 } else { 1.0 }]
+        } else {
+            let (t_fb, _) = build_onb(world_normal);
+            [t_fb.x, t_fb.y, t_fb.z, 1.0]
+        };
         Some(RayHit {
             t: best_t,
             mesh_idx: tri.mesh_idx as usize,
             world_pos,
             world_normal,
+            tangent,
             uv,
             front_facing,
         })
@@ -669,6 +695,9 @@ impl MeshBvh {
                 n0: fnrm,
                 n1: fnrm,
                 n2: fnrm,
+                t0: [1.0, 0.0, 0.0, 1.0],
+                t1: [1.0, 0.0, 0.0, 1.0],
+                t2: [1.0, 0.0, 0.0, 1.0],
                 uv0: v0.uv,
                 uv1: v1.uv,
                 uv2: v2.uv,

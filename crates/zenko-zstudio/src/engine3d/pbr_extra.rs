@@ -7,11 +7,37 @@
 
 use super::constants::MAX_TEXTURE2D_DIM;
 use super::environment::DfgLut;
+use super::material_graph::{NormalCombineMode, combine_tangent_normals};
 use super::math::{Vec2, Vec3, build_onb, srgb_u8_to_linear};
-use super::{ProceduralTexture3D, ResolvedMaterial3D};
+use super::{ProceduralTexture3D, ResolvedMaterial3D, UvTransform2D};
+use crate::darkroom::linear_to_srgb;
+use crate::error::ZStudioResult;
 use crate::motion::noise_3d;
-use crate::photo_ops::decode_image_rgba;
+use crate::photo_ops::{RgbaImage, decode_image_rgba};
+use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
+
+/// 2D texture coordinate wrapping mode (glTF 2.0 `sampler.wrapS` / `wrapT`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextureWrapMode {
+    #[default]
+    Repeat,
+    ClampToEdge,
+    MirroredRepeat,
+}
+
+#[inline]
+fn apply_wrap_coord(c: f32, mode: TextureWrapMode) -> f32 {
+    match mode {
+        TextureWrapMode::Repeat => c.rem_euclid(1.0),
+        TextureWrapMode::ClampToEdge => c.clamp(0.0, 1.0),
+        TextureWrapMode::MirroredRepeat => {
+            let m = c.rem_euclid(2.0);
+            if m <= 1.0 { m } else { 2.0 - m }
+        }
+    }
+}
 
 // ============================================================================
 // Decoded 2D Texture Map (`Texture2D`) for Embedded `.glb` PBR Maps
@@ -66,14 +92,43 @@ impl Texture2D {
     /// Bilinear repeat-wrapping sample at UV `(u, v)`.
     #[inline]
     pub fn sample_bilinear(&self, uv: Vec2) -> [f32; 4] {
-        let u = uv.x.rem_euclid(1.0);
-        let v = uv.y.rem_euclid(1.0);
+        self.sample_bilinear_wrapped(uv, TextureWrapMode::Repeat, TextureWrapMode::Repeat)
+    }
+
+    /// Bilinear sample with configurable glTF 2.0 wrap modes (`Repeat` / `ClampToEdge` / `MirroredRepeat`).
+    #[inline]
+    pub fn sample_bilinear_wrapped(
+        &self,
+        uv: Vec2,
+        wrap_u: TextureWrapMode,
+        wrap_v: TextureWrapMode,
+    ) -> [f32; 4] {
+        let u = apply_wrap_coord(uv.x, wrap_u);
+        let v = apply_wrap_coord(uv.y, wrap_v);
         let fx = u * (self.width as f32) - 0.5;
         let fy = v * (self.height as f32) - 0.5;
-        let x0 = (fx.floor() as i32).rem_euclid(self.width as i32) as usize;
-        let y0 = (fy.floor() as i32).rem_euclid(self.height as i32) as usize;
-        let x1 = (x0 + 1) % self.width;
-        let y1 = (y0 + 1) % self.height;
+        let (x0, x1) = match wrap_u {
+            TextureWrapMode::ClampToEdge => {
+                let i0 = (fx.floor() as i32).clamp(0, self.width as i32 - 1) as usize;
+                let i1 = (i0 + 1).min(self.width - 1);
+                (i0, i1)
+            }
+            _ => {
+                let i0 = (fx.floor() as i32).rem_euclid(self.width as i32) as usize;
+                (i0, (i0 + 1) % self.width)
+            }
+        };
+        let (y0, y1) = match wrap_v {
+            TextureWrapMode::ClampToEdge => {
+                let i0 = (fy.floor() as i32).clamp(0, self.height as i32 - 1) as usize;
+                let i1 = (i0 + 1).min(self.height - 1);
+                (i0, i1)
+            }
+            _ => {
+                let i0 = (fy.floor() as i32).rem_euclid(self.height as i32) as usize;
+                (i0, (i0 + 1) % self.height)
+            }
+        };
         let tx = fx - fx.floor();
         let ty = fy - fy.floor();
         let c00 = self.pixels[y0 * self.width + x0];
@@ -87,6 +142,46 @@ impl Texture2D {
             out[k] = top + (bot - top) * ty;
         }
         out
+    }
+
+    /// Smooth power-4 triplanar projection sampling for arbitrary 2D PBR maps (zero UV seams!).
+    #[inline]
+    pub fn sample_triplanar_bilinear(
+        &self,
+        wp: Vec3,
+        normal: Vec3,
+        scale: f32,
+        uv_xf: UvTransform2D,
+    ) -> [f32; 4] {
+        let an = normal.abs();
+        let wx = an.x.powi(4);
+        let wy = an.y.powi(4);
+        let wz = an.z.powi(4);
+        let inv = 1.0 / (wx + wy + wz).max(1e-5);
+        let s = scale.max(0.05) * 0.5;
+        let sx = self.sample_bilinear(uv_xf.apply(Vec2::new(wp.z * s, wp.y * s)));
+        let sy = self.sample_bilinear(uv_xf.apply(Vec2::new(wp.x * s, wp.z * s)));
+        let sz = self.sample_bilinear(uv_xf.apply(Vec2::new(wp.x * s, wp.y * s)));
+        let mut out = [0.0_f32; 4];
+        for k in 0..4 {
+            out[k] = (sx[k] * wx + sy[k] * wy + sz[k] * wz) * inv;
+        }
+        out
+    }
+
+    /// Encodes this `Texture2D` to compact PNG bytes (sRGB for color/emissive, linear for data maps).
+    pub fn encode_png_bytes(&self, is_srgb: bool) -> ZStudioResult<Vec<u8>> {
+        let mut rgba = vec![0u8; self.width * self.height * 4];
+        for (i, p) in self.pixels.iter().enumerate() {
+            let o = i * 4;
+            for k in 0..3 {
+                let c = p[k].clamp(0.0, 1.0);
+                let v = if is_srgb { linear_to_srgb(c) } else { c };
+                rgba[o + k] = (v * 255.0 + 0.5) as u8;
+            }
+            rgba[o + 3] = (p[3].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        }
+        RgbaImage::from_raw(self.width as u32, self.height as u32, rgba)?.encode_png()
     }
 }
 
@@ -251,8 +346,145 @@ fn eval_2d_pattern(
     }
 }
 
+#[inline]
+fn eval_2d_pattern_height(tex: ProceduralTexture3D, uv: Vec2, sc: f32) -> f32 {
+    match tex {
+        ProceduralTexture3D::Brick => {
+            let row_f = uv.y * sc * 2.0;
+            let row_i = row_f.floor() as i32;
+            let stagger = if row_i & 1 == 0 { 0.0 } else { 0.5 };
+            let fx = (uv.x * sc + stagger).rem_euclid(1.0);
+            let fy = row_f.rem_euclid(1.0);
+            let dx = fx.min(1.0 - fx);
+            let dy = fy.min(1.0 - fy);
+            let bx = ((dx - 0.05) / 0.035).clamp(0.0, 1.0);
+            let by = ((dy - 0.09) / 0.05).clamp(0.0, 1.0);
+            bx.min(by)
+        }
+        ProceduralTexture3D::Checker => {
+            let fx = (uv.x * sc).rem_euclid(1.0);
+            let fy = (uv.y * sc).rem_euclid(1.0);
+            let edge = fx.min(1.0 - fx).min(fy.min(1.0 - fy));
+            let cx = (uv.x * sc).floor() as i32;
+            let cy = (uv.y * sc).floor() as i32;
+            let base = if (cx + cy) & 1 == 0 { 0.75 } else { 0.25 };
+            base * (0.7 + 0.3 * (edge / 0.06).clamp(0.0, 1.0))
+        }
+        ProceduralTexture3D::Carbon => {
+            let wx = (uv.x * sc * 4.0).floor() as i32;
+            let wy = (uv.y * sc * 4.0).floor() as i32;
+            let fx = (uv.x * sc * 4.0).rem_euclid(1.0);
+            let fy = (uv.y * sc * 4.0).rem_euclid(1.0);
+            let weave = ((wx + wy * 2) & 3) < 2;
+            let dome = if weave {
+                (fx * PI).sin() * 0.7 + (fy * PI).sin() * 0.3
+            } else {
+                (fy * PI).sin() * 0.7 + (fx * PI).sin() * 0.3
+            };
+            0.25 + 0.75 * dome.clamp(0.0, 1.0)
+        }
+        ProceduralTexture3D::Dots => {
+            let fx = (uv.x * sc).rem_euclid(1.0) - 0.5;
+            let fy = (uv.y * sc).rem_euclid(1.0) - 0.5;
+            let r = (fx * fx + fy * fy).sqrt();
+            (1.0 - (r / 0.30)).clamp(0.0, 1.0)
+        }
+        ProceduralTexture3D::Fabric => {
+            let u = uv.x * sc * 10.0;
+            let v = uv.y * sc * 10.0;
+            let warp = (u * PI).sin().abs();
+            let weft = (v * PI).sin().abs();
+            let over = (((u.floor() as i32) + (v.floor() as i32)) & 1) == 0;
+            if over {
+                warp * 0.75 + weft * 0.25
+            } else {
+                weft * 0.75 + warp * 0.25
+            }
+        }
+        _ => 0.5,
+    }
+}
+
+#[inline]
+fn eval_procedural_height(
+    mat: &ResolvedMaterial3D,
+    wp: Vec3,
+    normal: Vec3,
+    uv: Vec2,
+) -> f32 {
+    let sc = mat.texture_scale;
+    match mat.texture {
+        ProceduralTexture3D::Checker
+        | ProceduralTexture3D::Carbon
+        | ProceduralTexture3D::Dots
+        | ProceduralTexture3D::Brick
+        | ProceduralTexture3D::Fabric => {
+            if mat.triplanar {
+                let an = normal.abs();
+                let wx = an.x.powi(4);
+                let wy = an.y.powi(4);
+                let wz = an.z.powi(4);
+                let inv = 1.0 / (wx + wy + wz).max(1e-5);
+                let hx = eval_2d_pattern_height(mat.texture, Vec2::new(wp.z, wp.y), sc);
+                let hy = eval_2d_pattern_height(mat.texture, Vec2::new(wp.x, wp.z), sc);
+                let hz = eval_2d_pattern_height(mat.texture, Vec2::new(wp.x, wp.y), sc);
+                (hx * wx + hy * wy + hz * wz) * inv
+            } else {
+                eval_2d_pattern_height(mat.texture, uv, sc)
+            }
+        }
+        ProceduralTexture3D::Grid => {
+            let gx = (wp.x * sc * 0.5).rem_euclid(1.0);
+            let gz = (wp.z * sc * 0.5).rem_euclid(1.0);
+            let edge = gx.min(1.0 - gx).min(gz.min(1.0 - gz));
+            (edge / 0.045).clamp(0.0, 1.0)
+        }
+        ProceduralTexture3D::BrushedMetal => {
+            0.5 + 0.5
+                * noise_3d(
+                    17,
+                    f64::from(wp.x * sc * 6.0),
+                    f64::from(wp.y * sc * 0.8),
+                    f64::from(wp.z * sc * 6.0),
+                ) as f32
+        }
+        ProceduralTexture3D::Marble => {
+            let n = fbm_3d(31, f64::from(wp.x * sc), f64::from(wp.y * sc), f64::from(wp.z * sc));
+            ((wp.x * sc * 2.5 + n * 5.0).sin() * 0.5 + 0.5).powf(2.4)
+        }
+        ProceduralTexture3D::Wood => {
+            let r = (wp.x * wp.x + wp.z * wp.z).sqrt() * sc * 2.0;
+            let n = fbm_3d(
+                53,
+                f64::from(wp.x * sc),
+                f64::from(wp.y * sc * 0.4),
+                f64::from(wp.z * sc),
+            );
+            ((r + n * 1.8).sin() * 0.5 + 0.5).powf(1.5)
+        }
+        ProceduralTexture3D::FbmNoise => {
+            fbm_3d(97, f64::from(wp.x * sc), f64::from(wp.y * sc), f64::from(wp.z * sc))
+        }
+        ProceduralTexture3D::Voronoi => {
+            let (_, edge) = voronoi_3d(wp.scale(sc));
+            (edge * 4.5).clamp(0.0, 1.0)
+        }
+        ProceduralTexture3D::None => {
+            let freq = f64::from(sc * 3.5);
+            0.5 + 0.5
+                * noise_3d(
+                    79,
+                    f64::from(wp.x) * freq,
+                    f64::from(wp.y) * freq,
+                    f64::from(wp.z) * freq,
+                ) as f32
+        }
+    }
+}
+
 /// Samples procedural textures (with smooth pow-4 triplanar blending when `mat.triplanar` is true)
-/// AND optional decoded `.glb` 2D image maps (`base_color`, `metallic_roughness`, `normal`, `ao`, `emissive`).
+/// AND optional decoded `.glb`/external/cooked 2D PBR maps (`base_color`, `metallic_roughness`,
+/// `normal`, `ao`, `emissive`, `height`) honoring `KHR_texture_transform`.
 /// Returns `(albedo, metallic, roughness, alpha_tex, ao_tex, emissive_tex, shaded_normal)`.
 #[allow(clippy::type_complexity)]
 pub fn sample_material_surface(
@@ -263,6 +495,7 @@ pub fn sample_material_surface(
     uv: Vec2,
 ) -> (Vec3, f32, f32, f32, f32, Vec3, Vec3) {
     let sc = mat.texture_scale;
+    let xuv = mat.uv_transform.apply(uv);
     let is_2d_pattern = matches!(
         mat.texture,
         ProceduralTexture3D::Checker
@@ -312,7 +545,7 @@ pub fn sample_material_surface(
     } else if is_2d_pattern {
         eval_2d_pattern(
             mat.texture,
-            uv,
+            xuv,
             sc,
             mat.base_color,
             mat.secondary_color,
@@ -396,23 +629,31 @@ pub fn sample_material_surface(
     let mut ao_tex = 1.0_f32;
     let mut emissive = mat.emissive;
 
-    // Sample optional embedded glTF 2.0 2D image textures
+    let sample_2d = |tex: &Texture2D| -> [f32; 4] {
+        if mat.triplanar {
+            tex.sample_triplanar_bilinear(wp, normal, sc, mat.uv_transform)
+        } else {
+            tex.sample_bilinear(xuv)
+        }
+    };
+
+    // Sample optional 2D image textures (UV or seamless triplanar)
     if let Some(ref map) = mat.base_color_map {
-        let t = map.sample_bilinear(uv);
+        let t = sample_2d(map);
         albedo = albedo.mul(Vec3::new(t[0], t[1], t[2]));
         alpha_tex = t[3];
     }
     if let Some(ref mr_map) = mat.metallic_roughness_map {
-        let t = mr_map.sample_bilinear(uv);
+        let t = sample_2d(mr_map);
         // glTF 2.0 convention: G = roughness, B = metallic
         rough = (rough * t[1]).clamp(0.04, 1.0);
         metallic = (metallic * t[2]).clamp(0.0, 1.0);
     }
     if let Some(ref ao_map) = mat.ao_map {
-        ao_tex = ao_map.sample_bilinear(uv)[0].clamp(0.0, 1.0);
+        ao_tex = sample_2d(ao_map)[0].clamp(0.0, 1.0);
     }
     if let Some(ref em_map) = mat.emissive_map {
-        let t = em_map.sample_bilinear(uv);
+        let t = sample_2d(em_map);
         let e_mul = if emissive.len_sq() > 1e-6 {
             emissive
         } else {
@@ -421,27 +662,99 @@ pub fn sample_material_surface(
         emissive = e_mul.mul(Vec3::new(t[0], t[1], t[2]));
     }
 
-    // Apply tangent-space normal map first, then optional procedural bump gradient
-    let mut shaded_n = if let Some(ref nmap) = mat.normal_map {
-        let n_rgb = nmap.sample_bilinear(uv);
-        apply_tangent_normal_map(normal, tangent4, n_rgb, mat.normal_scale)
-    } else {
-        normal
+    // Apply tangent-space normal map + optional RNM-blended height-map micro-relief
+    let height_tangent_rgb = mat.height_map.as_ref().and_then(|hmap| {
+        if mat.height_scale <= 1e-4 {
+            return None;
+        }
+        let du = 1.0 / (hmap.width.max(2) as f32);
+        let dv = 1.0 / (hmap.height.max(2) as f32);
+        let (hx0, hx1, hy0, hy1) = if mat.triplanar {
+            let eps = (1.0 / (sc.max(0.1) * 64.0)).clamp(0.002, 0.04);
+            let h_c = hmap.sample_triplanar_bilinear(wp, normal, sc, mat.uv_transform)[0];
+            let h_x = hmap.sample_triplanar_bilinear(
+                wp.add(Vec3::new(eps, 0.0, 0.0)),
+                normal,
+                sc,
+                mat.uv_transform,
+            )[0];
+            let h_y = hmap.sample_triplanar_bilinear(
+                wp.add(Vec3::new(0.0, eps, 0.0)),
+                normal,
+                sc,
+                mat.uv_transform,
+            )[0];
+            (h_c, h_x, h_c, h_y)
+        } else {
+            (
+                hmap.sample_bilinear(Vec2::new(xuv.x - du, xuv.y))[0],
+                hmap.sample_bilinear(Vec2::new(xuv.x + du, xuv.y))[0],
+                hmap.sample_bilinear(Vec2::new(xuv.x, xuv.y - dv))[0],
+                hmap.sample_bilinear(Vec2::new(xuv.x, xuv.y + dv))[0],
+            )
+        };
+        let gain = (mat.height_scale * 18.0).clamp(0.0, 12.0);
+        let dx = (hx0 - hx1) * gain;
+        let dy = (hy0 - hy1) * gain;
+        let n = Vec3::new(dx, dy, 1.0).normalize();
+        Some([n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, n.z * 0.5 + 0.5])
+    });
+
+    let mut shaded_n = match (&mat.normal_map, height_tangent_rgb) {
+        (Some(nmap), Some(h_rgb)) => {
+            let n_rgb = sample_2d(nmap);
+            let merged = combine_tangent_normals(
+                [n_rgb[0], n_rgb[1], n_rgb[2]],
+                h_rgb,
+                NormalCombineMode::Rnm,
+                1.0,
+            );
+            apply_tangent_normal_map(
+                normal,
+                tangent4,
+                [merged[0], merged[1], merged[2], 1.0],
+                mat.normal_scale,
+            )
+        }
+        (Some(nmap), None) => {
+            let n_rgb = sample_2d(nmap);
+            apply_tangent_normal_map(normal, tangent4, n_rgb, mat.normal_scale)
+        }
+        (None, Some(h_rgb)) => apply_tangent_normal_map(
+            normal,
+            tangent4,
+            [h_rgb[0], h_rgb[1], h_rgb[2], 1.0],
+            mat.normal_scale,
+        ),
+        (None, None) => normal,
     };
 
+    // Pattern-connected analytical bump gradient (responds directly to Brick mortar, Carbon weave, Wood rings, etc.!)
     if mat.bump_strength > 1e-3 {
-        let freq = f64::from(sc * 3.5);
-        let eps = 0.015_f64;
-        let px = f64::from(wp.x) * freq;
-        let py = f64::from(wp.y) * freq;
-        let pz = f64::from(wp.z) * freq;
-        let h0 = noise_3d(79, px, py, pz) as f32;
-        let hx = noise_3d(79, px + eps, py, pz) as f32;
-        let hy = noise_3d(79, px, py + eps, pz) as f32;
-        let hz = noise_3d(79, px, py, pz + eps) as f32;
-        let grad = Vec3::new(hx - h0, hy - h0, hz - h0).scale(mat.bump_strength * 14.0);
-        let tangent_grad = grad.sub(shaded_n.scale(grad.dot(shaded_n)));
-        shaded_n = shaded_n.sub(tangent_grad).normalize();
+        if is_2d_pattern && !mat.triplanar {
+            let eps = (0.004 / sc.max(0.25)).clamp(1e-4, 0.01);
+            let h_xm = eval_procedural_height(mat, wp, normal, Vec2::new(xuv.x - eps, xuv.y));
+            let h_xp = eval_procedural_height(mat, wp, normal, Vec2::new(xuv.x + eps, xuv.y));
+            let h_ym = eval_procedural_height(mat, wp, normal, Vec2::new(xuv.x, xuv.y - eps));
+            let h_yp = eval_procedural_height(mat, wp, normal, Vec2::new(xuv.x, xuv.y + eps));
+            let gain = mat.bump_strength * 2.2;
+            let n_bump = Vec3::new((h_xm - h_xp) * gain, (h_ym - h_yp) * gain, 1.0).normalize();
+            shaded_n = apply_tangent_normal_map(
+                shaded_n,
+                tangent4,
+                [n_bump.x * 0.5 + 0.5, n_bump.y * 0.5 + 0.5, n_bump.z * 0.5 + 0.5, 1.0],
+                1.0,
+            );
+        } else {
+            let eps = (0.012 / sc.max(0.25)).clamp(0.001, 0.025);
+            let h0 = eval_procedural_height(mat, wp, normal, xuv);
+            let hx = eval_procedural_height(mat, wp.add(Vec3::new(eps, 0.0, 0.0)), normal, xuv);
+            let hy = eval_procedural_height(mat, wp.add(Vec3::new(0.0, eps, 0.0)), normal, xuv);
+            let hz = eval_procedural_height(mat, wp.add(Vec3::new(0.0, 0.0, eps)), normal, xuv);
+            let grad = Vec3::new(hx - h0, hy - h0, hz - h0).scale(mat.bump_strength * 14.0);
+            let tangent_grad = grad.sub(shaded_n.scale(grad.dot(shaded_n)));
+            shaded_n = shaded_n.sub(tangent_grad).normalize();
+        }
     }
 
     (albedo, metallic, rough, alpha_tex, ao_tex, emissive, shaded_n)

@@ -507,6 +507,8 @@ pub const DOCUMENT_MIME_TYPES: &[(&str, &str)] = &[
     ("glb", "model/gltf-binary"),
     ("gltf", "model/gltf+json"),
     ("obj", "model/obj"),
+    ("mtl", "text/plain; charset=utf-8"),
+    ("mtlx", "application/xml; charset=utf-8"),
     ("stl", "model/stl"),
     ("3mf", "model/3mf"),
 ];

@@ -60,7 +60,7 @@ const ZCRAFT_OPENABLE_EXTS: &[&str] = &[
     "wav",
     "ogg", "opus", "flac",
     "m4a", "aac", "mp4", "m4v", "webm", "mov", "mkv", "otio", "edl", "fcpxml", "srt", "vtt", "glb",
-    "gltf", "obj",
+    "gltf", "obj", "mtl", "mtlx",
     "stl", "3mf", "zip",
 ];
 const ZCRAFT_URI_PREFIXES: &[&str] = &["file://localhost", "file://", "sandbox:", "computer://"];

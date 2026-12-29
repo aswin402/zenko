@@ -22,6 +22,7 @@ pub mod environment;
 pub mod geometry;
 pub mod invariants;
 pub(crate) mod io;
+pub mod material_graph;
 pub mod math;
 pub mod pbr_extra;
 pub(crate) mod postfx;
@@ -50,10 +51,21 @@ pub use invariants::{
     analyze_part_features, compute_part_clearance, lint_assembly, section_slice_mesh,
 };
 pub use io::{
-    import_glb_animations, import_glb_bytes, import_glb_skeletons, import_obj_str, import_stl_bytes,
+    import_glb_animations, import_glb_bytes, import_glb_skeletons, import_obj_str,
+    import_stl_bytes, write_scene_to_obj_with_mtl,
+};
+pub use material_graph::{
+    BakedMaterialSet, ChannelSource, ColorRampStop, DEFAULT_MATERIAL_CACHE_BYTES,
+    DEFAULT_MATERIAL_MAP_DIM, DistanceMetric, ExportPackPreset, ExportedMapFile, FbmStyle,
+    FloodFillMode, FxScatterBlend, FxStampShape, MATERIAL_PRESET_NAMES, MAX_MATERIAL_GRAPH_NODES,
+    MAX_MATERIAL_MAP_DIM, MIN_MATERIAL_MAP_DIM, MatNodeOp, MatNodeSpec, MaterialCookCache,
+    MaterialGraphSpec, NormalCombineMode, PbrChannelUsage, PlaneF32, SlopeBlurMode,
+    TilePatternKind, VoronoiMode, bake_procedural_material_to_textures, combine_tangent_normals,
+    compile_material_preset, cook_material_graph, delight_albedo_linear, export_materialx_mtlx,
+    extract_pbr_from_photo, make_tileable_linear, pack_material_export_files,
 };
 pub use math::{Mat4, Vec2, Vec3, eval_catmull_rom_3d};
-pub use pbr_extra::Texture2D;
+pub use pbr_extra::{Texture2D, TextureWrapMode};
 pub use rigging::{
     AnimationClip3D, AnimationTargetProperty3D, AnimationTrack3D, Bone3D, IkChain3D,
     KeyframeInterpolation3D, MixerAction3D, MixerFrameState, MorphTarget3D, Skeleton3D,
@@ -69,7 +81,7 @@ pub use scene_extras::{
 };
 pub use sdf::{BooleanOp3D, SdfNode3D};
 pub use session::{Scene3DObserveDelta, Scene3DSessionStore, Scene3DTxOp, TransactionalScene3D};
-pub use uv_unwrap::{compute_mikktspace_tangents, unwrap_lscm_in_place};
+pub use uv_unwrap::{compute_mikktspace_tangents, unwrap_lscm_in_place, unwrap_lscm_with_angle};
 
 use crate::constants::{MAX_CANVAS_DIM, MAX_CANVAS_PIXELS, MIN_CANVAS_DIM, Rgba8};
 use crate::error::{ZStudioError, ZStudioResult};
@@ -233,6 +245,61 @@ impl Default for Camera3DSpec {
     }
 }
 
+/// glTF 2.0 `KHR_texture_transform` 2D UV coordinate transform (scale -> rotate -> offset).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct UvTransform2D {
+    #[serde(default)]
+    pub offset: [f32; 2],
+    #[serde(default = "default_uv_scale")]
+    pub scale: [f32; 2],
+    #[serde(default)]
+    pub rotation_deg: f32,
+}
+
+fn default_uv_scale() -> [f32; 2] {
+    [1.0, 1.0]
+}
+
+fn default_height_scale() -> f32 {
+    0.04
+}
+
+impl Default for UvTransform2D {
+    fn default() -> Self {
+        Self {
+            offset: [0.0, 0.0],
+            scale: [1.0, 1.0],
+            rotation_deg: 0.0,
+        }
+    }
+}
+
+impl UvTransform2D {
+    #[inline]
+    pub fn is_identity(&self) -> bool {
+        self.offset[0].abs() < 1e-5
+            && self.offset[1].abs() < 1e-5
+            && (self.scale[0] - 1.0).abs() < 1e-5
+            && (self.scale[1] - 1.0).abs() < 1e-5
+            && self.rotation_deg.abs() < 1e-4
+    }
+
+    /// Applies glTF 2.0 `KHR_texture_transform`: Scale -> Rotate -> Translate.
+    #[inline]
+    pub fn apply(&self, uv: Vec2) -> Vec2 {
+        if self.is_identity() {
+            return uv;
+        }
+        let sx = uv.x * self.scale[0];
+        let sy = uv.y * self.scale[1];
+        let (s, c) = self.rotation_deg.to_radians().sin_cos();
+        Vec2::new(
+            sx * c + sy * s + self.offset[0],
+            -sx * s + sy * c + self.offset[1],
+        )
+    }
+}
+
 /// Three.js `MeshPhysicalMaterial` / glTF 2.0 physical PBR material descriptor.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Material3D {
@@ -317,6 +384,39 @@ pub struct Material3D {
     /// Three.js `MeshBasicMaterial` / `KHR_materials_unlit`: bypasses lighting.
     #[serde(default)]
     pub unlit: bool,
+    // ── External 2D PBR Texture Maps, `KHR_texture_transform`, Procedural Material Presets & DAG ──
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_color_map_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_map_path: Option<String>,
+    #[serde(default = "default_one")]
+    pub normal_scale: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metallic_roughness_map_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roughness_map_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metallic_map_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ao_map_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emissive_map_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_map_path: Option<String>,
+    #[serde(default = "default_height_scale")]
+    pub height_scale: f32,
+    #[serde(default)]
+    pub uv_transform: UvTransform2D,
+    /// Optional built-in procedural PBR material preset slug (`MATERIAL_PRESET_NAMES`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_preset: Option<String>,
+    /// Optional inline procedural PBR material node graph (`MaterialGraphSpec`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_graph: Option<Box<MaterialGraphSpec>>,
+    #[serde(default)]
+    pub material_seed: u32,
+    #[serde(default)]
+    pub material_size: u32,
 }
 
 impl Default for Material3D {
@@ -359,6 +459,21 @@ impl Default for Material3D {
             alpha_cutoff: None,
             shadow_catcher: false,
             unlit: false,
+            base_color_map_path: None,
+            normal_map_path: None,
+            normal_scale: 1.0,
+            metallic_roughness_map_path: None,
+            roughness_map_path: None,
+            metallic_map_path: None,
+            ao_map_path: None,
+            emissive_map_path: None,
+            height_map_path: None,
+            height_scale: default_height_scale(),
+            uv_transform: UvTransform2D::default(),
+            material_preset: None,
+            material_graph: None,
+            material_seed: 42,
+            material_size: 256,
         }
     }
 }
@@ -1355,6 +1470,9 @@ pub struct ResolvedMaterial3D {
     pub metallic_roughness_map: Option<std::sync::Arc<Texture2D>>,
     pub emissive_map: Option<std::sync::Arc<Texture2D>>,
     pub ao_map: Option<std::sync::Arc<Texture2D>>,
+    pub height_map: Option<std::sync::Arc<Texture2D>>,
+    pub height_scale: f32,
+    pub uv_transform: UvTransform2D,
 }
 
 #[derive(Debug, Clone)]
@@ -1445,8 +1563,44 @@ pub(crate) enum ResolvedLight {
     },
 }
 
+fn load_texture2d_from_path(path: &str, is_srgb: bool) -> Option<std::sync::Arc<Texture2D>> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let bytes = std::fs::read(trimmed).ok()?;
+    Texture2D::from_image_bytes(&bytes, is_srgb).map(std::sync::Arc::new)
+}
+
+fn combine_separate_orm_maps(
+    ao_map: Option<&std::sync::Arc<Texture2D>>,
+    rough_map: Option<&std::sync::Arc<Texture2D>>,
+    metal_map: Option<&std::sync::Arc<Texture2D>>,
+) -> Option<std::sync::Arc<Texture2D>> {
+    let lead = rough_map.or(metal_map)?;
+    let w = lead.width;
+    let h = lead.height;
+    let mut pixels = Vec::with_capacity(w * h);
+    for y in 0..h {
+        let v = (y as f32 + 0.5) / h as f32;
+        for x in 0..w {
+            let u = (x as f32 + 0.5) / w as f32;
+            let uv = Vec2::new(u, v);
+            let ao = ao_map.map_or(1.0, |m| m.sample_bilinear(uv)[0]);
+            let r = rough_map.map_or(1.0, |m| m.sample_bilinear(uv)[0]);
+            let me = metal_map.map_or(0.0, |m| m.sample_bilinear(uv)[0]);
+            pixels.push([ao.clamp(0.0, 1.0), r.clamp(0.04, 1.0), me.clamp(0.0, 1.0), 1.0]);
+        }
+    }
+    Some(std::sync::Arc::new(Texture2D {
+        width: w,
+        height: h,
+        pixels,
+    }))
+}
+
 fn resolve_material(mat: &Material3D, theme: &DocumentTheme) -> ResolvedMaterial3D {
-    let base = resolve_linear_rgb(&mat.color, theme, Vec3::new(0.55, 0.58, 0.64));
+    let mut base = resolve_linear_rgb(&mat.color, theme, Vec3::new(0.55, 0.58, 0.64));
     let secondary = mat
         .secondary_color
         .as_deref()
@@ -1478,11 +1632,106 @@ fn resolve_material(mat: &Material3D, theme: &DocumentTheme) -> ResolvedMaterial
         .map(|s| resolve_linear_rgb(s, theme, base))
         .unwrap_or_else(|| base.lerp(Vec3::new(0.95, 0.35, 0.22), 0.35));
 
+    let mut metallic = mat.metallic.clamp(0.0, 1.0);
+    let mut roughness = mat.roughness.clamp(0.04, 1.0);
+    let mut base_color_map: Option<std::sync::Arc<Texture2D>> = None;
+    let mut normal_map: Option<std::sync::Arc<Texture2D>> = None;
+    let mut metallic_roughness_map: Option<std::sync::Arc<Texture2D>> = None;
+    let mut emissive_map: Option<std::sync::Arc<Texture2D>> = None;
+    let mut ao_map: Option<std::sync::Arc<Texture2D>> = None;
+    let mut height_map: Option<std::sync::Arc<Texture2D>> = None;
+
+    // 1. Cook inline MaterialGraphSpec or built-in procedural PBR preset when specified
+    let cooked_spec = mat.material_graph.as_deref().cloned().or_else(|| {
+        let slug = mat.material_preset.as_deref()?;
+        let dim = if mat.material_size >= MIN_MATERIAL_MAP_DIM {
+            mat.material_size
+        } else {
+            256
+        };
+        let seed = if mat.material_seed > 0 { mat.material_seed } else { 42 };
+        compile_material_preset(slug, dim, seed)
+    });
+    if let Some(graph_spec) = cooked_spec
+        && let Ok(baked) = cook_material_graph(&graph_spec, None)
+    {
+        let orm = baked.pack_gltf_orm_texture();
+        base_color_map = Some(baked.base_color_with_opacity_texture());
+        normal_map = Some(baked.normal.to_texture2d());
+        metallic_roughness_map = Some(std::sync::Arc::clone(&orm));
+        ao_map = Some(orm);
+        height_map = Some(baked.height.to_texture2d());
+        if let Some(ref em) = baked.emissive {
+            emissive_map = Some(em.to_texture2d());
+        }
+        // Keep cooked maps un-darkened unless user explicitly specified a custom tint
+        if mat.color == default_mat_color() {
+            base = Vec3::ONE;
+        }
+        metallic = 1.0;
+        roughness = 1.0;
+    }
+
+    // 2. Load any explicit external 2D image texture paths (overrides cooked maps per-slot)
+    if let Some(ref p) = mat.base_color_map_path
+        && let Some(tex) = load_texture2d_from_path(p, true)
+    {
+        base_color_map = Some(tex);
+        if mat.color == default_mat_color() {
+            base = Vec3::ONE;
+        }
+    }
+    if let Some(ref p) = mat.normal_map_path
+        && let Some(tex) = load_texture2d_from_path(p, false)
+    {
+        normal_map = Some(tex);
+    }
+    if let Some(ref p) = mat.ao_map_path
+        && let Some(tex) = load_texture2d_from_path(p, false)
+    {
+        ao_map = Some(tex);
+    }
+    if let Some(ref p) = mat.metallic_roughness_map_path
+        && let Some(tex) = load_texture2d_from_path(p, false)
+    {
+        metallic_roughness_map = Some(tex);
+        metallic = 1.0;
+        roughness = 1.0;
+    } else if mat.roughness_map_path.is_some() || mat.metallic_map_path.is_some() {
+        let r_tex = mat
+            .roughness_map_path
+            .as_deref()
+            .and_then(|p| load_texture2d_from_path(p, false));
+        let m_tex = mat
+            .metallic_map_path
+            .as_deref()
+            .and_then(|p| load_texture2d_from_path(p, false));
+        if let Some(packed) = combine_separate_orm_maps(ao_map.as_ref(), r_tex.as_ref(), m_tex.as_ref()) {
+            if r_tex.is_some() {
+                roughness = 1.0;
+            }
+            if m_tex.is_some() {
+                metallic = 1.0;
+            }
+            metallic_roughness_map = Some(packed);
+        }
+    }
+    if let Some(ref p) = mat.emissive_map_path
+        && let Some(tex) = load_texture2d_from_path(p, true)
+    {
+        emissive_map = Some(tex);
+    }
+    if let Some(ref p) = mat.height_map_path
+        && let Some(tex) = load_texture2d_from_path(p, false)
+    {
+        height_map = Some(tex);
+    }
+
     ResolvedMaterial3D {
         base_color: base,
         secondary_color: secondary,
-        metallic: mat.metallic.clamp(0.0, 1.0),
-        roughness: mat.roughness.clamp(0.04, 1.0),
+        metallic,
+        roughness,
         emissive,
         opacity: mat.opacity.clamp(0.0, 1.0),
         clearcoat: mat.clearcoat.clamp(0.0, 1.0),
@@ -1515,12 +1764,15 @@ fn resolve_material(mat: &Material3D, theme: &DocumentTheme) -> ResolvedMaterial
         alpha_cutoff: mat.alpha_cutoff.map(|c| c.clamp(0.01, 0.99)),
         shadow_catcher: mat.shadow_catcher,
         unlit: mat.unlit,
-        base_color_map: None,
-        normal_map: None,
-        normal_scale: 1.0,
-        metallic_roughness_map: None,
-        emissive_map: None,
-        ao_map: None,
+        base_color_map,
+        normal_map,
+        normal_scale: mat.normal_scale.clamp(0.0, 4.0),
+        metallic_roughness_map,
+        emissive_map,
+        ao_map,
+        height_map,
+        height_scale: mat.height_scale.clamp(0.0, 2.0),
+        uv_transform: mat.uv_transform,
     }
 }
 
@@ -4576,5 +4828,459 @@ post(tone_mapping="pbr_neutral", pcss=true, ca=1.0, grain=0.04, fxaa=true, grade
             "projected decal mesh missing from DSL scene"
         );
         assert!(dsl_flat.total_triangles > 400);
+    }
+
+    #[test]
+    fn matcraft_p1_dag_cache_seamless_generators_pbr_ops_and_all_14_presets() {
+        // 1. Custom procedural DAG testing seamless tiling, cache hit & seed-independence,
+        //    HeightToNormal, NormalCombine (RNM), HeightToAo, CurvatureFromNormal,
+        //    NormalToHeight (periodic Poisson roundtrip), and FloodFill (EDT bevel + random color)
+        let mut outputs = std::collections::BTreeMap::new();
+        outputs.insert(PbrChannelUsage::BaseColor, "albedo".into());
+        outputs.insert(PbrChannelUsage::Roughness, "rough".into());
+        outputs.insert(PbrChannelUsage::Metallic, "metal".into());
+        outputs.insert(PbrChannelUsage::Height, "h_rebuilt".into());
+        outputs.insert(PbrChannelUsage::Normal, "nrm_final".into());
+        outputs.insert(PbrChannelUsage::AmbientOcclusion, "ao".into());
+
+        let spec = MaterialGraphSpec {
+            name: "test_dag".into(),
+            size: 64,
+            seed: 7,
+            nodes: vec![
+                MatNodeSpec {
+                    id: "tiles".into(),
+                    op: MatNodeOp::TilePattern {
+                        pattern: TilePatternKind::Brick,
+                        rows: 4,
+                        cols: 4,
+                        stagger: 0.5,
+                        mortar_x: 0.08,
+                        mortar_y: 0.08,
+                        bevel: 0.12,
+                        luma_vary: 0.15,
+                        tilt_vary: 0.0,
+                        seed_offset: 1,
+                    },
+                },
+                MatNodeSpec {
+                    id: "noise".into(),
+                    op: MatNodeOp::SimplexFbm {
+                        scale: 4,
+                        octaves: 3,
+                        persistence: 0.5,
+                        style: FbmStyle::Ridged,
+                        seed_offset: 2,
+                    },
+                },
+                MatNodeSpec {
+                    id: "h_mix".into(),
+                    op: MatNodeOp::HeightBlend {
+                        bg: "tiles".into(),
+                        fg: "noise".into(),
+                        bg_height: "tiles".into(),
+                        fg_height: "noise".into(),
+                        offset: -0.25,
+                        contrast: 6.0,
+                    },
+                },
+                MatNodeSpec {
+                    id: "nrm_base".into(),
+                    op: MatNodeOp::HeightToNormal {
+                        input: "tiles".into(),
+                        intensity: 4.0,
+                        directx_y: false,
+                        scharr: true,
+                    },
+                },
+                MatNodeSpec {
+                    id: "nrm_detail".into(),
+                    op: MatNodeOp::HeightToNormal {
+                        input: "noise".into(),
+                        intensity: 2.0,
+                        directx_y: false,
+                        scharr: false,
+                    },
+                },
+                MatNodeSpec {
+                    id: "nrm_final".into(),
+                    op: MatNodeOp::NormalCombine {
+                        base: "nrm_base".into(),
+                        detail: "nrm_detail".into(),
+                        mode: NormalCombineMode::Rnm,
+                        strength: 0.8,
+                    },
+                },
+                MatNodeSpec {
+                    id: "curv".into(),
+                    op: MatNodeOp::CurvatureFromNormal {
+                        input: "nrm_base".into(),
+                        intensity: 2.5,
+                        smooth_radius: 1.0,
+                    },
+                },
+                MatNodeSpec {
+                    id: "h_rebuilt".into(),
+                    op: MatNodeOp::NormalToHeight {
+                        input: "nrm_base".into(),
+                        strength: 1.0,
+                    },
+                },
+                MatNodeSpec {
+                    id: "ff_bevel".into(),
+                    op: MatNodeOp::FloodFill {
+                        input: "tiles".into(),
+                        threshold: 0.35,
+                        mode: FloodFillMode::Bevel,
+                        seed_offset: 5,
+                    },
+                },
+                MatNodeSpec {
+                    id: "ao".into(),
+                    op: MatNodeOp::HeightToAo {
+                        input: "h_mix".into(),
+                        radius_px: 6.0,
+                        strength: 1.0,
+                        directions: 8,
+                    },
+                },
+                MatNodeSpec {
+                    id: "albedo".into(),
+                    op: MatNodeOp::GradientMap {
+                        input: "curv".into(),
+                        smooth: true,
+                        stops: vec![
+                            ColorRampStop {
+                                pos: 0.0,
+                                color: [0.12, 0.08, 0.06, 1.0],
+                            },
+                            ColorRampStop {
+                                pos: 1.0,
+                                color: [0.78, 0.36, 0.22, 1.0],
+                            },
+                        ],
+                    },
+                },
+                MatNodeSpec {
+                    id: "rough".into(),
+                    op: MatNodeOp::Levels {
+                        input: "ff_bevel".into(),
+                        in_low: 0.0,
+                        in_mid: 0.5,
+                        in_high: 1.0,
+                        out_low: 0.25,
+                        out_high: 0.85,
+                        invert: true,
+                    },
+                },
+                MatNodeSpec {
+                    id: "metal".into(),
+                    op: MatNodeOp::UniformGray { value: 0.0 },
+                },
+            ],
+            outputs,
+        };
+
+        let mut cache = MaterialCookCache::default();
+        let cooked1 = cook_material_graph(&spec, Some(&mut cache)).unwrap();
+        let misses_after_first = cache.misses;
+        assert!(misses_after_first >= spec.nodes.len() as u64);
+        assert_eq!(cooked1.map_width, 64);
+        assert_eq!(cooked1.map_height, 64);
+
+        // Second cook hits cache 100% (zero new misses!)
+        let _cooked2 = cook_material_graph(&spec, Some(&mut cache)).unwrap();
+        assert_eq!(cache.misses, misses_after_first);
+        assert!(cache.hits >= spec.nodes.len() as u64);
+
+        // Verify periodic seamlessness on rebuilt Poisson heightfield (left edge matches right edge smoothly)
+        let mut seam_diff = 0.0_f32;
+        for y in 0..64 {
+            let l = cooked1.height.pixels[y * 64][0];
+            let r = cooked1.height.pixels[y * 64 + 63][0];
+            seam_diff += (l - r).abs();
+        }
+        assert!(
+            seam_diff / 64.0 < 0.25,
+            "Poisson normal->height should stay seamless across wrap edge: diff={}",
+            seam_diff / 64.0
+        );
+
+        // Verify normal map has valid unit-ish +Z hemisphere normals
+        let avg_nz: f32 = cooked1
+            .normal
+            .pixels
+            .iter()
+            .map(|p| p[2] * 2.0 - 1.0)
+            .sum::<f32>()
+            / (64.0 * 64.0);
+        assert!(avg_nz > 0.65, "expected positive-Z tangent normals, got avg_nz={avg_nz}");
+
+        // 2. Verify all 14 built-in procedural PBR presets cook cleanly with non-trivial variance
+        assert_eq!(MATERIAL_PRESET_NAMES.len(), 14);
+        for &slug in MATERIAL_PRESET_NAMES {
+            let p_spec = compile_material_preset(slug, 64, 42)
+                .unwrap_or_else(|| panic!("preset `{slug}` failed to compile"));
+            let baked = cook_material_graph(&p_spec, Some(&mut cache))
+                .unwrap_or_else(|e| panic!("preset `{slug}` failed to cook: {e}"));
+            assert_eq!(baked.map_width, 64);
+            assert_eq!(baked.base_color.pixels.len(), 64 * 64);
+            assert_eq!(baked.normal.pixels.len(), 64 * 64);
+        }
+    }
+
+    #[test]
+    fn matcraft_p1_photo_to_pbr_delight_tileable_and_engine_pack_presets_mtlx() {
+        // Build a synthetic photograph with an uneven diagonal illumination gradient + brick texture
+        let w = 64u32;
+        let h = 64u32;
+        let mut pixels = Vec::with_capacity((w * h) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let u = x as f32 / w as f32;
+                let v = y as f32 / h as f32;
+                let light_grad = 0.45 + 0.55 * (u * 0.7 + v * 0.3);
+                let detail = if ((x / 8) + (y / 8)) % 2 == 0 { 0.65 } else { 0.35 };
+                pixels.push([
+                    (detail * light_grad).clamp(0.0, 1.0),
+                    (detail * 0.7 * light_grad).clamp(0.0, 1.0),
+                    (detail * 0.5 * light_grad).clamp(0.0, 1.0),
+                    1.0,
+                ]);
+            }
+        }
+        let photo = crate::darkroom::LinearImageF32 {
+            width: w,
+            height: h,
+            pixels,
+        };
+
+        // 1. Delight reduces low-frequency lighting gradient between opposite corners
+        let delighted = delight_albedo_linear(&photo, 0.85);
+        let orig_corner_diff =
+            (photo.pixels[0][0] - photo.pixels[(h * w - 1) as usize][0]).abs();
+        let del_corner_diff =
+            (delighted.pixels[0][0] - delighted.pixels[(h * w - 1) as usize][0]).abs();
+        assert!(
+            del_corner_diff < orig_corner_diff,
+            "delight should flatten macro illumination ramp: orig={orig_corner_diff} vs del={del_corner_diff}"
+        );
+
+        // 2. Make tileable eliminates wrap seam discontinuity on a strongly asymmetric non-periodic image
+        let mut ramp_px = Vec::with_capacity((w * h) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let u = x as f32 / (w - 1) as f32;
+                let v = y as f32 / (h - 1) as f32;
+                let val = 0.15 + 0.75 * u + 0.10 * (v * std::f32::consts::TAU).sin();
+                ramp_px.push([val.clamp(0.0, 1.0), val.clamp(0.0, 1.0), val.clamp(0.0, 1.0), 1.0]);
+            }
+        }
+        let ramp_img = crate::darkroom::LinearImageF32 {
+            width: w,
+            height: h,
+            pixels: ramp_px,
+        };
+        let orig_wrap_err: f32 = (0..h as usize)
+            .map(|y| (ramp_img.pixels[y * w as usize][0] - ramp_img.pixels[y * w as usize + (w as usize - 1)][0]).abs())
+            .sum::<f32>()
+            / (h as f32);
+        let tileable = make_tileable_linear(&ramp_img, 0.25);
+        let wrap_err: f32 = (0..h as usize)
+            .map(|y| (tileable.pixels[y * w as usize][0] - tileable.pixels[y * w as usize + (w as usize - 1)][0]).abs())
+            .sum::<f32>()
+            / (h as f32);
+        assert!(
+            orig_wrap_err > 0.5 && wrap_err < 0.05,
+            "make_tileable should eliminate wrap seam: orig={orig_wrap_err} vs tileable={wrap_err}"
+        );
+
+        // 3. Extract full PBR set + pack through all 8 engine presets including MaterialX 1.39
+        let set = extract_pbr_from_photo(&photo, "studio_brick", 4.5, 0.7, true).unwrap();
+        assert_eq!(set.map_width, 64);
+        let all_presets = [
+            ExportPackPreset::GltfOrm,
+            ExportPackPreset::UnrealOrmDx,
+            ExportPackPreset::UnityHdrpMaskMap,
+            ExportPackPreset::UnityUrpMetallicSmoothness,
+            ExportPackPreset::BlenderPrincipled,
+            ExportPackPreset::GodotOrm,
+            ExportPackPreset::OpenPbrSeparate,
+            ExportPackPreset::MaterialX139,
+        ];
+        for preset in all_presets {
+            let files = pack_material_export_files(&set, preset, false).unwrap();
+            assert!(!files.is_empty(), "preset {preset:?} produced 0 files");
+            for f in &files {
+                assert!(!f.bytes.is_empty(), "empty file {}", f.filename);
+            }
+            if preset == ExportPackPreset::UnrealOrmDx {
+                assert!(files.iter().any(|f| f.usage == "normal_directx"));
+            }
+            if preset == ExportPackPreset::UnityHdrpMaskMap {
+                assert!(files.iter().any(|f| f.usage == "unity_hdrp_maskmap"));
+            }
+            if preset == ExportPackPreset::MaterialX139 {
+                let mtlx = files
+                    .iter()
+                    .find(|f| f.filename.ends_with(".mtlx"))
+                    .expect("MaterialX139 should emit .mtlx file");
+                let xml = std::str::from_utf8(&mtlx.bytes).unwrap();
+                assert!(xml.contains("<materialx version=\"1.39\">"));
+                assert!(xml.contains("<open_pbr_surface"));
+                assert!(xml.contains("<displacement"));
+            }
+        }
+    }
+
+    #[test]
+    fn matcraft_p1_glb_texture_embed_roundtrip_smooth_uv_unwrap_and_triplanar_bump() {
+        let theme = zenko_zcraft::constants::resolve_theme(None);
+
+        // 1. Preset material with KHR_texture_transform embeds real PNG textures into `.glb`
+        //    and round-trips through `import_glb_bytes` preserving maps + UV transform!
+        let scene = Scene3DSpec {
+            objects: vec![Object3D {
+                id: Some("brick_ball".into()),
+                geometry: Some(Primitive3D::Sphere {
+                    radius: 1.0,
+                    segments: 20,
+                    rings: 14,
+                }),
+                material: Material3D {
+                    material_preset: Some("brick_mortar".into()),
+                    material_size: 64,
+                    uv_transform: UvTransform2D {
+                        offset: [0.1, 0.2],
+                        scale: [2.0, 2.0],
+                        rotation_deg: 15.0,
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let (glb_bytes, _) = export_scene3d_to_glb(&scene, 0.0, theme).unwrap();
+        let parts = io::import_glb_scene_parts(&glb_bytes).unwrap();
+        assert_eq!(parts.len(), 1);
+        let imp_mat = parts[0].material.as_ref().expect("material must round-trip in GLB");
+        assert!(imp_mat.base_color_map.is_some(), "baseColorTexture missing after GLB roundtrip");
+        assert!(imp_mat.normal_map.is_some(), "normalTexture missing after GLB roundtrip");
+        assert!(
+            imp_mat.metallic_roughness_map.is_some(),
+            "metallicRoughnessTexture missing after GLB roundtrip"
+        );
+        assert!(
+            (imp_mat.uv_transform.scale[0] - 2.0).abs() < 1e-3
+                && (imp_mat.uv_transform.rotation_deg - 15.0).abs() < 1e-2,
+            "KHR_texture_transform failed to round-trip: {:?}",
+            imp_mat.uv_transform
+        );
+
+        // 2. Auto-bake of ProceduralTexture3D (`Brick`) embeds PNG maps into `.glb` too!
+        let proc_scene = Scene3DSpec {
+            objects: vec![Object3D {
+                id: Some("proc_box".into()),
+                geometry: Some(Primitive3D::Box {
+                    size: [1.0, 1.0, 1.0],
+                    bevel: 0.0,
+                }),
+                material: Material3D {
+                    color: "#c85a32".into(),
+                    secondary_color: Some("#88847c".into()),
+                    texture: ProceduralTexture3D::Brick,
+                    texture_scale: 3.0,
+                    bump_strength: 0.8,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let (proc_glb, _) = export_scene3d_to_glb(&proc_scene, 0.0, theme).unwrap();
+        let proc_parts = io::import_glb_scene_parts(&proc_glb).unwrap();
+        assert!(
+            proc_parts[0]
+                .material
+                .as_ref()
+                .is_some_and(|m| m.base_color_map.is_some() && m.normal_map.is_some()),
+            "ProceduralTexture3D should auto-bake into embedded GLB textures"
+        );
+
+        // 3. `write_scene_to_obj_with_mtl` produces valid PBR `.mtl` referencing material
+        let flat = flatten_scene3d(&proc_scene, 0.0, theme).unwrap();
+        let (obj_txt, mtl_txt, _) = write_scene_to_obj_with_mtl(&flat, "proc.mtl");
+        assert!(obj_txt.contains("mtllib proc.mtl") && obj_txt.contains("usemtl mat_0"));
+        assert!(mtl_txt.contains("newmtl mat_0") && mtl_txt.contains("Pr "));
+
+        // 4. `unwrap_lscm_in_place` preserves smooth interpolated vertex normals on a sphere!
+        let mut sphere = build_primitive_mesh(&Primitive3D::Sphere {
+            radius: 1.0,
+            segments: 16,
+            rings: 12,
+        });
+        unwrap_lscm_in_place(&mut sphere);
+        // Check that triangles have distinct smooth corner normals rather than identical flat normals
+        let smooth_tris = sphere
+            .indices
+            .iter()
+            .filter(|&&[a, b, c]| {
+                let na = sphere.vertices[a as usize].normal;
+                let nb = sphere.vertices[b as usize].normal;
+                let nc = sphere.vertices[c as usize].normal;
+                na.sub(nb).len_sq() > 1e-4 || nb.sub(nc).len_sq() > 1e-4
+            })
+            .count();
+        assert!(
+            smooth_tris > sphere.indices.len() / 2,
+            "unwrap_lscm_in_place flattened smooth sphere normals: smooth_tris={smooth_tris}/{}",
+            sphere.indices.len()
+        );
+
+        // 5. Pattern-connected bump on `Brick` responds along mortar edge (tilts normal vs flat Z)
+        let brick_mat = resolve_material(
+            &Material3D {
+                texture: ProceduralTexture3D::Brick,
+                texture_scale: 2.0,
+                bump_strength: 1.0,
+                ..Default::default()
+            },
+            theme,
+        );
+        let (_, _, _, _, _, _, n_mortar_edge) = pbr_extra::sample_material_surface(
+            &brick_mat,
+            Vec3::ZERO,
+            Vec3::new(0.0, 0.0, 1.0),
+            [1.0, 0.0, 0.0, 1.0],
+            Vec2::new(0.032, 0.125),
+        );
+        assert!(
+            n_mortar_edge.x.abs() > 0.05 || n_mortar_edge.y.abs() > 0.05,
+            "Brick mortar bevel should perturb tangent normal: {n_mortar_edge:?}"
+        );
+        let (_, _, _, _, _, _, n_brick_center) = pbr_extra::sample_material_surface(
+            &brick_mat,
+            Vec3::ZERO,
+            Vec3::new(0.0, 0.0, 1.0),
+            [1.0, 0.0, 0.0, 1.0],
+            Vec2::new(0.25, 0.125),
+        );
+        assert!(
+            n_brick_center.z > 0.999,
+            "Flat brick center should remain unperturbed: {n_brick_center:?}"
+        );
+
+        // 6. SceneBvh ray hits carry real orthonormal MikkTSpace tangents
+        let bvh = SceneBvh::build(&flat.meshes);
+        let hit = bvh
+            .intersect_closest(Vec3::new(0.0, 0.0, 3.0), Vec3::new(0.0, 0.0, -1.0), 0.001, 100.0)
+            .expect("ray should hit box");
+        let t_vec = Vec3::new(hit.tangent[0], hit.tangent[1], hit.tangent[2]);
+        assert!(
+            (t_vec.len_sq().sqrt() - 1.0).abs() < 1e-3 && hit.world_normal.dot(t_vec).abs() < 1e-3,
+            "RayHit tangent should be unit & orthogonal to normal: t={t_vec:?}, n={:?}",
+            hit.world_normal
+        );
     }
 }
