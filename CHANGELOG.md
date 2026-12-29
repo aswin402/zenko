@@ -4,6 +4,23 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.355] - 2026-12-29
+
+Shipped **Phase 4 of the PhotoCraft + FilmCraft Pro Video Tracking, Warp Stabilizer, Tracked Power Windows, Pro NLE Timeline, Broadcast Color VFX, Pro Audio DSP + PDC & CMX 3600 EDL / FCPXML 1.11 Interchange upgrade** (`crates/zenko-zstudio/src/{nle_ops/{track_stabilize,timeline_pro,streaming_bridge},compositor/cinema_fx,audio/{dsp_rack,mixer}}.rs`, zero new external crate dependencies):
+
+### Motion Tracking, Bounded-RAM Warp Stabilizer & Tracked Power Windows (`nle_ops/track_stabilize.rs`, `streaming_bridge.rs`)
+- **2D & 4-Corner Planar Motion Tracker (`track_motion_2d`, `track_planar_quad`):** Shi–Tomasi 7×7 structure-tensor corners + NMS, 4-level 5-tap binomial pyramidal Lucas–Kanade with Kalal forward–backward (`<= 0.6 px`) consistency rejection, deterministic RANSAC + closed-form 2D Umeyama/Procrustes (`Position`, `PositionRotation`, `Similarity`), and 4-point DLT planar homography tracking.
+- **Chunked Warp Stabilizer (`stabilize_frames_warp`, `NleClip.stabilize`):** Zero-phase Gaussian trajectory smoothing supporting exact minimum-zoom `AutoScale` and temporal neighbor mosaicing `SynthesizeEdges`, streamed in `<= 128 MiB` bounded-RAM chunks directly inside `render_nle_unified_streaming`.
+- **Animated Tracked Bézier Power Windows (`AnimatedPowerWindow`, `propagate_power_window_track`, `rasterize_power_window_mask`):** Cubic Bézier handle interpolation, automatic per-frame motion-track propagation, soft feathering, invert, and live masking on both `NleClip` and `NleAdjustmentClip`.
+
+### Pro NLE Timeline Constructs & Bidirectional EDL / FCPXML 1.11 Interchange (`nle_ops/timeline_pro.rs`, `nle.rs`, `zstudio_tool.rs`, `zenko-zcraft`)
+- **Speed-Ramping, J/L Cuts, Media Keyframes, Adjustment Clips, Nested Sequences, Multicam & Proxies:** Added exact composite-Simpson cubic S-curve `SpeedRampCurve`, `audio_lead_in_sec` (J-cut) & `audio_tail_out_sec` (L-cut) audio crossfade splitting, source-locked `MediaKeyframeTrack`, timeline-wide `NleAdjustmentClip` spans, `flatten_nested_sequence`, `compile_multicam_to_nle_clips`, and `ProxyPolicy` (`<stem>.proxy.mp4`) switching.
+- **Zero-Regex CMX 3600 EDL & Zero-External-Crate FCPXML 1.11 (`export_nle_to_edl`, `import_edl_to_nle_spec`, `export_nle_to_fcpxml`, `import_fcpxml_to_nle_spec`):** Full bidirectional timeline import/export (including multi-lane V1+V2 clips, dissolves/wipes, and `M2`/`timeMap` speed ramps) wired into `edit_video` (`import_edl_path`, `import_fcpxml_path`, `export_edl`, `export_fcpxml`, `format: "edl" | "fcpxml"`) and registered as `.edl` / `.fcpxml` across `zenko-zcraft` and `zenko-webui`.
+
+### Broadcast Color VFX & Pro Audio DSP with Sample-Accurate PDC & 64-Sample Automation (`compositor/cinema_fx.rs`, `audio/{dsp_rack,mixer}.rs`, `timeline.rs`)
+- **Broadcast Color & Keying VFX (`CinemaFxOp::{HslSecondary, LightWrap, Bt2390HdrToneMap}`):** Added denoised HSL Secondary Qualifier with Oklab hue/saturation/luma/temperature grading, Alpha Edge `LightWrap` spill illumination, and exact **ITU-R BT.2390 EETF** ST.2084 PQ Hermite HDR -> SDR cinema tone mapping with ACES Reference Gamut Compression (keyframeable in `timeline.rs` and exposed in `edit_image` & `edit_video`).
+- **Pro Audio DSP Rack + PDC + 64-Sample Block-Invariant Automation (`AudioFxOp::{StereoReverb, StereoDelay, MultibandCompressor, PitchShift}`, `AudioAutomationCurve`):** Added Schroeder/Freeverb 8-comb + 4-allpass stereo FDN reverb, ping-pong feedback delay, 3-band Linkwitz–Riley 4th-order (`LR4`) multiband compressor, exact duration-preserving WSOLA + Kaiser-sinc pitch shifter, 64-sample (`PARAM_BLOCK_SAMPLES`) zipper-free volume & pan automation curves, and automatic **Plugin Delay Compensation (PDC)** keeping both zero-latency offline FX and causal delayed tracks in exact sample-accurate phase lock.
+
 ## [0.1.354] - 2026-12-29
 
 Shipped **Phase 3 of the PhotoCraft + FilmCraft Non-Destructive Layer Document, Warps, Relighting, Blur Gallery, Retouch, Offline Face Detector & Pure-Rust DNG/RAW Bayer Developer upgrade** (`crates/zenko-zstudio/src/photo_algo/{layers,warp_optics,tone_raw_faces}.rs`, zero new external crate dependencies):

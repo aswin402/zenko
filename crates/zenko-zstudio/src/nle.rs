@@ -24,7 +24,8 @@ use crate::encode_video::{
 };
 use crate::error::{ZStudioError, ZStudioResult};
 use crate::nle_ops::{
-    MAX_MULTITRACK_LANES, NleVideoTrack, apply_auto_reframe_frames, interpolate_frame_optical_flow,
+    AnimatedPowerWindow, MAX_MULTITRACK_LANES, NleAdjustmentClip, NleVideoTrack, ProxyPolicy,
+    SpeedRampCurve, WarpStabilizeSpec, apply_auto_reframe_frames, interpolate_frame_optical_flow,
     render_nle_unified_streaming,
 };
 use crate::photo_ops::{
@@ -226,6 +227,21 @@ pub struct NleClip {
     /// Optional 32-bit float linear Cinema VFX stack applied per clip.
     #[serde(default)]
     pub cinema_fx: Vec<CinemaFxOp>,
+    /// Optional smooth cubic Bézier speed-ramping velocity curve (integrated into source time).
+    #[serde(default)]
+    pub speed_ramp: Option<SpeedRampCurve>,
+    /// Optional J-cut audio lead-in seconds before the video cut point.
+    #[serde(default)]
+    pub audio_lead_in_sec: Option<f64>,
+    /// Optional L-cut audio tail-out seconds extending past the video cut point.
+    #[serde(default)]
+    pub audio_tail_out_sec: Option<f64>,
+    /// Optional Chunked Warp Stabilizer specification for handheld camera shake removal.
+    #[serde(default)]
+    pub stabilize: Option<WarpStabilizeSpec>,
+    /// Optional animated tracked Bézier Power Window masking this clip's grade & Cinema VFX.
+    #[serde(default)]
+    pub power_window: Option<AnimatedPowerWindow>,
 }
 
 /// Timed visual overlay composited on top of the stitched video timeline.
@@ -284,6 +300,12 @@ pub struct NleEditSpec {
     /// Automatically track visual saliency (Sobel + skin prior + damped spring) when reframing aspect ratios.
     #[serde(default)]
     pub auto_reframe: bool,
+    /// Non-destructive Timeline Adjustment Clips affecting all composited layers beneath them.
+    #[serde(default)]
+    pub adjustment_clips: Vec<NleAdjustmentClip>,
+    /// Proxy media policy (`OriginalOnly` or `PreferProxyIfPresent` for fast preview renders).
+    #[serde(default)]
+    pub proxy_policy: ProxyPolicy,
 }
 
 impl NleEditSpec {
@@ -418,7 +440,11 @@ pub fn render_nle_edit(
                 || c.grade
                     .as_ref()
                     .is_some_and(NleColorGrade::needs_rust_darkroom)
+                || c.power_window.is_some()
+                || c.speed_ramp.as_ref().is_some_and(|r| !r.is_empty())
+                || c.stabilize.is_some()
         })
+        || !spec.adjustment_clips.is_empty()
         || spec.tracks.iter().filter(|t| t.visible).any(|t| {
             !matches!(t.blend_mode, BlendMode::Normal)
                 || t.clips.iter().any(|c| {

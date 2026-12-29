@@ -2136,6 +2136,41 @@ fn apply_fx_param_to_ops(
                 }
                 _ => {}
             },
+            CinemaFxOp::HslSecondary {
+                hue_shift_deg,
+                sat_scale,
+                luma_gain,
+                temperature,
+                ..
+            } => match prop {
+                MotionProperty::FxAngle => *hue_shift_deg = val,
+                MotionProperty::FxStrength => *sat_scale = val.clamp(0.0, 3.0),
+                MotionProperty::FxIntensity => *luma_gain = val.clamp(0.0, 3.0),
+                MotionProperty::FxAmount => *temperature = val.clamp(-1.0, 1.0),
+                _ => {}
+            },
+            CinemaFxOp::LightWrap {
+                radius_px,
+                intensity,
+                ..
+            } => match prop {
+                MotionProperty::FxRadius => *radius_px = val.max(0.5),
+                MotionProperty::FxIntensity | MotionProperty::FxStrength | MotionProperty::FxAmount => {
+                    *intensity = val.max(0.0)
+                }
+                _ => {}
+            },
+            CinemaFxOp::Bt2390HdrToneMap {
+                src_peak_nits,
+                dst_peak_nits,
+                ..
+            } => match prop {
+                MotionProperty::FxThreshold => *src_peak_nits = val.clamp(100.0, 10_000.0),
+                MotionProperty::FxIntensity | MotionProperty::FxStrength => {
+                    *dst_peak_nits = val.clamp(80.0, 1000.0)
+                }
+                _ => {}
+            },
         }
     }
 }

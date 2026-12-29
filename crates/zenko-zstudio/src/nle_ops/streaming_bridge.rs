@@ -23,6 +23,7 @@ use crate::nle::{
 };
 use crate::nle_ops::{
     Lz4FrameCache, compute_saliency_center, interpolate_frame_optical_flow,
+    rasterize_power_window_mask, resolve_proxy_path, stabilize_frames_warp,
 };
 use crate::photo_ops::{
     BlendMode, PhotoOp, RgbaImage, apply_photo_pipeline_f32, decode_image_rgba,
@@ -459,12 +460,16 @@ fn build_unified_audio_wav(
 
         let mut filter_parts: Vec<String> = Vec::new();
         for (i, clip) in spec.clips.iter().enumerate() {
-            let start = clip.start_sec.unwrap_or(0.0).max(0.0);
+            let base_start = clip.start_sec.unwrap_or(0.0).max(0.0);
             let speed = f64::from(clip.speed.unwrap_or(1.0).clamp(0.25, 4.0));
-            let raw_dur = clip_durs[i] * speed;
+            let lead_in = clip.audio_lead_in_sec.unwrap_or(0.0).clamp(0.0, 5.0);
+            let tail_out = clip.audio_tail_out_sec.unwrap_or(0.0).clamp(0.0, 5.0);
+            let a_start = (base_start - lead_in * speed).max(0.0);
+            let actual_lead = (base_start - a_start) / speed;
+            let raw_dur = (clip_durs[i] + actual_lead + tail_out) * speed;
             let mut achain = Vec::new();
             if clip_has_audio[i] {
-                achain.push(format!("atrim=start={start:.4}:duration={raw_dur:.4}"));
+                achain.push(format!("atrim=start={a_start:.4}:duration={raw_dur:.4}"));
                 achain.push("asetpts=PTS-STARTPTS".into());
                 append_atempo_chain(&mut achain, speed);
                 if let Some(db) = clip.volume_db
@@ -482,20 +487,25 @@ fn build_unified_audio_wav(
         let mut cur_a = "[a0]".to_string();
         for i in 1..spec.clips.len() {
             let clip = &spec.clips[i];
+            let prev_clip = &spec.clips[i - 1];
             let next_a = format!("[am{i}]");
-            if matches!(clip.transition_in, NleTransitionKind::Cut) {
-                filter_parts.push(format!("{cur_a}[a{i}]concat=n=2:v=0:a=1{next_a}"));
+            let jl_overlap = prev_clip.audio_tail_out_sec.unwrap_or(0.0).clamp(0.0, 5.0)
+                + clip.audio_lead_in_sec.unwrap_or(0.0).clamp(0.0, 5.0);
+            let trans_overlap = if matches!(clip.transition_in, NleTransitionKind::Cut) {
+                0.0
             } else {
-                let td = f64::from(clip.transition_sec.unwrap_or(0.4).clamp(0.05, 2.0))
-                    .min(clip_durs[i] * 0.45)
-                    .min(clip_durs[i - 1] * 0.45);
-                if td >= 0.04 {
-                    filter_parts.push(format!(
-                        "{cur_a}[a{i}]acrossfade=d={td:.4}:c1=tri:c2=tri{next_a}"
-                    ));
-                } else {
-                    filter_parts.push(format!("{cur_a}[a{i}]concat=n=2:v=0:a=1{next_a}"));
-                }
+                f64::from(clip.transition_sec.unwrap_or(0.4).clamp(0.05, 2.0))
+            };
+            let td = trans_overlap
+                .max(jl_overlap)
+                .min(clip_durs[i] * 0.45)
+                .min(clip_durs[i - 1] * 0.45);
+            if td >= 0.04 {
+                filter_parts.push(format!(
+                    "{cur_a}[a{i}]acrossfade=d={td:.4}:c1=tri:c2=tri{next_a}"
+                ));
+            } else {
+                filter_parts.push(format!("{cur_a}[a{i}]concat=n=2:v=0:a=1{next_a}"));
             }
             cur_a = next_a;
         }
@@ -710,6 +720,10 @@ pub fn render_nle_unified_streaming(
                 let has_active_overlay = compiled_overlays
                     .iter()
                     .any(|(_, _, _, s, e, _)| t_sec >= *s && t_sec <= *e);
+                let has_active_adj = spec.adjustment_clips.iter().any(|ac| {
+                    t_sec >= ac.timeline_start_sec
+                        && t_sec <= ac.timeline_start_sec + ac.duration_sec.max(0.0)
+                });
                 let active_cue_idx = spec.captions.iter().position(|c| {
                     t_sec >= f64::from(c.start_sec) && t_sec <= f64::from(c.end_sec)
                 });
@@ -717,6 +731,7 @@ pub fn render_nle_unified_streaming(
                 if !master_ops.is_empty()
                     || has_active_upper
                     || has_active_overlay
+                    || has_active_adj
                     || active_cue_idx.is_some()
                 {
                     let mut lin = LinearImageF32::from_rgba8(&base);
@@ -754,6 +769,52 @@ pub fn render_nle_unified_streaming(
                                 BlendMode::Normal,
                             );
                         }
+                    }
+                    // Apply non-destructive Timeline Adjustment Clips (`spec.adjustment_clips`)
+                    for ac in &spec.adjustment_clips {
+                        if t_sec < ac.timeline_start_sec
+                            || t_sec > ac.timeline_start_sec + ac.duration_sec.max(0.0)
+                        {
+                            continue;
+                        }
+                        let ac_ops = match &ac.grade {
+                            Some(g) if !g.is_noop() => grade_to_photo_ops(g)?,
+                            _ => Vec::new(),
+                        };
+                        if ac_ops.is_empty() && ac.cinema_fx.is_empty() {
+                            continue;
+                        }
+                        let mut graded = lin.clone();
+                        if !ac_ops.is_empty() {
+                            graded = apply_photo_pipeline_f32(graded, &ac_ops, theme)?.0;
+                        }
+                        if !ac.cinema_fx.is_empty() {
+                            graded = apply_cinema_fx_stack_linear(
+                                graded,
+                                &ac.cinema_fx,
+                                theme,
+                                t_sec - ac.timeline_start_sec,
+                            )?;
+                        }
+                        if let Some(ref pw) = ac.power_window {
+                            let mw = rasterize_power_window_mask(
+                                pw,
+                                graded.width,
+                                graded.height,
+                                t_sec - ac.timeline_start_sec,
+                            );
+                            for (px, &m) in graded.pixels.iter_mut().zip(&mw) {
+                                px[3] = (px[3] * m).clamp(0.0, 1.0);
+                            }
+                        }
+                        composite_layer_linear_f32(
+                            &mut lin,
+                            &graded,
+                            0,
+                            0,
+                            ac.opacity.clamp(0.0, 1.0),
+                            ac.blend_mode,
+                        );
                     }
                     if let Some(ci) = active_cue_idx {
                         let cue = &spec.captions[ci];
@@ -824,7 +885,9 @@ pub fn render_nle_unified_streaming(
             let mut next_cache_seq: u64 = 1;
 
             for clip_idx in 0..spec.clips.len() {
-                let clip = &spec.clips[clip_idx];
+                let mut clip_owned = spec.clips[clip_idx].clone();
+                clip_owned.path = resolve_proxy_path(&clip_owned.path, spec.proxy_policy);
+                let clip = &clip_owned;
                 let is_pure = is_pure_rust_clip_path(&clip.path);
                 let (mut src, est_frames, (dec_w, dec_h)) =
                     StreamingFrameSource::open(clip, width, height, fps, spec.auto_reframe)?;
@@ -871,17 +934,31 @@ pub fn render_nle_unified_streaming(
                     0usize
                 };
 
-                // Helper to process 1 raw decoded clip frame through AutoReframe + 32f grade + CinemaFx.
+                // Helper to process 1 raw decoded clip frame through AutoReframe + 32f grade + CinemaFx + PowerWindow.
                 let process_clip_frame = |raw: RgbaImage, local_idx: usize| -> ZStudioResult<RgbaImage> {
                     let mut lin = LinearImageF32::from_rgba8(&raw);
-                    if !clip_ops.is_empty() {
-                        lin = apply_photo_pipeline_f32(lin, &clip_ops, theme)?.0;
-                    }
-                    if !clip.cinema_fx.is_empty() {
-                        let src_t = clip.start_sec.unwrap_or(0.0).max(0.0)
-                            + (local_idx as f64 / f64::from(fps))
-                                * f64::from(clip.speed.unwrap_or(1.0).clamp(0.25, 4.0));
-                        lin = apply_cinema_fx_stack_linear(lin, &clip.cinema_fx, theme, src_t)?;
+                    let local_t = local_idx as f64 / f64::from(fps);
+                    let src_t = clip.start_sec.unwrap_or(0.0).max(0.0)
+                        + if let Some(ref ramp) = clip.speed_ramp
+                            && !ramp.is_empty()
+                        {
+                            ramp.source_time_at(local_t)
+                        } else {
+                            local_t * f64::from(clip.speed.unwrap_or(1.0).clamp(0.25, 4.0))
+                        };
+                    if !clip_ops.is_empty() || !clip.cinema_fx.is_empty() {
+                        let before = clip.power_window.as_ref().map(|_| lin.clone());
+                        if !clip_ops.is_empty() {
+                            lin = apply_photo_pipeline_f32(lin, &clip_ops, theme)?.0;
+                        }
+                        if !clip.cinema_fx.is_empty() {
+                            lin = apply_cinema_fx_stack_linear(lin, &clip.cinema_fx, theme, src_t)?;
+                        }
+                        if let (Some(mut base_lin), Some(pw)) = (before, &clip.power_window) {
+                            let mw = rasterize_power_window_mask(pw, lin.width, lin.height, local_t);
+                            base_lin.blend_with_mask(&lin, &mw);
+                            lin = base_lin;
+                        }
                     }
                     if let Some(ref crops) = reframe_crops {
                         let [cx, cy, cw, ch] = crops
@@ -906,7 +983,7 @@ pub fn render_nle_unified_streaming(
                 let mut overlap_pos = 0usize;
                 let mut local_idx = 0usize;
 
-                while let Some(raw_frame) = src.next_frame()? {
+                let mut emit_clip_frame = |raw_frame: RgbaImage| -> ZStudioResult<()> {
                     let mut cur = process_clip_frame(raw_frame, local_idx)?;
                     local_idx += 1;
 
@@ -960,6 +1037,34 @@ pub fn render_nle_unified_streaming(
                                 emit_post_frame(img, &mut cache)?;
                             }
                         }
+                    }
+                    Ok(())
+                };
+
+                if let Some(stab_spec) = clip.stabilize {
+                    // Bounded-RAM chunked Warp Stabilizer (<= 128 MiB per chunk even at 4K)
+                    let bytes_per_f32_frame = (dec_w as usize * dec_h as usize * 16).max(1);
+                    let chunk_cap = (128 * 1024 * 1024 / bytes_per_f32_frame).clamp(8, 64);
+                    let mut chunk: Vec<LinearImageF32> = Vec::with_capacity(chunk_cap);
+                    while let Some(raw_frame) = src.next_frame()? {
+                        chunk.push(LinearImageF32::from_rgba8(&raw_frame));
+                        if chunk.len() >= chunk_cap {
+                            let (stab_frames, _) = stabilize_frames_warp(&chunk, stab_spec)?;
+                            chunk.clear();
+                            for sf in stab_frames {
+                                emit_clip_frame(sf.to_rgba8())?;
+                            }
+                        }
+                    }
+                    if !chunk.is_empty() {
+                        let (stab_frames, _) = stabilize_frames_warp(&chunk, stab_spec)?;
+                        for sf in stab_frames {
+                            emit_clip_frame(sf.to_rgba8())?;
+                        }
+                    }
+                } else {
+                    while let Some(raw_frame) = src.next_frame()? {
+                        emit_clip_frame(raw_frame)?;
                     }
                 }
 

@@ -257,6 +257,76 @@ pub enum CinemaFxOp {
         #[serde(alias = "effect")]
         photo_op: Box<PhotoOp>,
     },
+    /// FilmCraft / DaVinci HSL Secondary Qualifier with denoised matte & targeted color grading.
+    HslSecondary {
+        hue_center_deg: f32,
+        #[serde(default = "default_hsl_hue_width")]
+        hue_width_deg: f32,
+        #[serde(default)]
+        sat_min: f32,
+        #[serde(default = "default_one_fx")]
+        sat_max: f32,
+        #[serde(default)]
+        luma_min: f32,
+        #[serde(default = "default_one_fx")]
+        luma_max: f32,
+        #[serde(default = "default_hsl_feather")]
+        feather: f32,
+        #[serde(default = "default_hsl_denoise")]
+        denoise_radius: u32,
+        #[serde(default)]
+        hue_shift_deg: f32,
+        #[serde(default = "default_one_fx")]
+        sat_scale: f32,
+        #[serde(default = "default_one_fx")]
+        luma_gain: f32,
+        #[serde(default)]
+        temperature: f32,
+        #[serde(default)]
+        invert: bool,
+    },
+    /// FilmCraft Alpha Edge Light Wrap bleeding bright background glow over keyed foreground edges.
+    LightWrap {
+        #[serde(default = "default_lightwrap_rad")]
+        radius_px: f32,
+        #[serde(default = "default_lightwrap_int")]
+        intensity: f32,
+        #[serde(default = "default_white_bg")]
+        bg_color: String,
+        #[serde(default)]
+        desaturate: f32,
+    },
+    /// ITU-R BT.2390 EETF HDR -> SDR Cinema Tone Mapper (ST.2084 PQ Hermite knee + gamut compression).
+    Bt2390HdrToneMap {
+        #[serde(default = "default_hdr_src_peak")]
+        src_peak_nits: f32,
+        #[serde(default = "default_hdr_dst_peak")]
+        dst_peak_nits: f32,
+        #[serde(default = "default_true_fx")]
+        gamut_compress: bool,
+    },
+}
+
+fn default_hsl_hue_width() -> f32 {
+    35.0
+}
+fn default_hsl_feather() -> f32 {
+    0.15
+}
+fn default_hsl_denoise() -> u32 {
+    2
+}
+fn default_lightwrap_rad() -> f32 {
+    12.0
+}
+fn default_lightwrap_int() -> f32 {
+    0.45
+}
+fn default_hdr_src_peak() -> f32 {
+    1000.0
+}
+fn default_hdr_dst_peak() -> f32 {
+    203.0
 }
 
 // ── Pixmap <-> LinearImageF32 Conversion & Linear Motion Blur ────────────────
@@ -861,6 +931,284 @@ pub fn apply_cinema_fx_op_linear(
             let (out, _) =
                 apply_photo_pipeline_f32(img, std::slice::from_ref(photo_op.as_ref()), theme)?;
             Ok(out)
+        }
+        CinemaFxOp::HslSecondary {
+            hue_center_deg,
+            hue_width_deg,
+            sat_min,
+            sat_max,
+            luma_min,
+            luma_max,
+            feather,
+            denoise_radius,
+            hue_shift_deg,
+            sat_scale,
+            luma_gain,
+            temperature,
+            invert,
+        } => {
+            apply_hsl_secondary_f32(
+                &mut img,
+                *hue_center_deg,
+                *hue_width_deg,
+                *sat_min,
+                *sat_max,
+                *luma_min,
+                *luma_max,
+                *feather,
+                *denoise_radius,
+                *hue_shift_deg,
+                *sat_scale,
+                *luma_gain,
+                *temperature,
+                *invert,
+            );
+            Ok(img)
+        }
+        CinemaFxOp::LightWrap {
+            radius_px,
+            intensity,
+            bg_color,
+            desaturate,
+        } => {
+            apply_light_wrap_f32(&mut img, *radius_px, *intensity, bg_color, *desaturate, theme);
+            Ok(img)
+        }
+        CinemaFxOp::Bt2390HdrToneMap {
+            src_peak_nits,
+            dst_peak_nits,
+            gamut_compress,
+        } => {
+            apply_bt2390_hdr_tonemap_f32(&mut img, *src_peak_nits, *dst_peak_nits, *gamut_compress);
+            Ok(img)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_hsl_secondary_f32(
+    img: &mut LinearImageF32,
+    hue_center_deg: f32,
+    hue_width_deg: f32,
+    sat_min: f32,
+    sat_max: f32,
+    luma_min: f32,
+    luma_max: f32,
+    feather: f32,
+    denoise_radius: u32,
+    hue_shift_deg: f32,
+    sat_scale: f32,
+    luma_gain: f32,
+    temperature: f32,
+    invert: bool,
+) {
+    let w = img.width as usize;
+    let h = img.height as usize;
+    let n = w * h;
+    if n == 0 {
+        return;
+    }
+    let hw = hue_width_deg.clamp(2.0, 180.0);
+    let fea = feather.clamp(0.01, 0.5);
+    let h_fea = (fea * 90.0).max(2.0);
+    let s_lo = sat_min.clamp(0.0, 1.0);
+    let s_hi = sat_max.clamp(s_lo, 1.0);
+    let l_lo = luma_min.clamp(0.0, 1.0);
+    let l_hi = luma_max.clamp(l_lo, 1.0);
+
+    let mut matte = vec![0.0_f32; n];
+    for (i, p) in img.pixels.iter().enumerate() {
+        let r = linear_to_srgb(p[0]);
+        let g = linear_to_srgb(p[1]);
+        let b = linear_to_srgb(p[2]);
+        let mx = r.max(g).max(b);
+        let mn = r.min(g).min(b);
+        let delta = mx - mn;
+        let sat = if mx > 1e-5 { delta / mx } else { 0.0 };
+        let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let hue = if delta < 1e-5 {
+            0.0
+        } else if (mx - r).abs() < 1e-6 {
+            60.0 * (((g - b) / delta).rem_euclid(6.0))
+        } else if (mx - g).abs() < 1e-6 {
+            60.0 * (((b - r) / delta) + 2.0)
+        } else {
+            60.0 * (((r - g) / delta) + 4.0)
+        };
+        let dh = ((hue - hue_center_deg + 540.0).rem_euclid(360.0) - 180.0).abs();
+        let hm = 1.0 - crate::photo_algo::smoothstep(hw * 0.5, hw * 0.5 + h_fea, dh);
+        let sm = crate::photo_algo::smoothstep((s_lo - fea).max(0.0), s_lo, sat)
+            * (1.0 - crate::photo_algo::smoothstep(s_hi, (s_hi + fea).min(1.0), sat));
+        let lm = crate::photo_algo::smoothstep((l_lo - fea).max(0.0), l_lo, luma)
+            * (1.0 - crate::photo_algo::smoothstep(l_hi, (l_hi + fea).min(1.0), luma));
+        let m = (hm * sm * lm).clamp(0.0, 1.0);
+        matte[i] = if invert { 1.0 - m } else { m };
+    }
+    if denoise_radius > 0 {
+        matte = crate::photo_algo::box_mean_f32(&matte, w, h, (denoise_radius as usize).min(12));
+    }
+
+    let (sh_sin, sh_cos) = hue_shift_deg.to_radians().sin_cos();
+    let sc = sat_scale.clamp(0.0, 3.0);
+    let lg = luma_gain.clamp(0.1, 4.0);
+    let tmp = temperature.clamp(-1.0, 1.0);
+
+    for (p, &m) in img.pixels.iter_mut().zip(&matte) {
+        if m <= 1e-4 {
+            continue;
+        }
+        let lab = linear_rgb_to_oklab([p[0], p[1], p[2]]);
+        let na = (lab[1] * sh_cos - lab[2] * sh_sin) * sc;
+        let nb = (lab[1] * sh_sin + lab[2] * sh_cos) * sc;
+        let mut grad_lin = oklab_to_linear_rgb([lab[0], na, nb]);
+        grad_lin[0] = (grad_lin[0] * lg * (1.0 + 0.16 * tmp)).max(0.0);
+        grad_lin[1] = (grad_lin[1] * lg).max(0.0);
+        grad_lin[2] = (grad_lin[2] * lg * (1.0 - 0.16 * tmp)).max(0.0);
+        p[0] = p[0] * (1.0 - m) + grad_lin[0] * m;
+        p[1] = p[1] * (1.0 - m) + grad_lin[1] * m;
+        p[2] = p[2] * (1.0 - m) + grad_lin[2] * m;
+    }
+}
+
+fn apply_light_wrap_f32(
+    img: &mut LinearImageF32,
+    radius_px: f32,
+    intensity: f32,
+    bg_color: &str,
+    desaturate: f32,
+    theme: &DocumentTheme,
+) {
+    let w = img.width as usize;
+    let h = img.height as usize;
+    let n = w * h;
+    let amt = intensity.clamp(0.0, 2.0);
+    if n == 0 || amt <= 1e-4 {
+        return;
+    }
+    let bg_u8 = Rgba8::resolve(bg_color, theme).unwrap_or(Rgba8::new(255, 255, 255, 255));
+    let mut bg = [
+        crate::darkroom::srgb_u8_to_linear(bg_u8.r),
+        crate::darkroom::srgb_u8_to_linear(bg_u8.g),
+        crate::darkroom::srgb_u8_to_linear(bg_u8.b),
+    ];
+    let des = desaturate.clamp(0.0, 1.0);
+    if des > 1e-4 {
+        let y = linear_luma(bg);
+        for c in &mut bg {
+            *c = *c * (1.0 - des) + y * des;
+        }
+    }
+
+    // Build exterior glow mask (`1 - alpha`) blurred across `radius_px` so bright wrap bleeds inward
+    let inv_alpha: Vec<[f32; 3]> = img
+        .pixels
+        .iter()
+        .map(|p| {
+            let ext = (1.0 - p[3]).clamp(0.0, 1.0);
+            [bg[0] * ext, bg[1] * ext, bg[2] * ext]
+        })
+        .collect();
+    let blurred = box_gaussian_rgb_f32(&inv_alpha, w, h, radius_px.clamp(1.0, 64.0));
+    for (p, wrap) in img.pixels.iter_mut().zip(&blurred) {
+        let fg_a = p[3].clamp(0.0, 1.0);
+        if fg_a <= 1e-4 {
+            continue;
+        }
+        let k = amt * fg_a;
+        p[0] = (p[0] + wrap[0] * k).max(0.0);
+        p[1] = (p[1] + wrap[1] * k).max(0.0);
+        p[2] = (p[2] + wrap[2] * k).max(0.0);
+    }
+}
+
+/// Exact ST.2084 PQ inverse EOTF (linear nits in `[0..10000]` -> PQ code `[0..1]`).
+#[inline]
+fn pq_encode_nits(nits: f64) -> f64 {
+    const M1: f64 = 0.159_301_757_812_5;
+    const M2: f64 = 78.843_75;
+    const C1: f64 = 0.835_937_5;
+    const C2: f64 = 18.851_562_5;
+    const C3: f64 = 18.687_5;
+    let y = (nits / 10_000.0).clamp(0.0, 1.0);
+    let ym = y.powf(M1);
+    ((C1 + C2 * ym) / (1.0 + C3 * ym)).powf(M2)
+}
+
+/// Exact ST.2084 PQ EOTF (PQ code `[0..1]` -> linear nits `[0..10000]`).
+#[inline]
+fn pq_decode_nits(pq: f64) -> f64 {
+    const M1: f64 = 0.159_301_757_812_5;
+    const M2: f64 = 78.843_75;
+    const C1: f64 = 0.835_937_5;
+    const C2: f64 = 18.851_562_5;
+    const C3: f64 = 18.687_5;
+    let p = pq.clamp(0.0, 1.0).powf(1.0 / M2);
+    let num = (p - C1).max(0.0);
+    let den = (C2 - C3 * p).max(1e-12);
+    10_000.0 * (num / den).powf(1.0 / M1)
+}
+
+/// ITU-R BT.2390 EETF Hermite spline knee mapping `nits` from `src_peak` to `dst_peak` in PQ space.
+pub fn bt2390_eetf_nits(nits: f64, src_peak: f64, dst_peak: f64) -> f64 {
+    if nits <= 0.0 || dst_peak >= src_peak {
+        return nits.max(0.0);
+    }
+    let e_src = pq_encode_nits(nits);
+    let max_src = pq_encode_nits(src_peak).max(1e-6);
+    let max_dst = pq_encode_nits(dst_peak);
+    let e1 = (e_src / max_src).clamp(0.0, 1.0);
+    let max_lum = (max_dst / max_src).clamp(0.0, 1.0);
+    let ks = (1.5 * max_lum - 0.5).clamp(0.0, max_lum);
+    let e2 = if e1 <= ks {
+        e1
+    } else {
+        let t = ((e1 - ks) / (1.0 - ks).max(1e-6)).clamp(0.0, 1.0);
+        let t2 = t * t;
+        let t3 = t2 * t;
+        let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+        let h10 = t3 - 2.0 * t2 + t;
+        let h01 = -2.0 * t3 + 3.0 * t2;
+        h00 * ks + h10 * (1.0 - ks) + h01 * max_lum
+    };
+    pq_decode_nits(e2 * max_src)
+}
+
+/// Applies ITU-R BT.2390 HDR -> SDR EETF tone mapping on scene-referred linear light (`1.0 = 203 nits`
+/// BT.2408 HDR reference white) with optional ACES Reference Gamut Compression.
+pub fn apply_bt2390_hdr_tonemap_f32(
+    img: &mut LinearImageF32,
+    src_peak_nits: f32,
+    dst_peak_nits: f32,
+    gamut_compress: bool,
+) {
+    const REF_WHITE_NITS: f64 = 203.0;
+    let sp = f64::from(src_peak_nits.clamp(100.0, 10_000.0));
+    let dp = f64::from(dst_peak_nits.clamp(80.0, 10_000.0));
+    let out_norm = 1.0 / dp.max(1.0);
+
+    for p in &mut img.pixels {
+        let mut r = f64::from(p[0]);
+        let mut g = f64::from(p[1]);
+        let mut b = f64::from(p[2]);
+        if gamut_compress {
+            let ach = r.max(g).max(b).max(1e-6);
+            for ch in [&mut r, &mut g, &mut b] {
+                let d = (ach - *ch) / ach;
+                if d > 0.8 {
+                    let excess = (d - 0.8) / 0.45;
+                    let comp = 0.8 + 0.45 * (excess / (1.0 + excess.powf(1.2)).powf(1.0 / 1.2));
+                    *ch = ach * (1.0 - comp);
+                }
+            }
+        }
+        let peak = r.max(g).max(b).max(0.0);
+        if peak > 1e-7 {
+            let src_nits = peak * REF_WHITE_NITS;
+            let mapped_nits = bt2390_eetf_nits(src_nits, sp, dp);
+            let scale = (mapped_nits * out_norm) / peak;
+            p[0] = (r * scale).max(0.0) as f32;
+            p[1] = (g * scale).max(0.0) as f32;
+            p[2] = (b * scale).max(0.0) as f32;
         }
     }
 }

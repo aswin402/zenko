@@ -500,6 +500,8 @@ pub const DOCUMENT_MIME_TYPES: &[(&str, &str)] = &[
     ("m4a", "audio/mp4"),
     ("aac", "audio/aac"),
     ("otio", "application/json; charset=utf-8"),
+    ("edl", "text/plain; charset=utf-8"),
+    ("fcpxml", "application/xml; charset=utf-8"),
     ("srt", "text/plain; charset=utf-8"),
     ("vtt", "text/vtt; charset=utf-8"),
     ("glb", "model/gltf-binary"),

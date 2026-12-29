@@ -52,14 +52,14 @@ pub use anime_motion::{
     split_text_units,
 };
 pub use audio::{
-    AudioBandKind, AudioFadeCurve, AudioFxOp, AudioMixBus, AudioMixClip, AudioMixReceipt,
-    AudioMixSpec, AudioMixTrack, AudioTrackRole, BROADCAST_SAMPLE_RATE, BiquadF64, BiquadKind,
-    EqBandSpec, LoudnessReport, MultiBandEnvelope, RationalFrameRate, StereoAudio,
-    TICKS_PER_SECOND, Tick, TimeRange, WaveformSyncResult, apply_audio_fx_op, apply_audio_fx_stack,
-    compute_smart_duck_envelope, constant_power_pan_gains, decode_wav_stereo_f32,
-    extract_multiband_at, measure_bs1770_loudness, measure_true_peak_linear,
-    normalize_stereo_bs1770, render_audio_mix, resample_kaiser_sinc, sample_audio_band_at,
-    sync_audio_gcc_phat, wsola_time_stretch_stereo,
+    AudioAutomationCurve, AudioAutomationPoint, AudioBandKind, AudioFadeCurve, AudioFxOp,
+    AudioMixBus, AudioMixClip, AudioMixReceipt, AudioMixSpec, AudioMixTrack, AudioTrackRole,
+    BROADCAST_SAMPLE_RATE, BiquadF64, BiquadKind, EqBandSpec, LoudnessReport, MultiBandEnvelope,
+    RationalFrameRate, StereoAudio, TICKS_PER_SECOND, Tick, TimeRange, WaveformSyncResult,
+    apply_audio_fx_op, apply_audio_fx_stack, compute_smart_duck_envelope, constant_power_pan_gains,
+    decode_wav_stereo_f32, extract_multiband_at, fx_stack_latency_samples,
+    measure_bs1770_loudness, measure_true_peak_linear, normalize_stereo_bs1770, render_audio_mix,
+    resample_kaiser_sinc, sample_audio_band_at, sync_audio_gcc_phat, wsola_time_stretch_stereo,
 };
 pub use audio_dsp::{
     AudioAnalysisReport, DEFAULT_STUDIO_AUDIO_RATE, DecodedMonoAudio, SOUNDTRACK_KINDS, SfxEvent,
@@ -82,11 +82,12 @@ pub use compositor::{
     CinemaFxOp, ColorMatchStats, EchoOperator, EchoSpec, Perspective25DSpec, ResponsiveTimeSpec,
     ShapeOperator, SpatialKeyframe, SpatialMotionPath, SpatialSample, TextAnimatorSpec,
     TextAnimatorUnitResult, TextRangeShape, TrackMatteKind, apply_adjustment_layer_to_pixmap,
-    apply_cinema_fx_op_linear, apply_cinema_fx_stack_linear, apply_cinema_fx_stack_pixmap,
-    apply_shape_operators, apply_track_matte_pixmaps, blend_pixmaps_linear_weighted,
-    composite_echo_stack_linear, encode_timeline_to_lottie_json, estimate_adaptive_blur_samples,
-    eval_responsive_time_sec, eval_text_animator_unit, extract_color_match_stats,
-    linear_f32_to_pixmap, pixmap_to_linear_f32, retime_roving_keyframes, retime_roving_spatial,
+    apply_bt2390_hdr_tonemap_f32, apply_cinema_fx_op_linear, apply_cinema_fx_stack_linear,
+    apply_cinema_fx_stack_pixmap, apply_shape_operators, apply_track_matte_pixmaps,
+    blend_pixmaps_linear_weighted, bt2390_eetf_nits, composite_echo_stack_linear,
+    encode_timeline_to_lottie_json, estimate_adaptive_blur_samples, eval_responsive_time_sec,
+    eval_text_animator_unit, extract_color_match_stats, linear_f32_to_pixmap,
+    pixmap_to_linear_f32, retime_roving_keyframes, retime_roving_spatial,
     solve_and_apply_color_match, warp_pixmap_perspective_25d,
 };
 pub use constants::{
@@ -183,14 +184,20 @@ pub use nle::{
     NleTransitionKind, export_motion_to_otio_json, export_nle_to_otio_json, render_nle_edit,
 };
 pub use nle_ops::{
-    DEFAULT_LZ4_CACHE_BYTES, DEFAULT_MIN_SHOT_SEC, DEFAULT_OPTICAL_FLOW_LEVELS,
-    DEFAULT_SCENE_CUT_THRESHOLD, Lz4CacheStats, Lz4FrameCache, MAX_MULTITRACK_LANES,
-    MediaAudioProbe, MediaProbeReport, MediaVideoProbe, NleEditOp, NleEditReceipt, NleVideoTrack,
-    OpticalFlowField, STREAM_RENDER_CHUNK_FRAMES, SceneCut, SceneCutReport,
-    apply_auto_reframe_frames, apply_nle_edit_ops, compute_auto_reframe_crops,
-    detect_scene_cuts_file, detect_scene_cuts_rgba, estimate_optical_flow_lk,
-    import_otio_to_nle_spec, interpolate_frame_optical_flow, lz4_compress_block,
-    lz4_decompress_block, probe_media_metadata, warp_rgba_backward,
+    AnimatedPowerWindow, BezierMaskKeyframe, BezierVertex, DEFAULT_LZ4_CACHE_BYTES,
+    DEFAULT_MIN_SHOT_SEC, DEFAULT_OPTICAL_FLOW_LEVELS, DEFAULT_SCENE_CUT_THRESHOLD, Lz4CacheStats,
+    Lz4FrameCache, MAX_MULTITRACK_LANES, MediaAudioProbe, MediaKeyInterp, MediaKeyframe,
+    MediaKeyframeTrack, MediaProbeReport, MediaVideoProbe, MotionTrackMethod, MotionTransform2D,
+    MulticamAngle, MulticamSwitch, NleAdjustmentClip, NleEditOp, NleEditReceipt, NleVideoTrack,
+    OpticalFlowField, ProxyPolicy, STREAM_RENDER_CHUNK_FRAMES, SceneCut, SceneCutReport,
+    SpeedRampCurve, SpeedRampNode, StabilizeEdgeMode, WarpStabilizeSpec, apply_auto_reframe_frames,
+    apply_nle_edit_ops, compile_multicam_to_nle_clips, compute_auto_reframe_crops,
+    detect_scene_cuts_file, detect_scene_cuts_rgba, estimate_optical_flow_lk, export_nle_to_edl,
+    export_nle_to_fcpxml, flatten_nested_sequence, import_edl_to_nle_spec,
+    import_fcpxml_to_nle_spec, import_otio_to_nle_spec, interpolate_frame_optical_flow,
+    lz4_compress_block, lz4_decompress_block, probe_media_metadata, propagate_power_window_track,
+    rasterize_power_window_mask, resolve_proxy_path, stabilize_frames_warp, track_motion_2d,
+    track_planar_quad, warp_rgba_backward,
 };
 pub use photo_ops::{
     BLEND_MODE_NAMES, BlendMode, ImageHistogram, Lut3D, PHOTO_LUT_PRESETS, PhotoEditReceipt,
@@ -4747,6 +4754,9 @@ LUT_3D_SIZE 2
                     role: AudioTrackRole::Voice,
                     gain_db: 0.0,
                     pan: 0.0,
+                    gain_automation: None,
+                    pan_automation: None,
+                    latency_samples: 0,
                     mute: false,
                     solo: false,
                     duck_under_voice_db: None,
@@ -4780,6 +4790,9 @@ LUT_3D_SIZE 2
                     role: AudioTrackRole::Music,
                     gain_db: -6.0,
                     pan: 0.0,
+                    gain_automation: None,
+                    pan_automation: None,
+                    latency_samples: 0,
                     mute: false,
                     solo: false,
                     duck_under_voice_db: Some(-12.0),
@@ -6325,6 +6338,511 @@ LUT_3D_SIZE 2
                 && (c_mhc[1] - 0.35).abs() < 0.02
                 && (c_mhc[2] - 0.12).abs() < 0.02,
             "MHC 5x5 Bayer demosaic should recover exact RGB (0.75, 0.35, 0.12), got {c_mhc:?}"
+        );
+    }
+
+    #[test]
+    fn phase4_motion_tracking_planar_quad_warp_stabilizer_and_tracked_power_window() {
+        // Synthesize a high-corner-energy checkerboard + circle texture shifted by known sub-pixel camera jitter
+        let (w, h) = (96usize, 96usize);
+        let render_shifted = |ox: f32, oy: f32| -> LinearImageF32 {
+            let mut img = LinearImageF32::new_zeroed(w as u32, h as u32).expect("frame");
+            for y in 0..h {
+                for x in 0..w {
+                    let sx = x as f32 - ox;
+                    let sy = y as f32 - oy;
+                    let gx = (sx * 0.45).sin();
+                    let gy = (sy * 0.45).cos();
+                    let pat = (gx * gy * 0.5 + 0.5).clamp(0.0, 1.0);
+                    let r = ((sx - 48.0).hypot(sy - 48.0) - 22.0).abs();
+                    let ring = (1.0 - (r / 4.0).clamp(0.0, 1.0)) * 0.4;
+                    let v = (0.12 + 0.55 * pat + ring).clamp(0.0, 1.0);
+                    img.pixels[y * w + x] = [v, v * 0.88, v * 0.72, 1.0];
+                }
+            }
+            img
+        };
+
+        // 1. Shi–Tomasi + 4-level Pyramidal LK + Forward–Backward + Umeyama 2D Translation Tracking
+        let f0 = render_shifted(0.0, 0.0);
+        let f1 = render_shifted(3.5, -2.0);
+        let f2 = render_shifted(7.0, -4.0);
+        let tfs = track_motion_2d(&[f0.clone(), f1.clone(), f2.clone()], None, MotionTrackMethod::Position);
+        assert_eq!(tfs.len(), 2);
+        assert!(
+            (tfs[0].tx - 3.5).abs() < 0.7 && (tfs[0].ty + 2.0).abs() < 0.7,
+            "LK + Umeyama tracker should measure (+3.5, -2.0) px shift, got ({:.2}, {:.2})",
+            tfs[0].tx,
+            tfs[0].ty
+        );
+
+        // 2. 4-Corner Planar DLT Homography Tracking
+        let quad0 = [[28.0_f32, 28.0], [68.0, 28.0], [68.0, 68.0], [28.0, 68.0]];
+        let quads = track_planar_quad(&[f0.clone(), f1.clone()], quad0);
+        assert_eq!(quads.len(), 2);
+        let mean_dx: f32 = (0..4).map(|k| quads[1][k][0] - quad0[k][0]).sum::<f32>() * 0.25;
+        let mean_dy: f32 = (0..4).map(|k| quads[1][k][1] - quad0[k][1]).sum::<f32>() * 0.25;
+        assert!(
+            (mean_dx - 3.5).abs() < 1.0 && (mean_dy + 2.0).abs() < 1.0,
+            "Planar 4-corner tracker should shift quad by ~(3.5, -2.0), got ({mean_dx:.2}, {mean_dy:.2})"
+        );
+
+        // 3. Warp Stabilizer: alternating camera shake reduced cleanly in AutoScale & SynthesizeEdges modes
+        let jitter_offsets = [
+            (0.0_f32, 0.0_f32),
+            (4.0, -3.0),
+            (-3.5, 3.0),
+            (3.5, -2.5),
+            (-3.0, 2.5),
+            (3.0, -2.0),
+            (0.0, 0.0),
+        ];
+        let shaky: Vec<LinearImageF32> = jitter_offsets
+            .iter()
+            .map(|&(dx, dy)| render_shifted(dx, dy))
+            .collect();
+        let raw_tfs = track_motion_2d(&shaky, None, MotionTrackMethod::Position);
+        let raw_energy: f64 = raw_tfs.iter().map(|t| t.tx.hypot(t.ty)).sum();
+
+        let (stab_auto, zoom) = stabilize_frames_warp(
+            &shaky,
+            WarpStabilizeSpec {
+                smoothness: 75.0,
+                edge_mode: StabilizeEdgeMode::AutoScale,
+                max_zoom: 1.25,
+            },
+        )
+        .expect("stabilize auto scale");
+        assert_eq!(stab_auto.len(), shaky.len());
+        assert!((1.0..=1.25).contains(&zoom));
+        let stab_tfs = track_motion_2d(&stab_auto, None, MotionTrackMethod::Position);
+        let stab_energy: f64 = stab_tfs.iter().map(|t| t.tx.hypot(t.ty)).sum();
+        assert!(
+            stab_energy < raw_energy * 0.55,
+            "Warp stabilizer must substantially reduce shake energy (raw={raw_energy:.2}, stab={stab_energy:.2})"
+        );
+
+        let (stab_synth, synth_zoom) = stabilize_frames_warp(
+            &shaky,
+            WarpStabilizeSpec {
+                smoothness: 70.0,
+                edge_mode: StabilizeEdgeMode::SynthesizeEdges,
+                max_zoom: 1.25,
+            },
+        )
+        .expect("stabilize synthesize edges");
+        assert_eq!(stab_synth.len(), shaky.len());
+        assert!((synth_zoom - 1.0).abs() < 1e-4, "SynthesizeEdges must keep zoom=1.0");
+
+        // 4. Tracked Animated Bézier Power Window propagation + feathered rasterization
+        let init_verts = vec![
+            BezierVertex { pt: [32.0, 32.0], handle_in: [0.0, 0.0], handle_out: [0.0, 0.0] },
+            BezierVertex { pt: [60.0, 32.0], handle_in: [0.0, 0.0], handle_out: [0.0, 0.0] },
+            BezierVertex { pt: [60.0, 60.0], handle_in: [0.0, 0.0], handle_out: [0.0, 0.0] },
+            BezierVertex { pt: [32.0, 60.0], handle_in: [0.0, 0.0], handle_out: [0.0, 0.0] },
+        ];
+        let pw = propagate_power_window_track(
+            &[f0, f1, f2],
+            &init_verts,
+            24,
+            MotionTrackMethod::Position,
+        );
+        assert_eq!(pw.keyframes.len(), 3);
+        let shifted_cx: f32 = pw.keyframes[2].vertices.iter().map(|v| v.pt[0]).sum::<f32>() * 0.25;
+        assert!(
+            shifted_cx > 50.0,
+            "Tracked power window centroid X should follow +7px motion from 46 -> ~53, got {shifted_cx:.2}"
+        );
+        let mask_t0 = rasterize_power_window_mask(&pw, 96, 96, 0.0);
+        assert!(mask_t0[46 * 96 + 46] > 0.95, "Power window interior must be opaque");
+        assert!(mask_t0[4 * 96 + 4] < 0.05, "Power window exterior must be zero");
+    }
+
+    #[test]
+    fn phase4_speed_ramp_media_keyframes_nested_multicam_proxy_edl_and_fcpxml() {
+        // 1. Smooth Bézier Speed-Ramp exact Simpson integration
+        let ramp = SpeedRampCurve {
+            nodes: vec![
+                SpeedRampNode { timeline_sec: 0.0, speed: 1.0 },
+                SpeedRampNode { timeline_sec: 2.0, speed: 3.0 },
+                SpeedRampNode { timeline_sec: 4.0, speed: 1.0 },
+            ],
+        };
+        let s1 = ramp.source_time_at(1.0);
+        let s2 = ramp.source_time_at(2.0);
+        let s4 = ramp.source_time_at(4.0);
+        // Symmetric smoothstep 1 -> 3 over [0,2] integrates to exact mean 2.0 * 2.0 = 4.0;
+        // and 3 -> 1 over [2,4] also integrates to 4.0, total = 8.0!
+        assert!((s2 - 4.0).abs() < 1e-4, "Simpson integral over [0,2] must be 4.0, got {s2}");
+        assert!((s4 - 8.0).abs() < 1e-4, "Simpson integral over [0,4] must be 8.0, got {s4}");
+        assert!(s1 > 1.0 && s1 < s2 && s2 < s4, "Source time must be strictly monotonic");
+
+        // 2. Media-time Keyframes (stay locked to source timestamp across speed ramps)
+        let kf_track = MediaKeyframeTrack {
+            param: "exposure".into(),
+            keyframes: vec![
+                MediaKeyframe { media_sec: 0.0, value: 0.0, interp: MediaKeyInterp::Linear },
+                MediaKeyframe { media_sec: 4.0, value: 2.0, interp: MediaKeyInterp::EaseInOut },
+                MediaKeyframe { media_sec: 8.0, value: 0.0, interp: MediaKeyInterp::Hold },
+            ],
+        };
+        assert!((kf_track.eval_at_media_time(2.0).expect("mid") - 1.0).abs() < 1e-4);
+        assert!((kf_track.eval_at_media_time(6.0).expect("ease mid") - 1.0).abs() < 1e-4);
+
+        // 3. Multicam compilation + Nested sequence flattening + Proxy fallback
+        let angles = vec![
+            MulticamAngle { id: "camA".into(), path: "/tmp/a.mp4".into(), sync_offset_sec: 0.0, grade: None },
+            MulticamAngle { id: "camB".into(), path: "/tmp/b.mp4".into(), sync_offset_sec: 1.5, grade: None },
+        ];
+        let switches = vec![
+            MulticamSwitch { timeline_sec: 0.0, angle_id: "camA".into(), transition_in: NleTransitionKind::Cut, transition_sec: None },
+            MulticamSwitch { timeline_sec: 3.0, angle_id: "camB".into(), transition_in: NleTransitionKind::Crossfade, transition_sec: Some(0.5) },
+        ];
+        let mc_clips = compile_multicam_to_nle_clips(&angles, &switches, 7.0).expect("compile multicam");
+        assert_eq!(mc_clips.len(), 2);
+        assert!((mc_clips[1].start_sec.expect("camB start") - 4.5).abs() < 1e-4);
+        assert!((mc_clips[1].duration_sec.expect("camB dur") - 4.0).abs() < 1e-4);
+
+        let nested = NleEditSpec {
+            title: Some("Inner".into()),
+            fps: Some(24),
+            clips: mc_clips.clone(),
+            grade: Some(NleColorGrade { exposure: Some(0.3), ..Default::default() }),
+            ..Default::default()
+        };
+        let flat = flatten_nested_sequence(&nested, Some(5.0));
+        assert_eq!(flat.len(), 2);
+        assert!((flat[1].duration_sec.expect("clamped") - 2.0).abs() < 1e-4);
+        assert!(flat[0].grade.is_some(), "Flattened nested clips inherit nested grade");
+        assert_eq!(
+            resolve_proxy_path("/nonexistent/shot.mp4", ProxyPolicy::PreferProxyIfPresent),
+            "/nonexistent/shot.mp4"
+        );
+
+        // 4. Bidirectional CMX 3600 EDL Round-Trip
+        let mut full_spec = NleEditSpec {
+            title: Some("ZENKO REEL".into()),
+            width: Some(1920),
+            height: Some(1080),
+            fps: Some(24),
+            clips: mc_clips,
+            tracks: vec![NleVideoTrack {
+                id: "V2".into(),
+                clips: vec![NleClip {
+                    path: "/tmp/overlay_broll.mp4".into(),
+                    timeline_start_sec: Some(1.0),
+                    start_sec: Some(0.0),
+                    duration_sec: Some(2.5),
+                    ..Default::default()
+                }],
+                opacity: 0.85,
+                blend_mode: BlendMode::Screen,
+                visible: true,
+                muted: false,
+            }],
+            ..Default::default()
+        };
+        let edl = export_nle_to_edl(&full_spec);
+        assert!(edl.contains("TITLE: ZENKO REEL") && edl.contains("FCM: NON-DROP FRAME"));
+        assert!(edl.contains("* FROM CLIP NAME: MC:camA") && edl.contains("* SOURCE FILE: /tmp/a.mp4"));
+        let edl_back = import_edl_to_nle_spec(&edl, 24).expect("import EDL");
+        assert_eq!(edl_back.clips.len(), 2);
+        assert_eq!(edl_back.clips[0].path, "/tmp/a.mp4");
+        assert_eq!(edl_back.clips[1].path, "/tmp/b.mp4");
+        assert!(matches!(edl_back.clips[1].transition_in, NleTransitionKind::Crossfade));
+
+        // 5. Bidirectional FCPXML 1.11 Round-Trip (multi-lane V1 + V2!)
+        full_spec.clips[0].label = Some("Intro".into());
+        let fcpxml = export_nle_to_fcpxml(&full_spec).expect("export FCPXML");
+        assert!(fcpxml.contains("<fcpxml version=\"1.11\">") && fcpxml.contains("lane=\"1\""));
+        let fcp_back = import_fcpxml_to_nle_spec(&fcpxml).expect("import FCPXML");
+        assert_eq!(fcp_back.clips.len(), 2);
+        assert_eq!(fcp_back.clips[0].path, "/tmp/a.mp4");
+        assert_eq!(fcp_back.tracks.len(), 1, "FCPXML lane=1 must round-trip into V2 track");
+        assert_eq!(fcp_back.tracks[0].clips[0].path, "/tmp/overlay_broll.mp4");
+    }
+
+    #[test]
+    fn phase4_hsl_secondary_light_wrap_bt2390_hdr_and_audio_pdc_automation_fx() {
+        let theme = zenko_zcraft::constants::resolve_theme(Some("obsidian_vermilion"));
+
+        // 1. HSL Secondary Qualifier: shift saturated RED half toward GREEN while leaving BLUE half untouched!
+        let mut split = LinearImageF32::new_zeroed(32, 16).expect("split");
+        for y in 0..16 {
+            for x in 0..32 {
+                split.pixels[y * 32 + x] = if x < 16 {
+                    [0.85, 0.04, 0.04, 1.0]
+                } else {
+                    [0.04, 0.08, 0.85, 1.0]
+                };
+            }
+        }
+        let hsl_out = apply_cinema_fx_op_linear(
+            split.clone(),
+            &CinemaFxOp::HslSecondary {
+                hue_center_deg: 0.0,
+                hue_width_deg: 35.0,
+                sat_min: 0.2,
+                sat_max: 1.0,
+                luma_min: 0.0,
+                luma_max: 1.0,
+                feather: 0.15,
+                denoise_radius: 1,
+                hue_shift_deg: 120.0,
+                sat_scale: 1.0,
+                luma_gain: 1.0,
+                temperature: 0.0,
+                invert: false,
+            },
+            theme,
+            0.0,
+        )
+        .expect("hsl secondary");
+        let red_shifted = hsl_out.pixels[8 * 32 + 4];
+        let blue_untouched = hsl_out.pixels[8 * 32 + 26];
+        assert!(
+            red_shifted[1] > red_shifted[0] * 2.0,
+            "HslSecondary +120 deg hue shift should turn red pixel green, got {red_shifted:?}"
+        );
+        assert!(
+            blue_untouched[2] > 0.75 && blue_untouched[0] < 0.1,
+            "HslSecondary targeting red must leave blue untouched, got {blue_untouched:?}"
+        );
+
+        // 2. LightWrap: bright warm backlight must spill onto foreground alpha edge interior
+        let mut keyed = LinearImageF32::new_zeroed(48, 48).expect("keyed");
+        keyed.pixels.fill([0.0, 0.0, 0.0, 0.0]);
+        for y in 8..40 {
+            for x in 8..40 {
+                keyed.pixels[y * 48 + x] = [0.05, 0.05, 0.05, 1.0];
+            }
+        }
+        let wrapped = apply_cinema_fx_op_linear(
+            keyed,
+            &CinemaFxOp::LightWrap {
+                radius_px: 3.0,
+                intensity: 0.8,
+                bg_color: "#ffffff".into(),
+                desaturate: 0.0,
+            },
+            theme,
+            0.0,
+        )
+        .expect("light wrap");
+        assert!(
+            wrapped.pixels[8 * 48 + 24][0] > wrapped.pixels[24 * 48 + 24][0] + 0.15,
+            "LightWrap must illuminate foreground silhouette rim stronger than deep core (rim={:.3}, core={:.3})",
+            wrapped.pixels[8 * 48 + 24][0],
+            wrapped.pixels[24 * 48 + 24][0]
+        );
+
+        // 3. ITU-R BT.2390 EETF HDR -> SDR Cinema Tone Mapping
+        let peak_out = bt2390_eetf_nits(1000.0, 1000.0, 203.0);
+        let mid_out = bt2390_eetf_nits(100.0, 1000.0, 203.0);
+        assert!(
+            (peak_out - 203.0).abs() < 3.0 && mid_out < peak_out && mid_out > 70.0,
+            "BT.2390 EETF should roll 1000 nits smoothly to ~203 nits while preserving 100-nit midtones (mid={mid_out:.1}, peak={peak_out:.1})"
+        );
+        let mut hdr_img = LinearImageF32::new_zeroed(4, 4).expect("hdr");
+        hdr_img.pixels.fill([4.0, 2.5, 0.5, 1.0]);
+        apply_bt2390_hdr_tonemap_f32(&mut hdr_img, 1000.0, 203.0, true);
+        assert!(hdr_img.pixels[0][0] <= 1.01 && hdr_img.pixels[0][0] > 0.7);
+
+        // 4. Pro Audio DSP: StereoReverb, StereoDelay (ping-pong), MultibandCompressor, PitchShift
+        let sr = BROADCAST_SAMPLE_RATE;
+        let n = sr as usize; // 1.0 sec
+        let mut imp = StereoAudio::silence(n, sr);
+        imp.left[480] = 0.8;
+        imp.right[480] = 0.0;
+
+        let mut rev = imp.clone();
+        apply_audio_fx_op(
+            &mut rev,
+            &AudioFxOp::StereoReverb {
+                room_size: 0.7,
+                damping: 0.4,
+                pre_delay_ms: 10.0,
+                wet: 0.5,
+                dry: 0.5,
+                width: 1.0,
+            },
+        );
+        let tail_rms: f32 = rev.left[8_000..16_000].iter().map(|s| s * s).sum::<f32>().sqrt();
+        assert!(tail_rms > 1e-3, "StereoReverb must produce audible reverberant tail");
+
+        let mut del = imp.clone();
+        apply_audio_fx_op(
+            &mut del,
+            &AudioFxOp::StereoDelay {
+                delay_left_ms: 50.0,
+                delay_right_ms: 50.0,
+                feedback: 0.4,
+                high_cut_hz: 6000.0,
+                ping_pong: true,
+                wet: 0.8,
+                dry: 0.5,
+            },
+        );
+        // First echo lands on Left at 480 + 2400 = 2880, then ping-pong bounces to Right at 2880 + 2400 = 5280!
+        let left_echo_peak = del.left[2700..3200].iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        let right_echo_peak = del.right[5000..5600].iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(
+            left_echo_peak > 0.3 && right_echo_peak > 0.04,
+            "Ping-pong delay must echo L at 50ms ({left_echo_peak:.3}) then bounce R at 100ms ({right_echo_peak:.3})"
+        );
+
+        // Multiband compressor compresses loud 1 kHz mid-band sine smoothly
+        let mut tone = StereoAudio::silence(n, sr);
+        for i in 0..n {
+            let v = 0.75 * (std::f32::consts::TAU * 1000.0 * i as f32 / sr as f32).sin();
+            tone.left[i] = v;
+            tone.right[i] = v;
+        }
+        let mut mb = tone.clone();
+        apply_audio_fx_op(
+            &mut mb,
+            &AudioFxOp::MultibandCompressor {
+                low_split_hz: 200.0,
+                high_split_hz: 3200.0,
+                low_thresh_db: -24.0,
+                mid_thresh_db: -24.0,
+                high_thresh_db: -24.0,
+                ratio: 6.0,
+                attack_ms: 5.0,
+                release_ms: 80.0,
+                makeup_db: 0.0,
+            },
+        );
+        let mb_peak = mb.left[n / 2..].iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(mb_peak < 0.55, "MultibandCompressor should attenuate loud 1kHz signal, got {mb_peak:.3}");
+
+        let mut pitched = tone.clone();
+        apply_audio_fx_op(&mut pitched, &AudioFxOp::PitchShift { semitones: 5.0, mix: 1.0 });
+        assert_eq!(pitched.len(), tone.len(), "PitchShift must preserve exact sample duration");
+
+        // 5. Exact Plugin Delay Compensation (PDC) + 64-Sample Gain/Pan Automation in `render_audio_mix`
+        let mut pulse_buf = StereoAudio::silence(sr as usize / 2, sr);
+        let impulse_idx = 4_800usize; // 0.100s
+        pulse_buf.left[impulse_idx] = 0.4;
+        pulse_buf.right[impulse_idx] = 0.4;
+        let pulse_wav = pulse_buf.encode_wav_pcm16();
+
+        // Streaming lookahead latency reporting check
+        let lim_op = AudioFxOp::TruePeakLimiter {
+            ceiling_dbtp: -0.5,
+            lookahead_ms: 5.0,
+            release_ms: 40.0,
+        };
+        let expected_lat = fx_stack_latency_samples(std::slice::from_ref(&lim_op), sr);
+        assert_eq!(expected_lat, 240, "5 ms lookahead at 48 kHz must report 240 samples latency");
+
+        // 5a. Offline zero-latency phase lock: parallel dry + TruePeakLimiter tracks MUST sum at `impulse_idx`
+        // with ZERO spurious echo at `impulse_idx + 240`!
+        let zero_lat_spec = AudioMixSpec {
+            sample_rate: sr,
+            duration_sec: Some(0.5),
+            target_lufs: None,
+            true_peak_ceiling_dbtp: -0.2,
+            master_fx: Vec::new(),
+            buses: Vec::new(),
+            tracks: vec![
+                AudioMixTrack {
+                    id: "dry_click".into(),
+                    role: AudioTrackRole::Sfx,
+                    clips: vec![AudioMixClip {
+                        wav_bytes: pulse_wav.clone(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                AudioMixTrack {
+                    id: "limited_click".into(),
+                    role: AudioTrackRole::Sfx,
+                    fx: vec![lim_op],
+                    clips: vec![AudioMixClip {
+                        wav_bytes: pulse_wav.clone(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ],
+        };
+        let (zl_wav, _) = render_audio_mix(&zero_lat_spec).expect("render zero-latency parallel mix");
+        let (zl_dec, _) = decode_wav_stereo_f32(&zl_wav).expect("decode zero-latency mix");
+        let zl_at_imp = zl_dec.left[impulse_idx - 4..impulse_idx + 4]
+            .iter()
+            .map(|s| s.abs())
+            .fold(0.0_f32, f32::max);
+        let zl_late = zl_dec.left[impulse_idx + expected_lat - 10..impulse_idx + expected_lat + 10]
+            .iter()
+            .map(|s| s.abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            zl_at_imp > 0.7 && zl_late < 0.05,
+            "Offline TruePeakLimiter must stay phase-locked at impulse_idx (at_imp={zl_at_imp:.3}, late={zl_late:.3})"
+        );
+
+        // 5b. Causal PDC alignment + 64-sample gain/pan automation: Track B has 240-sample causal latency,
+        // so PDC delays Track A by 240 samples and both sum constructively at `impulse_idx + 240`!
+        let mut delayed_buf = StereoAudio::silence(sr as usize / 2, sr);
+        delayed_buf.left[impulse_idx + expected_lat] = 0.4;
+        delayed_buf.right[impulse_idx + expected_lat] = 0.4;
+        let delayed_wav = delayed_buf.encode_wav_pcm16();
+
+        let pdc_spec = AudioMixSpec {
+            sample_rate: sr,
+            duration_sec: Some(0.5),
+            target_lufs: None,
+            true_peak_ceiling_dbtp: -0.2,
+            master_fx: Vec::new(),
+            buses: Vec::new(),
+            tracks: vec![
+                AudioMixTrack {
+                    id: "dry_automated".into(),
+                    role: AudioTrackRole::Sfx,
+                    gain_automation: Some(AudioAutomationCurve {
+                        points: vec![
+                            AudioAutomationPoint { time_sec: 0.0, value: -6.0 },
+                            AudioAutomationPoint { time_sec: 0.25, value: 0.0 },
+                        ],
+                    }),
+                    pan_automation: Some(AudioAutomationCurve {
+                        points: vec![
+                            AudioAutomationPoint { time_sec: 0.0, value: -1.0 },
+                            AudioAutomationPoint { time_sec: 0.25, value: 1.0 },
+                        ],
+                    }),
+                    clips: vec![AudioMixClip {
+                        wav_bytes: pulse_wav,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                AudioMixTrack {
+                    id: "causal_delayed_insert".into(),
+                    role: AudioTrackRole::Sfx,
+                    latency_samples: expected_lat,
+                    clips: vec![AudioMixClip {
+                        wav_bytes: delayed_wav,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ],
+        };
+        let (pdc_wav, _) = render_audio_mix(&pdc_spec).expect("render PDC mix");
+        let (pdc_decoded, _) = decode_wav_stereo_f32(&pdc_wav).expect("decode PDC mix");
+        let early_peak = pdc_decoded.left[impulse_idx - 10..impulse_idx + 10]
+            .iter()
+            .map(|s| s.abs())
+            .fold(0.0_f32, f32::max);
+        let aligned_peak = pdc_decoded.left[impulse_idx + expected_lat - 16..impulse_idx + expected_lat + 16]
+            .iter()
+            .map(|s| s.abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            aligned_peak > 0.55 && early_peak < 0.02,
+            "PDC must delay dry track to phase-align with causal 240-sample track (early={early_peak:.3}, aligned={aligned_peak:.3})"
         );
     }
 }

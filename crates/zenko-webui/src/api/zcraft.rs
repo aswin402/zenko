@@ -59,7 +59,8 @@ const ZCRAFT_OPENABLE_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "webp", "gif", "apng", "svg", "tif", "tiff", "dng", "hdr", "cube", "mp3",
     "wav",
     "ogg", "opus", "flac",
-    "m4a", "aac", "mp4", "m4v", "webm", "mov", "mkv", "otio", "srt", "vtt", "glb", "gltf", "obj",
+    "m4a", "aac", "mp4", "m4v", "webm", "mov", "mkv", "otio", "edl", "fcpxml", "srt", "vtt", "glb",
+    "gltf", "obj",
     "stl", "3mf", "zip",
 ];
 const ZCRAFT_URI_PREFIXES: &[&str] = &["file://localhost", "file://", "sandbox:", "computer://"];

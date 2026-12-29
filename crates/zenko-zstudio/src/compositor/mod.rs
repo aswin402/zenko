@@ -23,10 +23,11 @@ pub mod shape_ops;
 
 pub use cinema_fx::{
     CinemaFxOp, ColorMatchStats, EchoOperator, EchoSpec, Perspective25DSpec, TrackMatteKind,
-    apply_adjustment_layer_to_pixmap, apply_cinema_fx_op_linear, apply_cinema_fx_stack_linear,
-    apply_cinema_fx_stack_pixmap, apply_track_matte_pixmaps, blend_pixmaps_linear_weighted,
-    composite_echo_stack_linear, extract_color_match_stats, linear_f32_to_pixmap,
-    pixmap_to_linear_f32, solve_and_apply_color_match, warp_pixmap_perspective_25d,
+    apply_adjustment_layer_to_pixmap, apply_bt2390_hdr_tonemap_f32, apply_cinema_fx_op_linear,
+    apply_cinema_fx_stack_linear, apply_cinema_fx_stack_pixmap, apply_track_matte_pixmaps,
+    blend_pixmaps_linear_weighted, bt2390_eetf_nits, composite_echo_stack_linear,
+    extract_color_match_stats, linear_f32_to_pixmap, pixmap_to_linear_f32,
+    solve_and_apply_color_match, warp_pixmap_perspective_25d,
 };
 pub use lottie_export::encode_timeline_to_lottie_json;
 pub use motion_advanced::{

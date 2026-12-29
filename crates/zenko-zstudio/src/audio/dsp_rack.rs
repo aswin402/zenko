@@ -272,6 +272,141 @@ pub enum AudioFxOp {
         #[serde(default)]
         balance_pan: f32,
     },
+    /// Freeverb/Schroeder 8-comb + 4-allpass stereo FDN room reverb with pre-delay & damping.
+    StereoReverb {
+        #[serde(default = "default_reverb_room")]
+        room_size: f32,
+        #[serde(default = "default_reverb_damp")]
+        damping: f32,
+        #[serde(default = "default_reverb_predelay")]
+        pre_delay_ms: f32,
+        #[serde(default = "default_reverb_wet")]
+        wet: f32,
+        #[serde(default = "default_one")]
+        dry: f32,
+        #[serde(default = "default_one")]
+        width: f32,
+    },
+    /// Stereo or Ping-Pong feedback delay with damped feedback low-pass filter.
+    StereoDelay {
+        #[serde(default = "default_delay_l")]
+        delay_left_ms: f32,
+        #[serde(default = "default_delay_r")]
+        delay_right_ms: f32,
+        #[serde(default = "default_delay_fb")]
+        feedback: f32,
+        #[serde(default = "default_delay_cut")]
+        high_cut_hz: f32,
+        #[serde(default)]
+        ping_pong: bool,
+        #[serde(default = "default_reverb_wet")]
+        wet: f32,
+        #[serde(default = "default_one")]
+        dry: f32,
+    },
+    /// 3-Band Linkwitz–Riley 4th-order (`LR4`) crossover Multiband Dynamics Compressor.
+    MultibandCompressor {
+        #[serde(default = "default_mb_low_hz")]
+        low_split_hz: f32,
+        #[serde(default = "default_mb_high_hz")]
+        high_split_hz: f32,
+        #[serde(default = "default_comp_thresh")]
+        low_thresh_db: f32,
+        #[serde(default = "default_comp_thresh")]
+        mid_thresh_db: f32,
+        #[serde(default = "default_comp_thresh")]
+        high_thresh_db: f32,
+        #[serde(default = "default_comp_ratio")]
+        ratio: f32,
+        #[serde(default = "default_comp_attack")]
+        attack_ms: f32,
+        #[serde(default = "default_comp_release")]
+        release_ms: f32,
+        #[serde(default)]
+        makeup_db: f32,
+    },
+    /// Exact duration-preserving Pitch Shifter (`-12..+12` semitones via WSOLA + Kaiser-sinc).
+    PitchShift {
+        semitones: f32,
+        #[serde(default = "default_one")]
+        mix: f32,
+    },
+}
+
+fn default_reverb_room() -> f32 {
+    0.55
+}
+fn default_reverb_damp() -> f32 {
+    0.45
+}
+fn default_reverb_predelay() -> f32 {
+    18.0
+}
+fn default_reverb_wet() -> f32 {
+    0.25
+}
+fn default_delay_l() -> f32 {
+    250.0
+}
+fn default_delay_r() -> f32 {
+    375.0
+}
+fn default_delay_fb() -> f32 {
+    0.38
+}
+fn default_delay_cut() -> f32 {
+    5500.0
+}
+fn default_mb_low_hz() -> f32 {
+    200.0
+}
+fn default_mb_high_hz() -> f32 {
+    3200.0
+}
+
+impl AudioFxOp {
+    /// Reports the algorithmic streaming look-ahead / STFT hop latency (samples) required when
+    /// scheduling this op in a causal real-time audio graph.
+    ///
+    /// Note: `apply_audio_fx_op` executes non-causal offline look-ahead and centered OLA on
+    /// full `StereoAudio` buffers, so its offline buffer phase shift (`offline_buffer_delay_samples`)
+    /// is already zero-sample pre-compensated!
+    #[must_use]
+    pub fn latency_samples(&self, sample_rate: u32) -> usize {
+        let sr = f64::from(sample_rate.max(8_000));
+        match self {
+            Self::TruePeakLimiter { lookahead_ms, .. } => {
+                ((f64::from(lookahead_ms.clamp(1.0, 20.0)) * 0.001 * sr).round() as usize).max(1)
+            }
+            Self::DeNoise { .. } | Self::DeReverb { .. } => 256,
+            _ => 0,
+        }
+    }
+
+    /// Physical sample shift introduced into an offline `StereoAudio` buffer by `apply_audio_fx_op`.
+    /// All built-in offline ops are zero-latency phase-compensated (`0` samples).
+    #[must_use]
+    pub fn offline_buffer_delay_samples(&self, _sample_rate: u32) -> usize {
+        0
+    }
+}
+
+/// Total causal streaming look-ahead latency (samples) across an ordered FX strip.
+#[must_use]
+pub fn fx_stack_latency_samples(ops: &[AudioFxOp], sample_rate: u32) -> usize {
+    ops.iter()
+        .take(MAX_AUDIO_FX_PER_STRIP)
+        .map(|op| op.latency_samples(sample_rate))
+        .sum()
+}
+
+/// Total physical offline buffer shift (samples) across an ordered FX strip.
+#[must_use]
+pub fn fx_stack_offline_delay_samples(ops: &[AudioFxOp], sample_rate: u32) -> usize {
+    ops.iter()
+        .take(MAX_AUDIO_FX_PER_STRIP)
+        .map(|op| op.offline_buffer_delay_samples(sample_rate))
+        .sum()
 }
 
 /// Applies an ordered stack of `AudioFxOp`s in-place on planar stereo audio (capped at `MAX_AUDIO_FX_PER_STRIP`).
@@ -377,6 +512,276 @@ pub fn apply_audio_fx_op(audio: &mut StereoAudio, op: &AudioFxOp) {
         AudioFxOp::StereoWidth { width, balance_pan } => {
             apply_stereo_width(audio, *width, *balance_pan);
         }
+        AudioFxOp::StereoReverb {
+            room_size,
+            damping,
+            pre_delay_ms,
+            wet,
+            dry,
+            width,
+        } => {
+            apply_stereo_reverb(audio, *room_size, *damping, *pre_delay_ms, *wet, *dry, *width);
+        }
+        AudioFxOp::StereoDelay {
+            delay_left_ms,
+            delay_right_ms,
+            feedback,
+            high_cut_hz,
+            ping_pong,
+            wet,
+            dry,
+        } => {
+            apply_stereo_delay(
+                audio,
+                *delay_left_ms,
+                *delay_right_ms,
+                *feedback,
+                *high_cut_hz,
+                *ping_pong,
+                *wet,
+                *dry,
+            );
+        }
+        AudioFxOp::MultibandCompressor {
+            low_split_hz,
+            high_split_hz,
+            low_thresh_db,
+            mid_thresh_db,
+            high_thresh_db,
+            ratio,
+            attack_ms,
+            release_ms,
+            makeup_db,
+        } => {
+            apply_multiband_compressor(
+                audio,
+                *low_split_hz,
+                *high_split_hz,
+                *low_thresh_db,
+                *mid_thresh_db,
+                *high_thresh_db,
+                *ratio,
+                *attack_ms,
+                *release_ms,
+                *makeup_db,
+            );
+        }
+        AudioFxOp::PitchShift { semitones, mix } => {
+            apply_pitch_shift(audio, *semitones, *mix);
+        }
+    }
+}
+
+/// Freeverb/Schroeder 8-comb + 4-allpass stereo FDN reverb with pre-delay and damping.
+fn apply_stereo_reverb(
+    audio: &mut StereoAudio,
+    room_size: f32,
+    damping: f32,
+    pre_delay_ms: f32,
+    wet: f32,
+    dry: f32,
+    width: f32,
+) {
+    const COMB_BASE: [usize; 8] = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617];
+    const ALLPASS_BASE: [usize; 4] = [556, 441, 341, 225];
+    const STEREO_SPREAD: usize = 23;
+
+    let n = audio.len();
+    if n == 0 {
+        return;
+    }
+    let scale = f64::from(audio.sample_rate.max(8_000)) / 44_100.0;
+    let fb = (0.70 + 0.28 * room_size.clamp(0.0, 1.0)) as f64;
+    let damp1 = (damping.clamp(0.0, 1.0) * 0.45) as f64;
+    let damp2 = 1.0 - damp1;
+    let pre_samples = ((f64::from(pre_delay_ms.clamp(0.0, 150.0)) * 0.001)
+        * f64::from(audio.sample_rate))
+    .round() as usize;
+
+    let run_channel = |input: &[f32], spread: usize| -> Vec<f32> {
+        let mut combs: Vec<(Vec<f64>, usize, f64)> = COMB_BASE
+            .iter()
+            .map(|&b| {
+                let len = (((b + spread) as f64 * scale).round() as usize).max(16);
+                (vec![0.0_f64; len], 0usize, 0.0_f64)
+            })
+            .collect();
+        let mut allpasses: Vec<(Vec<f64>, usize)> = ALLPASS_BASE
+            .iter()
+            .map(|&b| {
+                let len = (((b + spread) as f64 * scale).round() as usize).max(8);
+                (vec![0.0_f64; len], 0usize)
+            })
+            .collect();
+
+        let mut out = vec![0.0_f32; n];
+        for i in 0..n {
+            let x = if i >= pre_samples {
+                f64::from(input[i - pre_samples]) * 0.015
+            } else {
+                0.0
+            };
+            let mut acc = 0.0_f64;
+            for (buf, idx, filt) in &mut combs {
+                let y = buf[*idx];
+                *filt = flush_denormal(y * damp2 + *filt * damp1);
+                buf[*idx] = flush_denormal(x + *filt * fb);
+                *idx = (*idx + 1) % buf.len();
+                acc += y;
+            }
+            let mut y = acc;
+            for (buf, idx) in &mut allpasses {
+                let b_out = buf[*idx];
+                buf[*idx] = flush_denormal(y + b_out * 0.5);
+                y = b_out - y;
+                *idx = (*idx + 1) % buf.len();
+            }
+            out[i] = y as f32;
+        }
+        out
+    };
+
+    let mono_in: Vec<f32> = (0..n)
+        .map(|i| 0.5 * (audio.left[i] + audio.right[i]))
+        .collect();
+    let wl = run_channel(&mono_in, 0);
+    let wr = run_channel(&mono_in, STEREO_SPREAD);
+
+    let wet_g = wet.clamp(0.0, 2.0);
+    let dry_g = dry.clamp(0.0, 2.0);
+    let w_spread = width.clamp(0.0, 1.5);
+    let w1 = wet_g * (w_spread * 0.5 + 0.5);
+    let w2 = wet_g * ((1.0 - w_spread) * 0.5);
+
+    for i in 0..n {
+        let rl = wl[i] * w1 + wr[i] * w2;
+        let rr = wr[i] * w1 + wl[i] * w2;
+        audio.left[i] = audio.left[i] * dry_g + rl;
+        audio.right[i] = audio.right[i] * dry_g + rr;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_stereo_delay(
+    audio: &mut StereoAudio,
+    delay_left_ms: f32,
+    delay_right_ms: f32,
+    feedback: f32,
+    high_cut_hz: f32,
+    ping_pong: bool,
+    wet: f32,
+    dry: f32,
+) {
+    let n = audio.len();
+    if n == 0 {
+        return;
+    }
+    let sr = f64::from(audio.sample_rate.max(8_000));
+    let dl = ((f64::from(delay_left_ms.clamp(1.0, 2000.0)) * 0.001 * sr).round() as usize).max(1);
+    let dr = ((f64::from(delay_right_ms.clamp(1.0, 2000.0)) * 0.001 * sr).round() as usize).max(1);
+    let fb = f64::from(feedback.clamp(0.0, 0.92));
+    let wet_g = wet.clamp(0.0, 2.0);
+    let dry_g = dry.clamp(0.0, 2.0);
+
+    let mut lp_l = BiquadF64::design(BiquadKind::LowPass, audio.sample_rate, f64::from(high_cut_hz), 0.707, 0.0);
+    let mut lp_r = BiquadF64::design(BiquadKind::LowPass, audio.sample_rate, f64::from(high_cut_hz), 0.707, 0.0);
+    let mut buf_l = vec![0.0_f64; dl];
+    let mut buf_r = vec![0.0_f64; dr];
+    let mut idx_l = 0usize;
+    let mut idx_r = 0usize;
+
+    for i in 0..n {
+        let in_l = f64::from(audio.left[i]);
+        let in_r = f64::from(audio.right[i]);
+        let tap_l = buf_l[idx_l];
+        let tap_r = buf_r[idx_r];
+        let filt_l = lp_l.process(tap_l);
+        let filt_r = lp_r.process(tap_r);
+        if ping_pong {
+            buf_l[idx_l] = flush_denormal(in_l + filt_r * fb);
+            buf_r[idx_r] = flush_denormal(in_r + filt_l * fb);
+        } else {
+            buf_l[idx_l] = flush_denormal(in_l + filt_l * fb);
+            buf_r[idx_r] = flush_denormal(in_r + filt_r * fb);
+        }
+        idx_l = (idx_l + 1) % dl;
+        idx_r = (idx_r + 1) % dr;
+        audio.left[i] = audio.left[i] * dry_g + (tap_l as f32) * wet_g;
+        audio.right[i] = audio.right[i] * dry_g + (tap_r as f32) * wet_g;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_multiband_compressor(
+    audio: &mut StereoAudio,
+    low_split_hz: f32,
+    high_split_hz: f32,
+    low_thresh_db: f32,
+    mid_thresh_db: f32,
+    high_thresh_db: f32,
+    ratio: f32,
+    attack_ms: f32,
+    release_ms: f32,
+    makeup_db: f32,
+) {
+    let n = audio.len();
+    if n == 0 {
+        return;
+    }
+    let f_lo = f64::from(low_split_hz.clamp(40.0, 1200.0));
+    let f_hi = f64::from(high_split_hz.clamp(low_split_hz + 100.0, 12_000.0));
+    let q = std::f64::consts::FRAC_1_SQRT_2;
+
+    // Linkwitz–Riley 4th-order (LR4): two cascaded Butterworth 2nd-order filters per split
+    let mut low = audio.clone();
+    apply_biquad_stereo(&mut low, BiquadKind::LowPass, f_lo, q, 0.0);
+    apply_biquad_stereo(&mut low, BiquadKind::LowPass, f_lo, q, 0.0);
+
+    let mut upper = audio.clone();
+    apply_biquad_stereo(&mut upper, BiquadKind::HighPass, f_lo, q, 0.0);
+    apply_biquad_stereo(&mut upper, BiquadKind::HighPass, f_lo, q, 0.0);
+
+    let mut mid = upper.clone();
+    apply_biquad_stereo(&mut mid, BiquadKind::LowPass, f_hi, q, 0.0);
+    apply_biquad_stereo(&mut mid, BiquadKind::LowPass, f_hi, q, 0.0);
+
+    let mut high = upper;
+    apply_biquad_stereo(&mut high, BiquadKind::HighPass, f_hi, q, 0.0);
+    apply_biquad_stereo(&mut high, BiquadKind::HighPass, f_hi, q, 0.0);
+
+    apply_compressor(&mut low, low_thresh_db, ratio, 6.0, attack_ms, release_ms, 0.0);
+    apply_compressor(&mut mid, mid_thresh_db, ratio, 6.0, attack_ms, release_ms, 0.0);
+    apply_compressor(&mut high, high_thresh_db, ratio, 6.0, attack_ms, release_ms, 0.0);
+
+    let mk = 10.0_f32.powf(makeup_db.clamp(-12.0, 18.0) / 20.0);
+    for i in 0..n {
+        audio.left[i] = (low.left[i] + mid.left[i] + high.left[i]) * mk;
+        audio.right[i] = (low.right[i] + mid.right[i] + high.right[i]) * mk;
+    }
+}
+
+/// Duration-preserving pitch shifter (`-12..+12` semitones) combining WSOLA time-stretch and
+/// Kaiser-sinc resampling to preserve exact audio length.
+fn apply_pitch_shift(audio: &mut StereoAudio, semitones: f32, mix: f32) {
+    let st = semitones.clamp(-12.0, 12.0);
+    let m = mix.clamp(0.0, 1.0);
+    let n = audio.len();
+    if n < 64 || st.abs() < 1e-3 || m <= 1e-4 {
+        return;
+    }
+    let pitch_ratio = 2.0_f64.powf(f64::from(st) / 12.0);
+    // Stretch duration by `1 / pitch_ratio`, then resample back to `n` samples (shifts pitch cleanly!)
+    let stretched = crate::audio::stretch_sync::wsola_time_stretch_stereo(audio, 1.0 / pitch_ratio);
+    let virtual_sr = ((f64::from(audio.sample_rate) * pitch_ratio).round() as u32).clamp(8_000, 192_000);
+    let mut shifted_l =
+        crate::audio::loudness::resample_kaiser_sinc(&stretched.left, virtual_sr, audio.sample_rate);
+    let mut shifted_r =
+        crate::audio::loudness::resample_kaiser_sinc(&stretched.right, virtual_sr, audio.sample_rate);
+    shifted_l.resize(n, 0.0);
+    shifted_r.resize(n, 0.0);
+    for i in 0..n {
+        audio.left[i] = audio.left[i] * (1.0 - m) + shifted_l[i] * m;
+        audio.right[i] = audio.right[i] * (1.0 - m) + shifted_r[i] * m;
     }
 }
 

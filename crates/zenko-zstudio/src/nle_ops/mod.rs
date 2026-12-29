@@ -5,6 +5,8 @@
 pub mod edit_algebra;
 pub mod stream_cache;
 pub mod streaming_bridge;
+pub mod timeline_pro;
+pub mod track_stabilize;
 pub mod vision_ops;
 
 pub use edit_algebra::{
@@ -14,6 +16,17 @@ pub use stream_cache::{
     Lz4CacheStats, Lz4FrameCache, lz4_compress_block, lz4_decompress_block,
 };
 pub use streaming_bridge::render_nle_unified_streaming;
+pub use timeline_pro::{
+    MediaKeyInterp, MediaKeyframe, MediaKeyframeTrack, MulticamAngle, MulticamSwitch,
+    NleAdjustmentClip, ProxyPolicy, SpeedRampCurve, SpeedRampNode, compile_multicam_to_nle_clips,
+    export_nle_to_edl, export_nle_to_fcpxml, flatten_nested_sequence, import_edl_to_nle_spec,
+    import_fcpxml_to_nle_spec, resolve_proxy_path,
+};
+pub use track_stabilize::{
+    AnimatedPowerWindow, BezierMaskKeyframe, BezierVertex, MotionTrackMethod, MotionTransform2D,
+    StabilizeEdgeMode, WarpStabilizeSpec, propagate_power_window_track,
+    rasterize_power_window_mask, stabilize_frames_warp, track_motion_2d, track_planar_quad,
+};
 pub(crate) use vision_ops::compute_saliency_center;
 pub use vision_ops::{
     MediaAudioProbe, MediaProbeReport, MediaVideoProbe, OpticalFlowField, SceneCut,

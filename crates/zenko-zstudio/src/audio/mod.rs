@@ -20,15 +20,19 @@ pub mod mixer;
 pub mod stretch_sync;
 pub mod timebase;
 
-pub use dsp_rack::{AudioFxOp, BiquadF64, BiquadKind, EqBandSpec, apply_audio_fx_op, apply_audio_fx_stack};
+pub use dsp_rack::{
+    AudioFxOp, BiquadF64, BiquadKind, EqBandSpec, apply_audio_fx_op, apply_audio_fx_stack,
+    fx_stack_latency_samples,
+};
 pub use loudness::{
     LoudnessReport, StereoAudio, compute_smart_duck_envelope, decode_wav_stereo_f32,
     measure_bs1770_loudness, measure_true_peak_linear, normalize_stereo_bs1770,
     resample_kaiser_sinc,
 };
 pub use mixer::{
-    AudioFadeCurve, AudioMixBus, AudioMixClip, AudioMixReceipt, AudioMixSpec, AudioMixTrack,
-    AudioTrackRole, constant_power_pan_gains, render_audio_mix,
+    AudioAutomationCurve, AudioAutomationPoint, AudioFadeCurve, AudioMixBus, AudioMixClip,
+    AudioMixReceipt, AudioMixSpec, AudioMixTrack, AudioTrackRole, constant_power_pan_gains,
+    render_audio_mix,
 };
 pub use stretch_sync::{
     AudioBandKind, MultiBandEnvelope, WaveformSyncResult, extract_multiband_at,

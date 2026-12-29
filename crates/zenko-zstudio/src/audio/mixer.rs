@@ -8,7 +8,9 @@
 //! - Multi-bus routing (`Tracks -> Submix Buses -> Master`), Mute/Solo, and Smart Voice Auto-Ducking
 //! - Broadcast BS.1770-4 / EBU R128 loudness normalization + brick-wall look-ahead True-Peak Limiting
 
-use crate::audio::dsp_rack::{AudioFxOp, apply_audio_fx_stack};
+use crate::audio::dsp_rack::{
+    AudioFxOp, apply_audio_fx_stack, fx_stack_offline_delay_samples,
+};
 use crate::audio::loudness::{
     LoudnessReport, StereoAudio, compute_smart_duck_envelope, decode_wav_stereo_f32,
     measure_bs1770_loudness, normalize_stereo_bs1770,
@@ -17,7 +19,7 @@ use crate::audio::stretch_sync::wsola_time_stretch_stereo;
 use crate::audio::timebase::Tick;
 use crate::audio::{
     BROADCAST_SAMPLE_RATE, MAX_CLIPS_PER_TRACK, MAX_MIX_DURATION_SEC, MAX_MIXER_TRACKS,
-    MAX_WAV_SAMPLE_RATE, MIN_WAV_SAMPLE_RATE,
+    MAX_WAV_SAMPLE_RATE, MIN_WAV_SAMPLE_RATE, PARAM_BLOCK_SAMPLES,
 };
 use crate::error::{ZStudioError, ZStudioResult};
 use serde::{Deserialize, Serialize};
@@ -97,6 +99,64 @@ pub struct AudioMixClip {
     pub fx: Vec<AudioFxOp>,
 }
 
+/// Keyframe point on a 64-sample block-invariant audio parameter automation curve.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct AudioAutomationPoint {
+    pub time_sec: f64,
+    pub value: f32,
+}
+
+/// Piece-wise linear automation lane evaluated strictly on `PARAM_BLOCK_SAMPLES` (64-sample)
+/// boundaries with smooth per-sample interpolation (bit-invariant across chunk sizes, zero zipper noise).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AudioAutomationCurve {
+    pub points: Vec<AudioAutomationPoint>,
+}
+
+impl AudioAutomationCurve {
+    pub fn is_empty(&self) -> bool {
+        self.points.is_empty()
+    }
+
+    #[inline]
+    pub fn sample_at(&self, time_sec: f64, fallback: f32) -> f32 {
+        if self.points.is_empty() {
+            return fallback;
+        }
+        if self.points.len() == 1 || time_sec <= self.points[0].time_sec {
+            return self.points[0].value;
+        }
+        if let Some(last) = self.points.last()
+            && time_sec >= last.time_sec
+        {
+            return last.value;
+        }
+        let idx = self.points.partition_point(|p| p.time_sec <= time_sec).max(1);
+        let a = self.points[idx - 1];
+        let b = self.points[idx];
+        let t = ((time_sec - a.time_sec) / (b.time_sec - a.time_sec).max(1e-6)).clamp(0.0, 1.0)
+            as f32;
+        a.value + (b.value - a.value) * t
+    }
+}
+
+/// Shifts a stereo buffer forward in time by `delay_samples` for exact Plugin Delay Compensation (PDC).
+fn apply_pdc_delay(buf: &mut StereoAudio, delay_samples: usize) {
+    let n = buf.len();
+    if delay_samples == 0 || n == 0 {
+        return;
+    }
+    if delay_samples >= n {
+        buf.left.fill(0.0);
+        buf.right.fill(0.0);
+        return;
+    }
+    buf.left.copy_within(0..n - delay_samples, delay_samples);
+    buf.right.copy_within(0..n - delay_samples, delay_samples);
+    buf.left[..delay_samples].fill(0.0);
+    buf.right[..delay_samples].fill(0.0);
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct AudioMixTrack {
     pub id: String,
@@ -105,6 +165,13 @@ pub struct AudioMixTrack {
     pub role: AudioTrackRole,
     pub gain_db: f32,
     pub pan: f32,
+    /// Optional 64-sample block-invariant volume ride automation curve (in dB).
+    pub gain_automation: Option<AudioAutomationCurve>,
+    /// Optional 64-sample block-invariant pan ride automation curve (`-1.0..=1.0`).
+    pub pan_automation: Option<AudioAutomationCurve>,
+    /// Optional causal latency (in samples) already present on this track (e.g. hardware insert or
+    /// pre-delayed stem) so Plugin Delay Compensation (PDC) aligns all parallel tracks sample-accurately.
+    pub latency_samples: usize,
     pub mute: bool,
     pub solo: bool,
     /// When set (e.g. `-12.0`), automatically ducks this track smoothly under active `Voice` tracks!
@@ -336,11 +403,55 @@ pub fn render_audio_mix(spec: &AudioMixSpec) -> ZStudioResult<(Vec<u8>, AudioMix
             apply_audio_fx_stack(&mut tbuf, &track.fx);
         }
 
-        let t_gain = 10.0_f32.powf(track.gain_db.clamp(-60.0, 24.0) / 20.0);
-        let (t_pl, t_pr) = constant_power_pan_gains(track.pan);
-        for i in 0..total_samples {
-            tbuf.left[i] *= t_gain * t_pl;
-            tbuf.right[i] *= t_gain * t_pr;
+        // Exact 64-sample block-invariant gain & pan automation (zero zipper noise, chunk-cut invariant!)
+        let has_auto = track.gain_automation.as_ref().is_some_and(|c| !c.is_empty())
+            || track.pan_automation.as_ref().is_some_and(|c| !c.is_empty());
+        if has_auto {
+            let inv_sr = 1.0 / f64::from(sr);
+            let mut pos = 0usize;
+            while pos < total_samples {
+                let end = (pos + PARAM_BLOCK_SAMPLES).min(total_samples);
+                let block_len = (end - pos).max(1) as f32;
+                let t0 = pos as f64 * inv_sr;
+                let t1 = end as f64 * inv_sr;
+                let db0 = track
+                    .gain_automation
+                    .as_ref()
+                    .map_or(track.gain_db, |c| c.sample_at(t0, track.gain_db));
+                let db1 = track
+                    .gain_automation
+                    .as_ref()
+                    .map_or(track.gain_db, |c| c.sample_at(t1, track.gain_db));
+                let p0 = track
+                    .pan_automation
+                    .as_ref()
+                    .map_or(track.pan, |c| c.sample_at(t0, track.pan));
+                let p1 = track
+                    .pan_automation
+                    .as_ref()
+                    .map_or(track.pan, |c| c.sample_at(t1, track.pan));
+                let g0 = 10.0_f32.powf(db0.clamp(-60.0, 24.0) / 20.0);
+                let g1 = 10.0_f32.powf(db1.clamp(-60.0, 24.0) / 20.0);
+                let (pl0, pr0) = constant_power_pan_gains(p0);
+                let (pl1, pr1) = constant_power_pan_gains(p1);
+                let gl0 = g0 * pl0;
+                let gl1 = g1 * pl1;
+                let gr0 = g0 * pr0;
+                let gr1 = g1 * pr1;
+                for i in pos..end {
+                    let frac = (i - pos) as f32 / block_len;
+                    tbuf.left[i] *= gl0 + (gl1 - gl0) * frac;
+                    tbuf.right[i] *= gr0 + (gr1 - gr0) * frac;
+                }
+                pos = end;
+            }
+        } else {
+            let t_gain = 10.0_f32.powf(track.gain_db.clamp(-60.0, 24.0) / 20.0);
+            let (t_pl, t_pr) = constant_power_pan_gains(track.pan);
+            for i in 0..total_samples {
+                tbuf.left[i] *= t_gain * t_pl;
+                tbuf.right[i] *= t_gain * t_pr;
+            }
         }
 
         if track.role == AudioTrackRole::Voice && !track.mute && (!any_solo || track.solo) {
@@ -380,14 +491,45 @@ pub fn render_audio_mix(spec: &AudioMixSpec) -> ZStudioResult<(Vec<u8>, AudioMix
         }
     }
 
-    // 4. Route tracks into submix buses -> Master
+    // 4. Automatic Plugin Delay Compensation (PDC) + Submix Bus -> Master routing.
+    // Built-in offline FX ops are already zero-latency phase-compensated (`offline_buffer_delay_samples == 0`),
+    // while any explicit causal track `latency_samples` (or future causal FX) automatically delays shorter
+    // parallel paths so parallel tracks sum in exact sample-accurate phase lock.
+    let track_latencies: Vec<usize> = spec
+        .tracks
+        .iter()
+        .map(|t| t.latency_samples.saturating_add(fx_stack_offline_delay_samples(&t.fx, sr)))
+        .collect();
+    let mut bus_latencies: HashMap<&str, usize> = HashMap::new();
+    for bus in &spec.buses {
+        bus_latencies.insert(bus.id.as_str(), fx_stack_offline_delay_samples(&bus.fx, sr));
+    }
+    let track_total_latency: Vec<usize> = spec
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(idx, t)| {
+            let bus_lat = t
+                .bus
+                .as_deref()
+                .and_then(|b| bus_latencies.get(b).copied())
+                .unwrap_or(0);
+            track_latencies[idx].saturating_add(bus_lat)
+        })
+        .collect();
+    let max_pdc_latency = track_total_latency.iter().copied().max().unwrap_or(0);
+
     let mut bus_map: HashMap<&str, StereoAudio> = HashMap::new();
     for bus in &spec.buses {
         bus_map.insert(bus.id.as_str(), StereoAudio::silence(total_samples, sr));
     }
     let mut master = StereoAudio::silence(total_samples, sr);
 
-    for (track, tbuf) in spec.tracks.iter().zip(track_buffers.iter()) {
+    for (idx, (track, mut tbuf)) in spec.tracks.iter().zip(track_buffers.into_iter()).enumerate() {
+        let pad = max_pdc_latency.saturating_sub(track_total_latency[idx]);
+        if pad > 0 {
+            apply_pdc_delay(&mut tbuf, pad);
+        }
         let dest = track
             .bus
             .as_deref()
