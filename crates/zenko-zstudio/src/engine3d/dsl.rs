@@ -26,11 +26,15 @@ use super::rigging::{
 };
 use super::scene_extras::{ClippingPlane3D, Decal3D, LodLevel3D, PointShape3D, ScatterConfig3D};
 use super::sdf::{BooleanOp3D, SdfNode3D};
+use super::texture_stack::{
+    DecalStampShape, HeightBlendMode, MaskCombineMode, ProjectionMode3D, SmartMaskOp,
+    SymmetryMode3D, TextureLayer3D, TextureLayerKind, TextureStackSpec,
+};
 use super::{
     Axis3D, Camera3DSpec, Easing3D, Export3DFormat, Fog3DSpec, Keyframe3D, Light3D,
     LinearPattern3D, LoopMode3D, Material3D, Object3D, PartAnimation3D, PartMatchMode3D, PostFx3D,
     Primitive3D, ProceduralTexture3D, RadialPattern3D, Scene3DSpec, ShadingMode3D, ToneMapping3D,
-    ViewPreset3D, flatten_object_aabb_t0,
+    UvTransform2D, ViewPreset3D, flatten_object_aabb_t0,
 };
 use crate::error::{ZStudioError, ZStudioResult};
 use std::collections::BTreeMap;
@@ -2403,15 +2407,294 @@ fn eval_pipe_stage(
                 obj.skeleton = Some(sname.to_string());
             }
         }
+        "paint_layer" | "smart_mat" => {
+            let stack = ensure_texture_stack(&mut obj, kw);
+            let preset = arg_str(pos, kw, 0, "preset").map(ToOwned::to_owned);
+            let proj = parse_dsl_projection(kw);
+            let layer = if let Some(slug) = preset {
+                TextureLayer3D {
+                    name: format!("preset_{slug}"),
+                    visible: true,
+                    opacity: kw.get("opacity").and_then(DslVal::as_f32).unwrap_or(1.0),
+                    blend_mode: crate::photo_ops::BlendMode::Normal,
+                    height_blend: HeightBlendMode::Replace,
+                    projection: proj,
+                    uv_transform: UvTransform2D::default(),
+                    height_mask: None,
+                    masks: Vec::new(),
+                    kind: TextureLayerKind::MaterialGraph {
+                        preset: Some(slug),
+                        graph: None,
+                        seed: kw.get("seed").and_then(DslVal::as_f32).unwrap_or(42.0).max(0.0) as u32,
+                        height_scale: kw.get("height").and_then(DslVal::as_f32).unwrap_or(0.35),
+                    },
+                }
+            } else {
+                TextureLayer3D {
+                    name: "fill_base".into(),
+                    visible: true,
+                    opacity: kw.get("opacity").and_then(DslVal::as_f32).unwrap_or(1.0),
+                    blend_mode: crate::photo_ops::BlendMode::Normal,
+                    height_blend: HeightBlendMode::Replace,
+                    projection: proj,
+                    uv_transform: UvTransform2D::default(),
+                    height_mask: None,
+                    masks: Vec::new(),
+                    kind: TextureLayerKind::Fill {
+                        color: arg_str(pos, kw, 0, "color").unwrap_or("#8c94a3").to_string(),
+                        roughness: kw.get("rough").or_else(|| kw.get("roughness")).and_then(DslVal::as_f32).unwrap_or(0.5),
+                        metallic: kw.get("metal").or_else(|| kw.get("metallic")).and_then(DslVal::as_f32).unwrap_or(0.0),
+                        height: kw.get("height").and_then(DslVal::as_f32).unwrap_or(0.0),
+                        emissive: None,
+                        emissive_strength: 0.0,
+                    },
+                }
+            };
+            stack.layers.push(layer);
+        }
+        "wear" | "edge_wear" => {
+            let stack = ensure_texture_stack(&mut obj, kw);
+            let color = arg_str(pos, kw, 0, "color").unwrap_or("#d4d8df").to_string();
+            stack.layers.push(TextureLayer3D {
+                name: "edge_wear".into(),
+                visible: true,
+                opacity: kw.get("opacity").and_then(DslVal::as_f32).unwrap_or(1.0),
+                blend_mode: crate::photo_ops::BlendMode::Normal,
+                height_blend: HeightBlendMode::Add,
+                projection: ProjectionMode3D::Uv,
+                uv_transform: UvTransform2D::default(),
+                height_mask: None,
+                masks: vec![SmartMaskOp::EdgeWear {
+                    level: kw.get("level").and_then(DslVal::as_f32).unwrap_or(0.5),
+                    contrast: kw.get("contrast").and_then(DslVal::as_f32).unwrap_or(0.55),
+                    edges_smoothness: kw.get("smooth").and_then(DslVal::as_f32).unwrap_or(0.35),
+                    ao_masking: kw.get("ao").and_then(DslVal::as_f32).unwrap_or(0.45),
+                    grunge_amount: kw.get("grunge").and_then(DslVal::as_f32).unwrap_or(0.35),
+                    grunge_scale: kw.get("scale").and_then(DslVal::as_f32).unwrap_or(4.0),
+                    seed: kw.get("seed").and_then(DslVal::as_f32).unwrap_or(42.0).max(0.0) as u32,
+                    combine: MaskCombineMode::Multiply,
+                }],
+                kind: TextureLayerKind::Fill {
+                    color,
+                    roughness: kw.get("rough").or_else(|| kw.get("roughness")).and_then(DslVal::as_f32).unwrap_or(0.24),
+                    metallic: kw.get("metal").or_else(|| kw.get("metallic")).and_then(DslVal::as_f32).unwrap_or(0.9),
+                    height: kw.get("height").and_then(DslVal::as_f32).unwrap_or(-0.08),
+                    emissive: None,
+                    emissive_strength: 0.0,
+                },
+            });
+        }
+        "dirt" | "cavity_dirt" => {
+            let stack = ensure_texture_stack(&mut obj, kw);
+            let color = arg_str(pos, kw, 0, "color").unwrap_or("#362b22").to_string();
+            stack.layers.push(TextureLayer3D {
+                name: "cavity_dirt".into(),
+                visible: true,
+                opacity: kw.get("opacity").and_then(DslVal::as_f32).unwrap_or(0.85),
+                blend_mode: crate::photo_ops::BlendMode::Normal,
+                height_blend: HeightBlendMode::Add,
+                projection: ProjectionMode3D::Uv,
+                uv_transform: UvTransform2D::default(),
+                height_mask: None,
+                masks: vec![SmartMaskOp::CavityDirt {
+                    level: kw.get("level").and_then(DslVal::as_f32).unwrap_or(0.45),
+                    contrast: kw.get("contrast").and_then(DslVal::as_f32).unwrap_or(0.5),
+                    edges_masking: kw.get("edges").and_then(DslVal::as_f32).unwrap_or(0.5),
+                    grunge_amount: kw.get("grunge").and_then(DslVal::as_f32).unwrap_or(0.35),
+                    grunge_scale: kw.get("scale").and_then(DslVal::as_f32).unwrap_or(4.5),
+                    seed: kw.get("seed").and_then(DslVal::as_f32).unwrap_or(17.0).max(0.0) as u32,
+                    combine: MaskCombineMode::Multiply,
+                }],
+                kind: TextureLayerKind::Fill {
+                    color,
+                    roughness: kw.get("rough").or_else(|| kw.get("roughness")).and_then(DslVal::as_f32).unwrap_or(0.88),
+                    metallic: kw.get("metal").or_else(|| kw.get("metallic")).and_then(DslVal::as_f32).unwrap_or(0.0),
+                    height: kw.get("height").and_then(DslVal::as_f32).unwrap_or(0.05),
+                    emissive: None,
+                    emissive_strength: 0.0,
+                },
+            });
+        }
+        stage_name @ ("dust" | "top_down" | "moss") => {
+            let stack = ensure_texture_stack(&mut obj, kw);
+            let default_col = if stage_name == "moss" { "#4a6338" } else { "#ccc8be" };
+            let color = arg_str(pos, kw, 0, "color").unwrap_or(default_col).to_string();
+            let dir = kw.get("dir").and_then(DslVal::as_vec3).unwrap_or([0.0, 1.0, 0.0]);
+            stack.layers.push(TextureLayer3D {
+                name: stage_name.to_string(),
+                visible: true,
+                opacity: kw.get("opacity").and_then(DslVal::as_f32).unwrap_or(0.85),
+                blend_mode: crate::photo_ops::BlendMode::Normal,
+                height_blend: HeightBlendMode::Add,
+                projection: ProjectionMode3D::Uv,
+                uv_transform: UvTransform2D::default(),
+                height_mask: None,
+                masks: vec![SmartMaskOp::TopDown {
+                    direction: dir,
+                    threshold: kw.get("threshold").and_then(DslVal::as_f32).unwrap_or(0.6),
+                    softness: kw.get("softness").and_then(DslVal::as_f32).unwrap_or(0.25),
+                    height_bias: kw.get("height_bias").and_then(DslVal::as_f32).unwrap_or(0.15),
+                    noise_breakup: kw.get("noise").and_then(DslVal::as_f32).unwrap_or(0.22),
+                    seed: kw.get("seed").and_then(DslVal::as_f32).unwrap_or(23.0).max(0.0) as u32,
+                    combine: MaskCombineMode::Multiply,
+                }],
+                kind: TextureLayerKind::Fill {
+                    color,
+                    roughness: kw.get("rough").or_else(|| kw.get("roughness")).and_then(DslVal::as_f32).unwrap_or(0.92),
+                    metallic: 0.0,
+                    height: kw.get("height").and_then(DslVal::as_f32).unwrap_or(0.06),
+                    emissive: None,
+                    emissive_strength: 0.0,
+                },
+            });
+        }
+        "rust" | "dripping_rust" => {
+            let stack = ensure_texture_stack(&mut obj, kw);
+            let color = arg_str(pos, kw, 0, "color").unwrap_or("#8c381c").to_string();
+            stack.layers.push(TextureLayer3D {
+                name: "dripping_rust".into(),
+                visible: true,
+                opacity: kw.get("opacity").and_then(DslVal::as_f32).unwrap_or(0.9),
+                blend_mode: crate::photo_ops::BlendMode::Normal,
+                height_blend: HeightBlendMode::Add,
+                projection: ProjectionMode3D::Uv,
+                uv_transform: UvTransform2D::default(),
+                height_mask: None,
+                masks: vec![SmartMaskOp::DrippingRust {
+                    spreading: kw.get("spreading").or_else(|| kw.get("level")).and_then(DslVal::as_f32).unwrap_or(0.5),
+                    contrast: kw.get("contrast").and_then(DslVal::as_f32).unwrap_or(0.5),
+                    drips_intensity: kw.get("drips").and_then(DslVal::as_f32).unwrap_or(0.6),
+                    drips_samples: kw.get("samples").and_then(DslVal::as_f32).unwrap_or(14.0).clamp(4.0, 32.0) as u8,
+                    axis: 1,
+                    seed: kw.get("seed").and_then(DslVal::as_f32).unwrap_or(31.0).max(0.0) as u32,
+                    combine: MaskCombineMode::Multiply,
+                }],
+                kind: TextureLayerKind::Fill {
+                    color,
+                    roughness: kw.get("rough").or_else(|| kw.get("roughness")).and_then(DslVal::as_f32).unwrap_or(0.84),
+                    metallic: kw.get("metal").or_else(|| kw.get("metallic")).and_then(DslVal::as_f32).unwrap_or(0.05),
+                    height: kw.get("height").and_then(DslVal::as_f32).unwrap_or(0.1),
+                    emissive: None,
+                    emissive_strength: 0.0,
+                },
+            });
+        }
+        "stamp" => {
+            let stack = ensure_texture_stack(&mut obj, kw);
+            let origin = pos.first().and_then(DslVal::as_vec3).or_else(|| kw.get("origin").and_then(DslVal::as_vec3)).unwrap_or([0.0, 0.0, 1.0]);
+            let direction = pos.get(1).and_then(DslVal::as_vec3).or_else(|| kw.get("dir").and_then(DslVal::as_vec3)).unwrap_or([0.0, 0.0, 1.0]);
+            let sz = kw.get("size").and_then(DslVal::as_f32).unwrap_or(0.4);
+            let shape = match kw.get("shape").and_then(DslVal::as_str).unwrap_or("circle").to_ascii_lowercase().as_str() {
+                "square" => DecalStampShape::Square,
+                "ring" => DecalStampShape::Ring,
+                "star" => DecalStampShape::Star,
+                "cross" => DecalStampShape::Cross,
+                "bolt" => DecalStampShape::Bolt,
+                "scratch" => DecalStampShape::Scratch,
+                _ => DecalStampShape::Circle,
+            };
+            let symmetry = if let Some(ax_s) = kw.get("mirror").and_then(DslVal::as_str) {
+                let axis = match ax_s.to_ascii_lowercase().as_str() {
+                    "y" => 1,
+                    "z" => 2,
+                    _ => 0,
+                };
+                SymmetryMode3D::Mirror { axis, plane_offset: 0.0 }
+            } else if let Some(rad_n) = kw.get("radial").and_then(DslVal::as_f32) {
+                SymmetryMode3D::Radial { axis: 1, count: rad_n.clamp(2.0, 16.0) as u8, center: [0.0; 3] }
+            } else {
+                SymmetryMode3D::None
+            };
+            stack.layers.push(TextureLayer3D {
+                name: "stamp".into(),
+                visible: true,
+                opacity: kw.get("opacity").and_then(DslVal::as_f32).unwrap_or(1.0),
+                blend_mode: crate::photo_ops::BlendMode::Normal,
+                height_blend: HeightBlendMode::Add,
+                projection: ProjectionMode3D::Uv,
+                uv_transform: UvTransform2D::default(),
+                height_mask: None,
+                masks: Vec::new(),
+                kind: TextureLayerKind::Decal {
+                    origin,
+                    direction,
+                    up: kw.get("up").and_then(DslVal::as_vec3).unwrap_or([0.0, 1.0, 0.0]),
+                    size: [sz, sz],
+                    depth: kw.get("depth").and_then(DslVal::as_f32).unwrap_or(sz * 1.5),
+                    shape,
+                    image_path: kw.get("image").and_then(DslVal::as_str).map(ToOwned::to_owned),
+                    color: kw.get("color").and_then(DslVal::as_str).unwrap_or("#ea5829").to_string(),
+                    roughness: kw.get("rough").and_then(DslVal::as_f32).unwrap_or(0.35),
+                    metallic: kw.get("metal").and_then(DslVal::as_f32).unwrap_or(0.0),
+                    height: kw.get("height").and_then(DslVal::as_f32).unwrap_or(0.25),
+                    symmetry,
+                },
+            });
+        }
         other => {
             return Err(ZStudioError::invalid_arg(
                 format!("unknown 3D DSL pipe stage `{other}`"),
-                "Valid stages: `at`, `move`, `rot`, `scale`, `pivot`, `mirror`, `on`, `align`, `array_linear`, `array_radial`, `scatter`, `morph`, `lod`, `rig`, `union`, `cut`, `intersect`, `bevel`, `shell`, `solidify`, `subsurf`, `extrude_faces`, `inset`, `deform`, `decimate`, `simplify`, `unwrap_uv`, `mat`, `spin`, `bob`, `sway`, `kf`, `loop_mode`.",
+                "Valid stages: `at`, `move`, `rot`, `scale`, `pivot`, `mirror`, `on`, `align`, `array_linear`, `array_radial`, `scatter`, `morph`, `lod`, `rig`, `union`, `cut`, `intersect`, `bevel`, `shell`, `solidify`, `subsurf`, `extrude_faces`, `inset`, `deform`, `decimate`, `simplify`, `unwrap_uv`, `mat`, `paint_layer`, `wear`, `dirt`, `dust`, `moss`, `rust`, `stamp`, `spin`, `bob`, `sway`, `kf`, `loop_mode`.",
             ));
         }
     }
 
     Ok(DslVal::Obj(Box::new(obj)))
+}
+
+fn ensure_texture_stack<'a>(
+    obj: &'a mut Object3D,
+    kw: &BTreeMap<String, DslVal>,
+) -> &'a mut TextureStackSpec {
+    let stack = obj
+        .texture_stack
+        .get_or_insert_with(|| Box::new(TextureStackSpec {
+            size: 256,
+            ..Default::default()
+        }));
+    if let Some(sz) = kw.get("size").and_then(DslVal::as_f32)
+        && sz >= 32.0
+    {
+        stack.size = (sz as u32).clamp(32, 1024);
+    }
+    stack
+}
+
+fn parse_dsl_projection(kw: &BTreeMap<String, DslVal>) -> ProjectionMode3D {
+    let mode = kw
+        .get("proj")
+        .or_else(|| kw.get("projection"))
+        .and_then(DslVal::as_str)
+        .unwrap_or("uv")
+        .to_ascii_lowercase();
+    let scale = kw.get("scale").and_then(DslVal::as_f32).unwrap_or(1.5);
+    match mode.as_str() {
+        "triplanar" => ProjectionMode3D::Triplanar {
+            scale,
+            sharpness: kw.get("sharpness").and_then(DslVal::as_f32).unwrap_or(4.0),
+            offset: [0.0; 3],
+        },
+        "cylindrical" | "cyl" => ProjectionMode3D::Cylindrical {
+            axis: 1,
+            scale_u: scale,
+            scale_v: scale,
+        },
+        "spherical" | "sphere" => ProjectionMode3D::Spherical {
+            scale_u: scale,
+            scale_v: scale,
+        },
+        "box" | "box6" => ProjectionMode3D::Box6 {
+            scale,
+            offset: [0.0; 3],
+        },
+        "warp" => ProjectionMode3D::Warp {
+            scale,
+            warp_strength: 0.14,
+            warp_freq: 3.5,
+            seed: 42,
+        },
+        _ => ProjectionMode3D::Uv,
+    }
 }
 
 fn push_mesh_op(obj: &mut Object3D, op: MeshOp3D) {

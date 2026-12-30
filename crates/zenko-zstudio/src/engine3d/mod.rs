@@ -32,6 +32,7 @@ pub mod rigging;
 pub mod scene_extras;
 pub mod sdf;
 pub mod session;
+pub mod texture_stack;
 pub mod uv_unwrap;
 
 pub use cad_export::{
@@ -90,6 +91,13 @@ pub use scene_extras::{
 };
 pub use sdf::{BooleanOp3D, SdfNode3D};
 pub use session::{Scene3DObserveDelta, Scene3DSessionStore, Scene3DTxOp, TransactionalScene3D};
+pub use texture_stack::{
+    AnchorSourceChannel, DecalStampShape, HeightBlendMode, HeightMaskSpec,
+    MAX_PAINT_STROKES_PER_LAYER, MAX_SMART_MASK_OPS, MAX_TEXTURE_STACK_DEPTH,
+    MAX_TEXTURE_STACK_LAYERS, MaskCombineMode, PaintStroke3D, ProjectionMode3D, SmartMaskOp,
+    StackProceduralKind, SymmetryMode3D, TextureLayer3D, TextureLayerKind, TextureStackSpec,
+    compose_texture_stack,
+};
 pub use uv_unwrap::{compute_mikktspace_tangents, unwrap_lscm_in_place, unwrap_lscm_with_angle};
 
 use crate::constants::{MAX_CANVAS_DIM, MAX_CANVAS_PIXELS, MIN_CANVAS_DIM, Rgba8};
@@ -1250,6 +1258,9 @@ pub struct Object3D {
     /// Optional distance-driven Level-of-Detail thresholds powered by QEM decimation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lod_levels: Vec<LodLevel3D>,
+    /// Optional multi-layer 3D PBR texture stack (Smart Masks, Height-to-Normal RNM, 3D decals/strokes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture_stack: Option<Box<TextureStackSpec>>,
     #[serde(default = "default_true")]
     pub visible: bool,
     #[serde(default)]
@@ -1305,6 +1316,7 @@ impl Default for Object3D {
             morph_targets: Vec::new(),
             morph_weights: Vec::new(),
             lod_levels: Vec::new(),
+            texture_stack: None,
             visible: true,
             children: Vec::new(),
         }
@@ -1823,6 +1835,27 @@ fn resolve_material(mat: &Material3D, theme: &DocumentTheme) -> ResolvedMaterial
     }
 }
 
+fn apply_baked_material_set_to_resolved(
+    baked: &BakedMaterialSet,
+    mat: &mut ResolvedMaterial3D,
+) {
+    let orm = baked.pack_gltf_orm_texture();
+    mat.base_color_map = Some(baked.base_color_with_opacity_texture());
+    mat.normal_map = Some(baked.normal.to_texture2d());
+    mat.metallic_roughness_map = Some(std::sync::Arc::clone(&orm));
+    mat.ao_map = Some(orm);
+    mat.height_map = Some(baked.height.to_texture2d());
+    if let Some(ref em) = baked.emissive {
+        mat.emissive_map = Some(em.to_texture2d());
+        if mat.emissive.len_sq() <= 1e-6 {
+            mat.emissive = Vec3::ONE;
+        }
+    }
+    mat.base_color = Vec3::ONE;
+    mat.metallic = 1.0;
+    mat.roughness = 1.0;
+}
+
 /// Evaluates the exact world-space AABB `(min, max)` of a single `Object3D` tree at `t = 0.0`
 /// (used by `ZStudio-Pipe` relational placement stages `on(...)` and `align(...)`).
 pub(crate) fn flatten_object_aabb_t0(obj: &Object3D) -> Option<(Vec3, Vec3)> {
@@ -2292,6 +2325,13 @@ fn flatten_object_recursive(
                 let world_center = first_m.transform_point(Vec3::ZERO);
                 let dist = cam_eye_hint.sub(world_center).length();
                 built = apply_lod_if_needed(built, dist, &obj.lod_levels);
+            }
+            if let Some(ref stack) = obj.texture_stack
+                && !stack.layers.is_empty()
+                && let Ok((baked_set, eff_mesh)) = compose_texture_stack(&built, None, None, stack)
+            {
+                built = eff_mesh;
+                apply_baked_material_set_to_resolved(&baked_set, &mut mat);
             }
             built
         })
@@ -2914,7 +2954,7 @@ fn collect_rest_parts_recursive(
     } else {
         1
     };
-    let mat = resolve_material(&obj.material, theme);
+    let mut mat = resolve_material(&obj.material, theme);
     let node_name = obj.id.as_deref().unwrap_or(fallback_name);
 
     let imported_glb_parts = match &obj.geometry {
@@ -2935,7 +2975,17 @@ fn collect_rest_parts_recursive(
     let base_mesh = if imported_glb_parts.is_some() {
         None
     } else {
-        obj.geometry.as_ref().map(build_primitive_mesh)
+        obj.geometry.as_ref().map(|g| {
+            let mut built = build_primitive_mesh(g);
+            if let Some(ref stack) = obj.texture_stack
+                && !stack.layers.is_empty()
+                && let Ok((baked_set, eff_mesh)) = compose_texture_stack(&built, None, None, stack)
+            {
+                built = eff_mesh;
+                apply_baked_material_set_to_resolved(&baked_set, &mut mat);
+            }
+            built
+        })
     };
 
     for inst_idx in 0..inst_count {
@@ -5596,5 +5646,468 @@ post(tone_mapping="pbr_neutral", pcss=true, ca=1.0, grain=0.04, fxaa=true, grade
         let flat = flatten_scene3d(&spec, 0.0, theme).unwrap();
         assert_eq!(flat.meshes.len(), 3);
         assert!(flat.meshes.iter().all(|m| m.material.base_color_map.is_some()));
+    }
+
+    #[test]
+    fn matcraft_p3_multi_layer_stack_all_7_projections_height_mask_rnm_and_anchor_micro_detail() {
+        let cube = build_primitive_mesh(&Primitive3D::RoundedCube {
+            size: [1.5, 1.5, 1.5],
+            radius: 0.18,
+            segments: 6,
+        });
+
+        // Exercise ALL 7 ProjectionMode3D modes, Fill, Procedural, MaterialGraph, Group,
+        // HeightMaskSpec, Height-to-Normal RNM, and Anchor -> AnchorMicroDetail!
+        let projections = [
+            ProjectionMode3D::Uv,
+            ProjectionMode3D::Triplanar { scale: 2.0, sharpness: 4.0, offset: [0.0; 3] },
+            ProjectionMode3D::Planar { origin: [0.0; 3], direction: [0.0, 0.0, 1.0], up: [0.0, 1.0, 0.0], size: [1.5, 1.5], backface_fade: 0.4 },
+            ProjectionMode3D::Cylindrical { axis: 1, scale_u: 2.0, scale_v: 1.0 },
+            ProjectionMode3D::Spherical { scale_u: 2.0, scale_v: 1.0 },
+            ProjectionMode3D::Box6 { scale: 2.0, offset: [0.0; 3] },
+            ProjectionMode3D::Warp { scale: 1.5, warp_strength: 0.12, warp_freq: 3.0, seed: 9 },
+        ];
+        for (pi, &proj) in projections.iter().enumerate() {
+            let spec = TextureStackSpec {
+                name: format!("proj_test_{pi}"),
+                size: 48,
+                height_to_normal_strength: 4.0,
+                layers: vec![TextureLayer3D {
+                    name: "mat_layer".into(),
+                    visible: true,
+                    opacity: 1.0,
+                    blend_mode: crate::photo_ops::BlendMode::Normal,
+                    height_blend: HeightBlendMode::Replace,
+                    projection: proj,
+                    uv_transform: UvTransform2D::default(),
+                    height_mask: None,
+                    masks: Vec::new(),
+                    kind: TextureLayerKind::MaterialGraph {
+                        preset: Some("brushed_steel".into()),
+                        graph: None,
+                        seed: 42,
+                        height_scale: 0.6,
+                    },
+                }],
+                ..Default::default()
+            };
+            let (set, _) = compose_texture_stack(&cube, None, None, &spec).unwrap();
+            assert_eq!(set.map_width, 48);
+            assert!(set.base_color.pixels.iter().all(|p| p[0].is_finite()));
+        }
+
+        // Full stack: Base Procedural -> Stamped Bolt Decal -> Anchor("bolts") ->
+        // Group(HeightMask + AnchorMicroDetail wear around bolt!) -> verify Height-to-Normal RNM!
+        let stack = TextureStackSpec {
+            name: "anchor_rnm_test".into(),
+            size: 64,
+            height_to_normal_strength: 6.0,
+            layers: vec![
+                TextureLayer3D {
+                    name: "base_paint".into(),
+                    visible: true,
+                    opacity: 1.0,
+                    blend_mode: crate::photo_ops::BlendMode::Normal,
+                    height_blend: HeightBlendMode::Replace,
+                    projection: ProjectionMode3D::Triplanar { scale: 2.0, sharpness: 4.0, offset: [0.0; 3] },
+                    uv_transform: UvTransform2D::default(),
+                    height_mask: None,
+                    masks: Vec::new(),
+                    kind: TextureLayerKind::Procedural {
+                        pattern: StackProceduralKind::Fbm,
+                        color_a: "#2d4a66".into(),
+                        color_b: "#1a2b3c".into(),
+                        roughness_a: 0.35,
+                        roughness_b: 0.65,
+                        metallic: 0.1,
+                        scale: 3.0,
+                        height_amp: 0.25,
+                        seed: 11,
+                    },
+                },
+                TextureLayer3D {
+                    name: "stamped_bolt".into(),
+                    visible: true,
+                    opacity: 1.0,
+                    blend_mode: crate::photo_ops::BlendMode::Normal,
+                    height_blend: HeightBlendMode::Add,
+                    projection: ProjectionMode3D::Uv,
+                    uv_transform: UvTransform2D::default(),
+                    height_mask: None,
+                    masks: Vec::new(),
+                    kind: TextureLayerKind::Decal {
+                        origin: [0.0, 0.0, 0.75],
+                        direction: [0.0, 0.0, 1.0],
+                        up: [0.0, 1.0, 0.0],
+                        size: [0.6, 0.6],
+                        depth: 0.6,
+                        shape: DecalStampShape::Bolt,
+                        image_path: None,
+                        color: "#7a828c".into(),
+                        roughness: 0.28,
+                        metallic: 0.92,
+                        height: 0.8,
+                        symmetry: SymmetryMode3D::None,
+                    },
+                },
+                TextureLayer3D {
+                    name: "publish_bolts".into(),
+                    visible: true,
+                    opacity: 1.0,
+                    blend_mode: crate::photo_ops::BlendMode::Normal,
+                    height_blend: HeightBlendMode::Add,
+                    projection: ProjectionMode3D::Uv,
+                    uv_transform: UvTransform2D::default(),
+                    height_mask: None,
+                    masks: Vec::new(),
+                    kind: TextureLayerKind::Anchor {
+                        anchor_id: "bolts".into(),
+                    },
+                },
+                TextureLayer3D {
+                    name: "bolt_wear_group".into(),
+                    visible: true,
+                    opacity: 0.9,
+                    blend_mode: crate::photo_ops::BlendMode::Normal,
+                    height_blend: HeightBlendMode::Add,
+                    projection: ProjectionMode3D::Uv,
+                    uv_transform: UvTransform2D::default(),
+                    height_mask: Some(HeightMaskSpec {
+                        offset: 0.05,
+                        contrast: 6.0,
+                        invert: false,
+                    }),
+                    masks: vec![SmartMaskOp::AnchorMicroDetail {
+                        anchor_id: "bolts".into(),
+                        source: AnchorSourceChannel::Curvature,
+                        contrast: 2.0,
+                        blur_px: 1.0,
+                        invert: false,
+                        combine: MaskCombineMode::Multiply,
+                    }],
+                    kind: TextureLayerKind::Group {
+                        children: vec![TextureLayer3D {
+                            name: "edge_chip".into(),
+                            visible: true,
+                            opacity: 1.0,
+                            blend_mode: crate::photo_ops::BlendMode::Normal,
+                            height_blend: HeightBlendMode::Add,
+                            projection: ProjectionMode3D::Uv,
+                            uv_transform: UvTransform2D::default(),
+                            height_mask: None,
+                            masks: Vec::new(),
+                            kind: TextureLayerKind::Fill {
+                                color: "#e8ecf2".into(),
+                                roughness: 0.18,
+                                metallic: 0.95,
+                                height: 0.15,
+                                emissive: None,
+                                emissive_strength: 0.0,
+                            },
+                        }],
+                    },
+                },
+            ],
+            ..Default::default()
+        };
+        let (set, _) = compose_texture_stack(&cube, None, None, &stack).unwrap();
+        // Verify Height-to-Normal RNM propagated real non-flat slopes from the stamped bolt height!
+        let max_nrm_tilt = set
+            .normal
+            .pixels
+            .iter()
+            .map(|p| (p[0] - 0.5).abs().max((p[1] - 0.5).abs()))
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_nrm_tilt > 0.15,
+            "Height-to-Normal RNM should transfer stamped bolt relief: max_tilt={max_nrm_tilt}"
+        );
+        // Verify bright metallic anchor-wear pixels were produced
+        let high_metal_px = set.metallic.pixels.iter().filter(|p| p[0] > 0.7).count();
+        assert!(
+            high_metal_px > 20,
+            "Bolt decal + AnchorMicroDetail group should write metallic pixels: {high_metal_px}"
+        );
+    }
+
+    #[test]
+    fn matcraft_p3_smart_masks_edge_wear_cavity_dirt_topdown_dripping_rust_uv_border_id_thickness() {
+        let ball = build_primitive_mesh(&Primitive3D::MaterialBall {
+            radius: 1.0,
+            segments: 32,
+        });
+        let baked = bake_mesh_maps(
+            &ball,
+            None,
+            None,
+            &MeshBakeConfig {
+                width: 64,
+                height: 64,
+                maps: MeshBakeMapKind::ALL.to_vec(),
+                ao_samples: 10,
+                thickness_samples: 8,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let eval_mask_color = |op: SmartMaskOp| -> BakedMaterialSet {
+            let spec = TextureStackSpec {
+                name: "mask_probe".into(),
+                size: 64,
+                height_to_normal_strength: 0.0,
+                layers: vec![
+                    TextureLayer3D {
+                        name: "black".into(),
+                        visible: true,
+                        opacity: 1.0,
+                        blend_mode: crate::photo_ops::BlendMode::Normal,
+                        height_blend: HeightBlendMode::Replace,
+                        projection: ProjectionMode3D::Uv,
+                        uv_transform: UvTransform2D::default(),
+                        height_mask: None,
+                        masks: Vec::new(),
+                        kind: TextureLayerKind::Fill {
+                            color: "#000000".into(),
+                            roughness: 0.5,
+                            metallic: 0.0,
+                            height: 0.0,
+                            emissive: None,
+                            emissive_strength: 0.0,
+                        },
+                    },
+                    TextureLayer3D {
+                        name: "white_masked".into(),
+                        visible: true,
+                        opacity: 1.0,
+                        blend_mode: crate::photo_ops::BlendMode::Normal,
+                        height_blend: HeightBlendMode::Replace,
+                        projection: ProjectionMode3D::Uv,
+                        uv_transform: UvTransform2D::default(),
+                        height_mask: None,
+                        masks: vec![op],
+                        kind: TextureLayerKind::Fill {
+                            color: "#ffffff".into(),
+                            roughness: 0.5,
+                            metallic: 0.0,
+                            height: 0.0,
+                            emissive: None,
+                            emissive_strength: 0.0,
+                        },
+                    },
+                ],
+                ..Default::default()
+            };
+            compose_texture_stack(&ball, Some(&baked), None, &spec).unwrap().0
+        };
+
+        // 1. TopDown (+Y) must be significantly brighter near north pole (low V) than underside!
+        let td = eval_mask_color(SmartMaskOp::TopDown {
+            direction: [0.0, 1.0, 0.0],
+            threshold: 0.55,
+            softness: 0.25,
+            height_bias: 0.2,
+            noise_breakup: 0.0,
+            seed: 1,
+            combine: MaskCombineMode::Multiply,
+        });
+        let td_px = &td.base_color.pixels;
+        let top_avg: f32 = (2..6)
+            .flat_map(|y| (4..60).map(move |x| td_px[y * 64 + x][0]))
+            .sum::<f32>()
+            / (4.0 * 56.0);
+        let bot_avg: f32 = (32..36)
+            .flat_map(|y| (4..60).map(move |x| td_px[y * 64 + x][0]))
+            .sum::<f32>()
+            / (4.0 * 56.0);
+        assert!(
+            top_avg > bot_avg + 0.35,
+            "TopDown (+Y) should light top pole > bottom: top={top_avg}, bot={bot_avg}"
+        );
+
+        // 2. EdgeWear, CavityDirt, DrippingRust, UvBorderDistance, MaterialIdMask, ThicknessMask
+        //    all execute cleanly with non-degenerate variance!
+        let masks_to_check = [
+            (
+                "EdgeWear",
+                SmartMaskOp::EdgeWear {
+                    level: 0.5,
+                    contrast: 0.5,
+                    edges_smoothness: 0.4,
+                    ao_masking: 0.4,
+                    grunge_amount: 0.3,
+                    grunge_scale: 4.0,
+                    seed: 7,
+                    combine: MaskCombineMode::Multiply,
+                },
+            ),
+            (
+                "CavityDirt",
+                SmartMaskOp::CavityDirt {
+                    level: 0.55,
+                    contrast: 0.45,
+                    edges_masking: 0.4,
+                    grunge_amount: 0.3,
+                    grunge_scale: 4.0,
+                    seed: 9,
+                    combine: MaskCombineMode::Multiply,
+                },
+            ),
+            (
+                "DrippingRust",
+                SmartMaskOp::DrippingRust {
+                    spreading: 0.55,
+                    contrast: 0.5,
+                    drips_intensity: 0.7,
+                    drips_samples: 12,
+                    axis: 1,
+                    seed: 13,
+                    combine: MaskCombineMode::Multiply,
+                },
+            ),
+            (
+                "UvBorderDistance",
+                SmartMaskOp::UvBorderDistance {
+                    distance: 0.2,
+                    balance: 0.5,
+                    contrast: 0.5,
+                    invert: false,
+                    combine: MaskCombineMode::Multiply,
+                },
+            ),
+            (
+                "MaterialIdMask",
+                SmartMaskOp::MaterialIdMask {
+                    target_id: 1,
+                    tolerance: 0.1,
+                    combine: MaskCombineMode::Multiply,
+                },
+            ),
+            (
+                "ThicknessMask",
+                SmartMaskOp::ThicknessMask {
+                    threshold: 0.5,
+                    contrast: 0.4,
+                    invert: true,
+                    combine: MaskCombineMode::Multiply,
+                },
+            ),
+        ];
+        for (label, op) in masks_to_check {
+            let out = eval_mask_color(op);
+            let lo = out.base_color.pixels.iter().map(|p| p[0]).fold(1.0_f32, f32::min);
+            let hi = out.base_color.pixels.iter().map(|p| p[0]).fold(0.0_f32, f32::max);
+            assert!(
+                hi - lo > 0.1,
+                "Smart mask `{label}` should produce localized variation, got [{lo}..{hi}]"
+            );
+        }
+    }
+
+    #[test]
+    fn matcraft_p3_seam_free_3d_decals_brush_strokes_mirror_radial_symmetry_and_dsl_glb_roundtrip() {
+        let theme = zenko_zcraft::constants::resolve_theme(None);
+        let cube = build_primitive_mesh(&Primitive3D::RoundedCube {
+            size: [1.6, 1.6, 1.6],
+            radius: 0.15,
+            segments: 6,
+        });
+
+        // 1. Paint a single 3D stroke on +X face with Mirror-X symmetry -> BOTH +X and -X UV islands
+        //    must receive vivid vermilion paint across distinct UV charts!
+        let sym_spec = TextureStackSpec {
+            name: "sym_paint".into(),
+            size: 64,
+            height_to_normal_strength: 3.0,
+            layers: vec![
+                TextureLayer3D {
+                    name: "base".into(),
+                    visible: true,
+                    opacity: 1.0,
+                    blend_mode: crate::photo_ops::BlendMode::Normal,
+                    height_blend: HeightBlendMode::Replace,
+                    projection: ProjectionMode3D::Uv,
+                    uv_transform: UvTransform2D::default(),
+                    height_mask: None,
+                    masks: Vec::new(),
+                    kind: TextureLayerKind::Fill {
+                        color: "#141417".into(),
+                        roughness: 0.6,
+                        metallic: 0.0,
+                        height: 0.0,
+                        emissive: None,
+                        emissive_strength: 0.0,
+                    },
+                },
+                TextureLayer3D {
+                    name: "mirror_stroke".into(),
+                    visible: true,
+                    opacity: 1.0,
+                    blend_mode: crate::photo_ops::BlendMode::Normal,
+                    height_blend: HeightBlendMode::Add,
+                    projection: ProjectionMode3D::Uv,
+                    uv_transform: UvTransform2D::default(),
+                    height_mask: None,
+                    masks: Vec::new(),
+                    kind: TextureLayerKind::PaintStrokes {
+                        strokes: vec![PaintStroke3D {
+                            points: vec![[0.8, -0.3, 0.0], [0.8, 0.3, 0.0]],
+                            radius: 0.25,
+                            hardness: 0.8,
+                            flow: 1.0,
+                            spacing: 0.0,
+                            shape: DecalStampShape::Circle,
+                            symmetry: SymmetryMode3D::Mirror {
+                                axis: 0,
+                                plane_offset: 0.0,
+                            },
+                        }],
+                        color: "#ea5829".into(),
+                        roughness: 0.25,
+                        metallic: 0.0,
+                        height: 0.4,
+                        emissive: None,
+                        emissive_strength: 0.0,
+                    },
+                },
+            ],
+            ..Default::default()
+        };
+        let (sym_set, _) = compose_texture_stack(&cube, None, None, &sym_spec).unwrap();
+        // RoundedCube UV layout: face 1 (+X) is col=1, row=0; face 3 (-X) is col=0, row=1!
+        let sample_island_red = |col: usize, row: usize| -> f32 {
+            let x0 = col * 21 + 3;
+            let x1 = (col + 1) * 21 - 3;
+            let y0 = row * 32 + 4;
+            let y1 = (row + 1) * 32 - 4;
+            let mut max_r = 0.0_f32;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    max_r = max_r.max(sym_set.base_color.pixels[y * 64 + x][0]);
+                }
+            }
+            max_r
+        };
+        let pos_x_red = sample_island_red(1, 0);
+        let neg_x_red = sample_island_red(0, 1);
+        assert!(
+            pos_x_red > 0.65 && neg_x_red > 0.65,
+            "Mirror-X 3D brush stroke must paint both +X and -X UV islands: +X={pos_x_red}, -X={neg_x_red}"
+        );
+
+        // 2. Full ZStudio-Pipe DSL (`paint_layer | wear | dirt | rust | stamp`) -> `.glb` round-trip!
+        let script = r##"hero = material_ball(1.0, seg=24) | paint_layer(preset="brushed_steel", proj="triplanar", size=64) | wear("#f0f2f5", metal=0.95, rough=0.18, level=0.55) | dirt("#2c221a", rough=0.88, level=0.45) | rust("#8c361a", rough=0.82, drips=0.6) | stamp([0, 1.32, 1.0], [0, 0, 1], shape="star", size=0.45, color="#ea5829", height=0.35)"##;
+        let compiled = compile_zstudio_dsl(script, &std::collections::BTreeMap::new()).unwrap();
+        let spec = compiled.into_scene_spec(Scene3DSpec::default());
+        let (glb, _) = export_scene3d_to_glb(&spec, 0.0, theme).unwrap();
+        let parts = io::import_glb_scene_parts(&glb).unwrap();
+        assert_eq!(parts.len(), 1);
+        let mat = parts[0].material.as_ref().expect("textured GLB material missing");
+        assert!(
+            mat.base_color_map.is_some()
+                && mat.normal_map.is_some()
+                && mat.metallic_roughness_map.is_some(),
+            "DSL texture_stack should embed BaseColor + Normal + ORM PNG maps into GLB"
+        );
     }
 }

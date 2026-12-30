@@ -4,6 +4,19 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.359] - 2026-12-30
+
+Shipped **Phase 3 of the MaterialCraft + TextureCraft Pure-Rust Multi-Layer 3D PBR Texture Compositor, Smart Mask Engine, Height-to-Normal RNM Auto-Propagation, 7 Projection Modes & Seam-Free 3D Decal / Brush Painting upgrade** (`crates/zenko-zstudio/src/engine3d/{texture_stack,dsl,mod}.rs`, `crates/zenko-tools/src/zstudio_tool.rs`, `crates/zenko-core/src/types.rs`, zero new external crates, zero `.unwrap()`/`.expect()` in production paths):
+
+### Multi-Layer 3D PBR Texture Stack, 7 Projections & Height-to-Normal RNM (`engine3d/texture_stack.rs`, `mod.rs`)
+- **7 Layer Kinds (`TextureLayerKind`, `TextureStackSpec`, `compose_texture_stack`):** Added non-destructive `Fill`, `Procedural` (`Fbm`/`Voronoi`/`Ridged`/`Brushed`/`Checker`/`Dots`), `MaterialGraph` (embedding any Phase 1 preset or custom DAG), seam-free 3D projected `Decal` (7 analytic stamp shapes `Circle`/`Square`/`Ring`/`Star`/`Cross`/`Bolt`/`Scratch` or external PNG image with backface fade), seam-free 3D world-space `PaintStrokes` (with Mirror X/Y/Z & N-fold Radial symmetry), recursive `Group`, and named `Anchor` layers.
+- **7 Spatial Projection Modes (`ProjectionMode3D`):** Implemented `Uv`, `Triplanar`, `Planar`, `Cylindrical`, `Spherical`, `Box6`, and fBM domain-warped `Warp` projections.
+- **Height Combination Masks & RNM Auto-Propagation:** Added `HeightMaskSpec` (sigmoid height comparison against the accumulated stack below), `HeightBlendMode` (`Add`/`Replace`/`Max`/`Min`/`Lerp`), automatic Scharr gradient + **Reoriented Normal Mapping (`RNM`)** height-to-normal propagation, and automatic 3D across-seam + 8-neighbor dilation / MIP pull-push padding on every final PBR channel.
+
+### Smart Mask Generators, `ZStudio-Pipe` Verbs & `texture_3d` Tool Action (`texture_stack.rs`, `dsl.rs`, `zstudio_tool.rs`, `types.rs`)
+- **10 Composable Smart Masks (`SmartMaskOp`):** Added 8-level blurred curvature-pyramid `EdgeWear` (AO-gated + triplanar grunge), `CavityDirt`, world-space `TopDown` (dust/snow/moss/grime), TextureCraft-inspired AO-seeded uphill-DDA `DrippingRust`, exact 2D EDT `UvBorderDistance`, `MaterialIdMask`, `ThicknessMask`, `AnchorMicroDetail` (reads published `Anchor` height/curvature/mask to drive wear around stamped rivets/scars), `GrungeNoise`, and `Levels`.
+- **1-Line Smart-Texturing DSL & `texture_3d` Action (`ZStudioAction::Texture3d`):** Wired `Object3D.texture_stack` into both `flatten_scene3d` and `.glb` export, added 6 `ZStudio-Pipe` smart-layer stages (`paint_layer`, `wear`, `dirt`, `dust`/`moss`, `rust`, `stamp`), and exposed `texture_3d` with recursive session path jailing for decal images, multi-engine channel packing, textured `.glb` output, and attached 512×512 PBR studio preview PNGs.
+
 ## [0.1.358] - 2026-12-30
 
 Shipped **Phase 2 of the MaterialCraft + TextureCraft Pure-Rust UV-Space G-Buffer, 9-Map SAH-BVH Mesh Baker, Seam Dilation & Pull-Push Padding, 0.1 mm Spot-Welded Height Displacement & Studio Showcase Primitives upgrade** (`crates/zenko-zstudio/src/engine3d/{mesh_baker,bvh,geometry,uv_unwrap,dsl,mod}.rs`, `crates/zenko-tools/src/zstudio_tool.rs`, `crates/zenko-core/src/types.rs`, zero new external crates, zero `.unwrap()`/`.expect()` in production paths):

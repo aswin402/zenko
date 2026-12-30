@@ -51,7 +51,8 @@ use zenko_zstudio::{
     STUDIO_TEMPLATES, STUDIO_VIDEO_FORMATS, SafeZoneProfile, Scene3DSessionStore, Scene3DSpec,
     Scene3DTxOp, SceneTransitionKind, SfxEvent, SfxKind, SoundtrackKind, StudioAnimFormat,
     StudioCanvasSpec, StudioImageFormat, StudioMotionSpec, StudioPhotoSpec, StudioProjectFile,
-    StudioProjectPayload, StudioVideoFormat, SvgOptimizeOptions, Texture2D, VideoEncoderMode,
+    StudioProjectPayload, StudioVideoFormat, SvgOptimizeOptions, Texture2D, TextureLayer3D,
+    TextureLayerKind, TextureStackSpec, VideoEncoderMode,
     ZStudioError, align_transcript_to_forced_words, analyze_part_features,
     analyze_reference_gif_bytes, analyze_reference_rgba_sequence, analyze_wav_audio,
     apply_brand_kit_to_motion, apply_nle_edit_ops, apply_photo_pipeline_f32,
@@ -60,7 +61,7 @@ use zenko_zstudio::{
     compile_markdown_to_motion_spec, compile_material_preset, compile_multicam_to_nle_clips,
     compile_pdf_to_motion_spec, compile_pptx_to_motion_spec, compile_studio_recipe,
     compile_studio_template, compile_website_to_motion_spec, compile_zstudio_dsl,
-    compose_pixmaps_contact_sheet_png, compute_part_clearance, concat_scene_wav_tracks,
+    compose_pixmaps_contact_sheet_png, compose_texture_stack, compute_part_clearance, concat_scene_wav_tracks,
     cook_material_graph, decode_image_linear_f32, decode_image_rgba, decode_png_to_rgba8,
     decode_wav_mono_f32, decode_wav_stereo_f32, detect_browser_required_features,
     detect_faces_linear, detect_scene_cuts_file, displace_mesh_by_height_map, encode_hdr_rgbe,
@@ -131,7 +132,9 @@ impl Tool for ZStudioTool {
         let templates: Vec<&str> = STUDIO_TEMPLATES.iter().map(|t| t.id).collect();
         let themes: Vec<&str> = DOCUMENT_THEMES.iter().map(|t| t.id).collect();
         let props: serde_json::Map<String, Value> = [
-            ("action", json!({ "type": "string", "enum": ZSTUDIO_ACTIONS, "description": "Studio action: `list_templates`, `list_presets`, `list_recipes`, `render_template`, `render_recipe`, `render_html`, `create_diagram`, `create_svg`, `create_image`, `create_3d`, `create_material`, `bake_mesh`, `edit_image`, `patch_project`, `render_storyboard`, `snapshot_frames`, `compare_renders`, `create_animation`, `create_video`, `edit_video`, `deck_to_video`, `website_to_video`, `brand_kit`, `synthesize_voice`, `analyze_audio`, `mix_audio`, `probe_media`, or `analyze_reference`." })),
+            ("action", json!({ "type": "string", "enum": ZSTUDIO_ACTIONS, "description": "Studio action: `list_templates`, `list_presets`, `list_recipes`, `render_template`, `render_recipe`, `render_html`, `create_diagram`, `create_svg`, `create_image`, `create_3d`, `create_material`, `bake_mesh`, `texture_3d`, `edit_image`, `patch_project`, `render_storyboard`, `snapshot_frames`, `compare_renders`, `create_animation`, `create_video`, `edit_video`, `deck_to_video`, `website_to_video`, `brand_kit`, `synthesize_voice`, `analyze_audio`, `mix_audio`, `probe_media`, or `analyze_reference`." })),
+            ("texture_stack", json!({ "type": "object", "description": "Multi-layer 3D PBR texture stack (`name`, `size`, `height_to_normal_strength`, `layers`: [{`kind`: `fill|procedural|material_graph|decal|paint_strokes|group|anchor`, `projection`, `blend_mode`, `height_blend`, `height_mask`, `masks`: [`edge_wear|cavity_dirt|top_down|dripping_rust|uv_border_distance|material_id_mask|thickness_mask|anchor_micro_detail|grunge_noise|levels`]}]) for `texture_3d`." })),
+            ("export_glb", json!({ "type": "boolean", "description": "Also export a fully textured `.glb` with embedded PBR PNG textures in `texture_3d` (default `true`)." })),
             ("mesh_path", json!({ "type": "string", "description": "Workspace or `hub:` `.glb`/`.obj`/`.stl` low-poly mesh path for `bake_mesh`." })),
             ("high_poly_path", json!({ "type": "string", "description": "Optional workspace or `hub:` high-poly `.glb`/`.obj`/`.stl` mesh path for High->Low cage baking in `bake_mesh`." })),
             ("high_poly_script", json!({ "type": "string", "description": "Optional `ZStudio-Pipe` DSL script generating an inline high-poly target mesh for `bake_mesh`." })),
@@ -302,7 +305,7 @@ impl Tool for ZStudioTool {
         .collect();
         ToolSpec {
             name: TOOL_ZSTUDIO.into(),
-            description: "Pure-Rust 2D/3D creative studio: PBR materials & Photo-to-PBR (`create_material`, MaterialX), SAH-BVH mesh baking (`bake_mesh`), CAD/PBR 3D (`create_3d`, GLB/OBJ/STL/3MF/STEP), SVG/diagrams/HTML, 32f darkroom, NLE video/motion/VFX (Lottie/EDL/FCPXML/OTIO), 48 kHz audio DSP (`mix_audio`), and TTS (`synthesize_voice`).".into(),
+            description: "Pure-Rust 2D/3D creative studio: PBR materials (`create_material`), mesh baking (`bake_mesh`), 3D layer texturing (`texture_3d`), CAD/PBR 3D (`create_3d`, GLB/OBJ/STL/3MF/STEP), SVG/diagrams/HTML, 32f darkroom, NLE video/motion/VFX, 48 kHz audio DSP (`mix_audio`), and TTS (`synthesize_voice`).".into(),
             parameters: json!({
                 "type": "object",
                 "properties": props,
@@ -346,6 +349,7 @@ impl Tool for ZStudioTool {
             }
             ZStudioAction::CreateMaterial => Box::pin(handle_create_material(ctx, &args)).await,
             ZStudioAction::BakeMesh => Box::pin(handle_bake_mesh(ctx, &args)).await,
+            ZStudioAction::Texture3d => Box::pin(handle_texture_3d(ctx, &args)).await,
             ZStudioAction::EditImage => handle_edit_image(ctx, &args).await,
             ZStudioAction::PatchProject => handle_patch_project(ctx, raw_action, &args).await,
             ZStudioAction::CreateAnimation => handle_create_animation(ctx, &args).await,
@@ -822,6 +826,8 @@ fn parse_motion_spec(args: &Value) -> std::result::Result<StudioMotionSpec, ZStu
             "directx_y",
             "displace_height_path",
             "displace_strength",
+            "texture_stack",
+            "export_glb",
         ] {
             obj.remove(key);
         }
@@ -7701,8 +7707,29 @@ fn jail_scene3d_material_paths(
         jail_material_map_slot(ctx, &mut obj.material.ao_map_path, "ao_map_path")?;
         jail_material_map_slot(ctx, &mut obj.material.emissive_map_path, "emissive_map_path")?;
         jail_material_map_slot(ctx, &mut obj.material.height_map_path, "height_map_path")?;
+        if let Some(ref mut stack) = obj.texture_stack {
+            jail_texture_stack_paths(ctx, &mut stack.layers)?;
+        }
         if !obj.children.is_empty() {
             jail_scene3d_material_paths(ctx, &mut obj.children)?;
+        }
+    }
+    Ok(())
+}
+
+fn jail_texture_stack_paths(
+    ctx: &ToolContext,
+    layers: &mut [TextureLayer3D],
+) -> std::result::Result<(), ZStudioError> {
+    for layer in layers {
+        match &mut layer.kind {
+            TextureLayerKind::Decal { image_path, .. } => {
+                jail_material_map_slot(ctx, image_path, "decal.image_path")?;
+            }
+            TextureLayerKind::Group { children } => {
+                jail_texture_stack_paths(ctx, children)?;
+            }
+            _ => {}
         }
     }
     Ok(())
@@ -8499,6 +8526,384 @@ async fn handle_bake_mesh(
         "bytes": sheet_png.len(),
         "vision_attached": vision_attached,
     }));
+    Ok(out)
+}
+
+/// Pure-Rust Multi-Layer 3D PBR Texture Painting & Smart-Material Compositor (`texture_3d`):
+/// evaluates Fill/Procedural/MaterialGraph/Decal/PaintStrokes/Group/Anchor stacks with Smart
+/// Masks (EdgeWear, CavityDirt, TopDown, DrippingRust, UvBorderDistance, AnchorMicroDetail),
+/// Height-to-Normal RNM, and 3D across-seam padding; exports engine-packed maps + optional `.glb`
+/// + attached 512×512 PBR studio preview!
+async fn handle_texture_3d(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    let theme_id = args
+        .get("theme")
+        .and_then(Value::as_str)
+        .unwrap_or(DEFAULT_DECK_THEME_ID);
+    let theme = resolve_theme(Some(theme_id));
+    let pack_preset = parse_export_pack_preset(args.get("pack_preset").and_then(Value::as_str));
+    let bit_depth_16 = args
+        .get("bit_depth_16")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let export_glb = args
+        .get("export_glb")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let render_preview = args
+        .get("render_preview")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let attach_preview = args
+        .get("attach_preview")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    let mut stack: TextureStackSpec = if let Some(ts) = args.get("texture_stack") {
+        serde_json::from_value(ts.clone()).map_err(|e| {
+            ZStudioError::invalid_arg(
+                format!("invalid `texture_stack` spec: {e}"),
+                "Provide `{name, size, layers: [{kind: fill|procedural|material_graph|decal|paint_strokes|group|anchor, ...}]}`.",
+            )
+        })?
+    } else if let Some(layers_val) = args.get("layers") {
+        let layers: Vec<TextureLayer3D> = serde_json::from_value(layers_val.clone()).map_err(|e| {
+            ZStudioError::invalid_arg(
+                format!("invalid `layers` array: {e}"),
+                "Provide an array of `TextureLayer3D` objects.",
+            )
+        })?;
+        TextureStackSpec {
+            name: args
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("zenko_textured_3d")
+                .to_string(),
+            size: args
+                .get("size")
+                .or_else(|| args.get("material_size"))
+                .and_then(Value::as_u64)
+                .unwrap_or(512)
+                .clamp(32, 2048) as u32,
+            layers,
+            ..Default::default()
+        }
+    } else {
+        return Err(ZStudioError::invalid_arg(
+            "`texture_3d` requires `texture_stack` or `layers`",
+            "Provide a `texture_stack` object (or `layers: [...]` array) plus optional `mesh_path`, `script`, or `primitive`.",
+        ));
+    };
+
+    if stack.layers.is_empty() {
+        return Err(ZStudioError::invalid_arg(
+            "`texture_stack.layers` must not be empty",
+            "Add at least one layer (`fill`, `procedural`, `material_graph`, `decal`, or `paint_strokes`).",
+        ));
+    }
+    if let Some(sz) = args
+        .get("size")
+        .or_else(|| args.get("material_size"))
+        .and_then(Value::as_u64)
+    {
+        stack.size = sz.clamp(32, 2048) as u32;
+    }
+    if let Some(n) = args
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        stack.name = n.to_string();
+    }
+    jail_texture_stack_paths(ctx, &mut stack.layers)?;
+
+    let mesh_bytes_opt = if let Some(p) = args
+        .get("mesh_path")
+        .or_else(|| args.get("import_mesh_path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let resolved = resolve_readable_path_for_session(
+            &ctx.workspace_dir,
+            &ctx.hub_dir,
+            &ctx.data_dir,
+            &ctx.session_id,
+            p,
+            true,
+        )
+        .map_err(|e| {
+            ZStudioError::invalid_arg(
+                format!("`mesh_path` rejected: {e}"),
+                "Use a valid relative workspace or `hub:` path to a `.glb`, `.obj`, or `.stl` file.",
+            )
+        })?;
+        let ext = resolved
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("glb")
+            .to_ascii_lowercase();
+        let bytes = tokio::fs::read(&resolved).await?;
+        Some((bytes, ext))
+    } else {
+        None
+    };
+
+    let script_opt = args
+        .get("script")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let prim_slug = args
+        .get("primitive")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
+    let (
+        mat_name,
+        map_w,
+        map_h,
+        layer_count,
+        exported_files,
+        glb_bytes_opt,
+        preview_png_opt,
+    ) = tokio::task::spawn_blocking(move || {
+        let (mesh_raw, face_ids) = if let Some((bytes, ext)) = mesh_bytes_opt {
+            let m = load_raw_mesh_from_bytes(&bytes, &ext)?;
+            let ids = vec![1u32; m.indices.len()];
+            (m, ids)
+        } else if let Some(ref src) = script_opt {
+            let compiled = compile_zstudio_dsl(src, &std::collections::BTreeMap::new())?;
+            let spec = compiled.into_scene_spec(Scene3DSpec::default());
+            let flat = flatten_scene3d_public(&spec, 0.0, theme)?;
+            flatten_meshes_to_raw_with_ids(&flat)
+        } else {
+            let slug = prim_slug.as_deref().unwrap_or("material_ball");
+            let prim = match slug.to_ascii_lowercase().as_str() {
+                "rounded_cube" | "round_box" => Primitive3D::RoundedCube {
+                    size: [1.5, 1.5, 1.5],
+                    radius: 0.18,
+                    segments: 8,
+                },
+                "cloth_drape" | "cloth" => Primitive3D::ClothDrape {
+                    width: 2.0,
+                    depth: 2.0,
+                    subdivisions: 40,
+                    folds: 9,
+                },
+                "sphere" => Primitive3D::Sphere {
+                    radius: 1.0,
+                    segments: 36,
+                    rings: 24,
+                },
+                "torus" => Primitive3D::Torus {
+                    major_radius: 1.0,
+                    minor_radius: 0.35,
+                    radial_segments: 24,
+                    tubular_segments: 48,
+                },
+                _ => Primitive3D::MaterialBall {
+                    radius: 1.0,
+                    segments: 48,
+                },
+            };
+            let spec = Scene3DSpec {
+                objects: vec![Object3D {
+                    id: Some(slug.to_string()),
+                    geometry: Some(prim),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let flat = flatten_scene3d_public(&spec, 0.0, theme)?;
+            flatten_meshes_to_raw_with_ids(&flat)
+        };
+
+        let layer_count = stack.layers.len();
+        let (baked_set, eff_mesh) = compose_texture_stack(&mesh_raw, None, Some(&face_ids), &stack)?;
+        let files = pack_material_export_files(&baked_set, pack_preset, bit_depth_16)?;
+
+        let (glb_opt, prev_opt) = if export_glb || render_preview {
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "zenko_tex3d_{}_{}",
+                std::process::id(),
+                Utc::now().timestamp_nanos_opt().unwrap_or(0)
+            ));
+            let _ = std::fs::create_dir_all(&tmp_dir);
+            let base_p = tmp_dir.join("base.png");
+            let nrm_p = tmp_dir.join("nrm.png");
+            let orm_p = tmp_dir.join("orm.png");
+            let mut mat3d = Material3D::default();
+            if let Ok(b_png) = baked_set.base_color_with_opacity_texture().encode_png_bytes(true)
+                && std::fs::write(&base_p, b_png).is_ok()
+            {
+                mat3d.base_color_map_path = Some(base_p.display().to_string());
+            }
+            if let Ok(n_png) = baked_set.normal.encode_png(false, false)
+                && std::fs::write(&nrm_p, n_png).is_ok()
+            {
+                mat3d.normal_map_path = Some(nrm_p.display().to_string());
+            }
+            if let Ok(o_png) = baked_set.pack_gltf_orm_texture().encode_png_bytes(false)
+                && std::fs::write(&orm_p, o_png).is_ok()
+            {
+                mat3d.metallic_roughness_map_path = Some(orm_p.display().to_string());
+                mat3d.ao_map_path = Some(orm_p.display().to_string());
+            }
+            if let Some(ref em) = baked_set.emissive {
+                let em_p = tmp_dir.join("emissive.png");
+                if let Ok(e_png) = em.encode_png(true, false)
+                    && std::fs::write(&em_p, e_png).is_ok()
+                {
+                    mat3d.emissive_map_path = Some(em_p.display().to_string());
+                }
+            }
+            let positions: Vec<[f32; 3]> = eff_mesh.vertices.iter().map(|v| v.pos.to_array()).collect();
+            let normals: Vec<[f32; 3]> = eff_mesh.vertices.iter().map(|v| v.normal.to_array()).collect();
+            let uvs: Vec<[f32; 2]> = eff_mesh.vertices.iter().map(|v| [v.uv.x, v.uv.y]).collect();
+            let indices: Vec<u32> = eff_mesh.indices.iter().flatten().copied().collect();
+            let textured_scene = Scene3DSpec {
+                objects: vec![Object3D {
+                    id: Some(baked_set.name.clone()),
+                    geometry: Some(Primitive3D::CustomMesh {
+                        positions,
+                        indices,
+                        normals: Some(normals),
+                        uvs: Some(uvs),
+                    }),
+                    material: mat3d,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let glb_out = if export_glb {
+                export_scene3d_to_glb(&textured_scene, 0.0, theme).ok().map(|(b, _)| b)
+            } else {
+                None
+            };
+            let prev_out = if render_preview {
+                render_scene3d_to_png(&textured_scene, 512, 512, 0.0, theme).ok().map(|(b, _)| b)
+            } else {
+                None
+            };
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            (glb_out, prev_out)
+        } else {
+            (None, None)
+        };
+
+        Ok::<_, ZStudioError>((
+            baked_set.name,
+            baked_set.map_width,
+            baked_set.map_height,
+            layer_count,
+            files,
+            glb_opt,
+            prev_opt,
+        ))
+    })
+    .await
+    .map_err(|e| ZStudioError::render(format!("3D texture compositor worker failed: {e}")))??;
+
+    let slug = sanitize_slug(&mat_name);
+    let base_dir_str = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| format!("hub:{HUB_SUBDIR_ZSTUDIO}/textured/{slug}"));
+    let out_dir = resolve_output_path(ctx, &base_dir_str)?;
+    tokio::fs::create_dir_all(&out_dir).await?;
+
+    let mut written_maps = Vec::with_capacity(exported_files.len());
+    for mf in &exported_files {
+        let map_path = out_dir.join(&mf.filename);
+        tokio::fs::write(&map_path, &mf.bytes).await?;
+        let display_rel = format_display_rel_path(
+            &map_path,
+            &ctx.workspace_dir,
+            &ctx.hub_dir,
+            &format!("{base_dir_str}/{}", mf.filename),
+        );
+        written_maps.push(json!({
+            "filename": mf.filename,
+            "usage": mf.usage,
+            "mime_type": mf.mime_type,
+            "path": display_rel,
+            "bytes": mf.bytes.len(),
+        }));
+    }
+
+    let mut glb_display: Option<String> = None;
+    if let Some(glb_bytes) = glb_bytes_opt {
+        let glb_name = format!("{slug}.glb");
+        let glb_path = out_dir.join(&glb_name);
+        tokio::fs::write(&glb_path, &glb_bytes).await?;
+        glb_display = Some(format_display_rel_path(
+            &glb_path,
+            &ctx.workspace_dir,
+            &ctx.hub_dir,
+            &format!("{base_dir_str}/{glb_name}"),
+        ));
+    }
+
+    let mut preview_display: Option<String> = None;
+    let mut preview_vault_ref: Option<String> = None;
+    let mut preview_path_str: Option<String> = None;
+    let mut preview_bytes_len = 0usize;
+    let mut vision_attached = false;
+
+    if let Some(png_bytes) = preview_png_opt {
+        let prev_name = format!("{slug}_preview.png");
+        let prev_path = out_dir.join(&prev_name);
+        tokio::fs::write(&prev_path, &png_bytes).await?;
+        let display_rel = format_display_rel_path(
+            &prev_path,
+            &ctx.workspace_dir,
+            &ctx.hub_dir,
+            &format!("{base_dir_str}/{prev_name}"),
+        );
+        preview_bytes_len = png_bytes.len();
+        vision_attached =
+            attach_preview && preview_bytes_len > 0 && preview_bytes_len <= ZCRAFT_VISION_MAX_IMAGE_BYTES;
+        preview_path_str = Some(prev_path.display().to_string());
+        if display_rel.starts_with("hub:") {
+            preview_vault_ref = Some(display_rel.clone());
+        }
+        preview_display = Some(display_rel);
+    }
+
+    let payload = json!({
+        "success": true,
+        "action": "texture_3d",
+        "name": mat_name,
+        "width": map_w,
+        "height": map_h,
+        "layer_count": layer_count,
+        "pack_preset": pack_preset,
+        "output_dir": format_display_rel_path(&out_dir, &ctx.workspace_dir, &ctx.hub_dir, &base_dir_str),
+        "glb_output": glb_display,
+        "preview": preview_display,
+        "maps": written_maps,
+    })
+    .to_string();
+
+    let mut out = ToolOutput::ok(payload);
+    if let Some(p_str) = preview_path_str {
+        out.metadata = Some(json!({
+            "path": p_str,
+            "hub_path": preview_vault_ref,
+            "bytes": preview_bytes_len,
+            "vision_attached": vision_attached,
+        }));
+    }
     Ok(out)
 }
 
