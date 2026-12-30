@@ -12,6 +12,7 @@ import {
   Box,
   ChevronDown,
   Compass,
+  Download,
   Eye,
   EyeOff,
   Image as ImageIcon,
@@ -19,13 +20,19 @@ import {
   LayoutGrid,
   Loader2,
   Maximize2,
+  Palette,
   Pause,
   Play,
   RotateCcw,
+  Shuffle,
   Sparkles,
   Sun,
+  Upload,
+  X,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { ZSTUDIO_API } from '@/lib/zcraft-links'
+import { parseRadianceHdrRgbe, type DecodedEquirectHdr } from './model3d/envmap'
 import { buildProceduralTorusKnotModel, parseModel3DBuffer } from './model3d/parsers'
 import { Model3DWebGLRenderer } from './model3d/renderer'
 import {
@@ -33,6 +40,7 @@ import {
   CAMERA_VIEW_DESCRIPTORS,
   DEFAULT_CAMERA_STATE,
   DEFAULT_EXPOSURE,
+  DEFAULT_MATERIAL_STUDIO_STATE,
   ENV_PRESET_DESCRIPTORS,
   MAX_CAMERA_DISTANCE,
   MAX_EXPOSURE,
@@ -46,6 +54,9 @@ import {
   TONE_MAPPER_DESCRIPTORS,
   type CameraOrbitState,
   type CameraViewPreset,
+  type CustomHdrEnvInfo,
+  type MaterialStudioCatalog,
+  type MaterialStudioState,
   type ParsedModel3D,
   type ParsedSubMesh,
   type ViewerEnvPreset,
@@ -82,22 +93,41 @@ export function ZenkoModel3DViewer({
   ext,
   title,
   demoPreset,
+  onOpenResultPath,
   onOpenFullscreenBrowser,
 }: {
   src?: string
   ext: string
   title: string
   demoPreset?: 'torus_knot'
+  onOpenResultPath?: (hubPath: string) => void
   onOpenFullscreenBrowser?: () => void
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const rendererRef = useRef<Model3DWebGLRenderer | null>(null)
   const viewCubeRef = useRef<ViewCubeHandle | null>(null)
+  const hdrInputRef = useRef<HTMLInputElement | null>(null)
+  const baseAssetModelRef = useRef<ParsedModel3D | null>(null)
 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [model, setModel] = useState<ParsedModel3D | null>(null)
+
+  // Custom Radiance .hdr IBL state
+  const [customHdr, setCustomHdr] = useState<DecodedEquirectHdr | null>(null)
+  const customHdrRef = useRef<DecodedEquirectHdr | null>(null)
+  const [customHdrInfo, setCustomHdrInfo] = useState<CustomHdrEnvInfo | null>(null)
+  const [hdrError, setHdrError] = useState<string | null>(null)
+
+  // Live Material Studio Showcase state
+  const [showMaterialDrawer, setShowMaterialDrawer] = useState(false)
+  const [matCatalog, setMatCatalog] = useState<MaterialStudioCatalog | null>(null)
+  const [matState, setMatState] = useState<MaterialStudioState>({ ...DEFAULT_MATERIAL_STUDIO_STATE })
+  const [matCooking, setMatCooking] = useState(false)
+  const [matSaving, setMatSaving] = useState(false)
+  const [matStatus, setMatStatus] = useState<string | null>(null)
+  const [matSavedGlb, setMatSavedGlb] = useState<string | null>(null)
 
   // Visual & inspection settings
   const [shading, setShading] = useState<ViewerShadingMode>('pbr')
@@ -271,6 +301,8 @@ export function ZenkoModel3DViewer({
         }
         if (cancelled) return
         if (parsed.subMeshes.length === 0) throw new Error('Model contains zero renderable triangles')
+        baseAssetModelRef.current = parsed
+        setMatState((prev) => (prev.active ? { ...prev, active: false } : prev))
         setModel(parsed)
         setAnimPlaying(parsed.animations.length > 0)
         setAutoSpin(parsed.animations.length === 0)
@@ -294,6 +326,149 @@ export function ZenkoModel3DViewer({
     }
   }, [src, ext, demoPreset])
 
+  // Lazily fetch declarative Material Studio catalog (14 presets, showcase primitives, 8 pack presets)
+  useEffect(() => {
+    if (!showMaterialDrawer || matCatalog) return
+    const controller = new AbortController()
+    void fetch(ZSTUDIO_API.materialPresets, { signal: controller.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: MaterialStudioCatalog | null) => {
+        if (data && Array.isArray(data.presets)) setMatCatalog(data)
+      })
+      .catch(() => {})
+    return () => controller.abort()
+  }, [showMaterialDrawer, matCatalog])
+
+  // Live debounced procedural Material Studio preview via POST /api/zstudio/material/preview-glb
+  useEffect(() => {
+    if (!matState.active) {
+      if (baseAssetModelRef.current) {
+        setModel(baseAssetModelRef.current)
+      }
+      setMatCooking(false)
+      return
+    }
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      setMatCooking(true)
+      setMatStatus(null)
+      void fetch(ZSTUDIO_API.materialPreviewGlb, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          preset: matState.preset,
+          primitive: matState.primitive,
+          seed: matState.seed,
+          uv_scale: matState.uvScale,
+          normal_scale: matState.normalScale,
+          roughness_scale: matState.roughnessScale,
+          metallic_scale: matState.metallicScale,
+          size: 256,
+          save: false,
+        }),
+        signal: controller.signal,
+      })
+        .then(async (res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`)
+          return res.arrayBuffer()
+        })
+        .then((buf) => parseModel3DBuffer(buf, 'glb'))
+        .then((parsed) => {
+          if (controller.signal.aborted) return
+          setSelectedMeshIdx(null)
+          setHiddenMeshes(new Set())
+          setModel(parsed)
+        })
+        .catch((err) => {
+          if (!controller.signal.aborted) {
+            setMatStatus(err instanceof Error ? err.message : 'Material cook failed')
+          }
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setMatCooking(false)
+        })
+    }, 180)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [
+    matState.active,
+    matState.preset,
+    matState.primitive,
+    matState.seed,
+    matState.uvScale,
+    matState.normalScale,
+    matState.roughnessScale,
+    matState.metallicScale,
+  ])
+
+  const handleSaveMaterialPack = useCallback(async () => {
+    if (matSaving) return
+    setMatSaving(true)
+    setMatStatus(null)
+    setMatSavedGlb(null)
+    try {
+      const resp = await fetch(ZSTUDIO_API.materialPreviewGlb, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          preset: matState.preset,
+          primitive: matState.primitive,
+          seed: matState.seed,
+          uv_scale: matState.uvScale,
+          normal_scale: matState.normalScale,
+          roughness_scale: matState.roughnessScale,
+          metallic_scale: matState.metallicScale,
+          pack_preset: matState.packPreset,
+          bit_depth_16: matState.bitDepth16,
+          size: 512,
+          save: true,
+        }),
+      })
+      const data = (await resp.json().catch(() => null)) as {
+        ok?: boolean
+        glb_path?: string
+        files?: Array<{ filename: string }>
+        error?: string
+      } | null
+      if (!resp.ok || !data?.ok || !data.glb_path) {
+        setMatStatus(data?.error || 'Material export failed')
+        return
+      }
+      const count = data.files?.length ?? 1
+      setMatSavedGlb(data.glb_path)
+      setMatStatus(`Saved ${count} files to Vault`)
+    } catch {
+      setMatStatus('Material export failed')
+    } finally {
+      setMatSaving(false)
+    }
+  }, [matSaving, matState])
+
+  const handleLoadHdrFile = useCallback(async (file: File | null | undefined) => {
+    if (!file) return
+    setHdrError(null)
+    try {
+      const buf = await file.arrayBuffer()
+      const decoded = parseRadianceHdrRgbe(buf)
+      if (!decoded) {
+        setHdrError('Unsupported or corrupt .hdr (Radiance RGBE expected)')
+        return
+      }
+      setCustomHdr(decoded)
+      setCustomHdrInfo({ name: file.name, width: decoded.width, height: decoded.height })
+    } catch {
+      setHdrError('Failed to read .hdr file')
+    }
+  }, [])
+
+  // Sync custom .hdr PMREM cubemap to active WebGL2 renderer without re-initializing GL
+  useEffect(() => {
+    customHdrRef.current = customHdr
+    rendererRef.current?.setCustomHdrEnv(customHdr)
+  }, [customHdr])
+
   // Mount WebGL2 renderer & run damped render loop
   useEffect(() => {
     const canvas = canvasRef.current
@@ -303,6 +478,7 @@ export function ZenkoModel3DViewer({
     try {
       renderer = new Model3DWebGLRenderer(canvas)
       renderer.setModel(model)
+      if (customHdrRef.current) renderer.setCustomHdrEnv(customHdrRef.current)
       rendererRef.current = renderer
     } catch (e) {
       setError(e instanceof Error ? e.message : 'WebGL2 initialization failed')
@@ -536,6 +712,14 @@ export function ZenkoModel3DViewer({
           e.preventDefault()
           toggleOrtho()
           break
+        case 'm':
+          e.preventDefault()
+          setShowMaterialDrawer((v) => {
+            const next = !v
+            if (next) setShowPartsDrawer(false)
+            return next
+          })
+          break
         case 'escape':
           setSelectedMeshIdx(null)
           setOpenPopover(null)
@@ -553,13 +737,44 @@ export function ZenkoModel3DViewer({
     model && selectedMeshIdx !== null ? model.subMeshes[selectedMeshIdx] ?? null : null
   const hasAnimations = Boolean(model && model.animations.length > 0)
 
+  const renderModes = useMemo(
+    () => SHADING_MODE_DESCRIPTORS.filter((d) => d.group === 'render'),
+    [],
+  )
+  const channelModes = useMemo(
+    () => SHADING_MODE_DESCRIPTORS.filter((d) => d.group === 'channel'),
+    [],
+  )
+
   return (
     <div
       ref={containerRef}
       tabIndex={0}
       onKeyDown={handleKeyDown}
+      onDragOver={(e) => {
+        if (Array.from(e.dataTransfer.types).includes('Files')) {
+          e.preventDefault()
+        }
+      }}
+      onDrop={(e) => {
+        const f = e.dataTransfer.files?.[0]
+        if (f && f.name.toLowerCase().endsWith('.hdr')) {
+          e.preventDefault()
+          void handleLoadHdrFile(f)
+        }
+      }}
       className="relative flex h-full w-full flex-col overflow-hidden bg-[var(--bg)] outline-none select-none"
     >
+      <input
+        ref={hdrInputRef}
+        type="file"
+        accept=".hdr"
+        className="hidden"
+        onChange={(e) => {
+          void handleLoadHdrFile(e.target.files?.[0])
+          e.currentTarget.value = ''
+        }}
+      />
       {/* Top Compact Studio Toolbar (Strict 60/30/10 Theme Surface) */}
       <div
         data-model3d-popover-root="true"
@@ -584,8 +799,11 @@ export function ZenkoModel3DViewer({
             </button>
 
             {openPopover === 'shading' && (
-              <div className="absolute left-0 top-full z-30 mt-1.5 w-44 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-1 shadow-xl">
-                {SHADING_MODE_DESCRIPTORS.map((desc) => (
+              <div className="absolute left-0 top-full z-30 mt-1.5 w-48 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-1 shadow-xl">
+                <div className="px-2 py-1 text-[9.5px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                  Render Modes
+                </div>
+                {renderModes.map((desc) => (
                   <button
                     key={desc.id}
                     type="button"
@@ -594,7 +812,29 @@ export function ZenkoModel3DViewer({
                       setOpenPopover(null)
                     }}
                     className={cn(
-                      'flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-[11px] transition-colors',
+                      'flex w-full items-center justify-between rounded-md px-2 py-1 text-left text-[11px] transition-colors',
+                      shading === desc.id
+                        ? 'bg-[var(--accent)] text-[var(--primary-fg)] font-medium'
+                        : 'text-[var(--fg)] hover:bg-[var(--bg)]/70',
+                    )}
+                  >
+                    <span>{desc.label}</span>
+                    <span className="font-mono text-[9.5px] opacity-75">{desc.shortLabel}</span>
+                  </button>
+                ))}
+                <div className="mt-1 border-t border-[var(--border)] px-2 pt-1.5 pb-1 text-[9.5px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                  PBR Channel Solo
+                </div>
+                {channelModes.map((desc) => (
+                  <button
+                    key={desc.id}
+                    type="button"
+                    onClick={() => {
+                      setShading(desc.id)
+                      setOpenPopover(null)
+                    }}
+                    className={cn(
+                      'flex w-full items-center justify-between rounded-md px-2 py-1 text-left text-[11px] transition-colors',
                       shading === desc.id
                         ? 'bg-[var(--accent)] text-[var(--primary-fg)] font-medium'
                         : 'text-[var(--fg)] hover:bg-[var(--bg)]/70',
@@ -716,10 +956,15 @@ export function ZenkoModel3DViewer({
                       <button
                         key={env.id}
                         type="button"
-                        onClick={() => setEnvPreset(env.id)}
+                        onClick={() => {
+                          setCustomHdr(null)
+                          setCustomHdrInfo(null)
+                          setHdrError(null)
+                          setEnvPreset(env.id)
+                        }}
                         className={cn(
                           'rounded-md border px-2 py-1 text-left text-[10.5px] transition-colors',
-                          envPreset === env.id
+                          !customHdr && envPreset === env.id
                             ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--fg)] font-medium'
                             : 'border-[var(--border)] bg-[var(--bg)]/50 text-[var(--muted)] hover:text-[var(--fg)]',
                         )}
@@ -728,6 +973,43 @@ export function ZenkoModel3DViewer({
                       </button>
                     ))}
                   </div>
+                  <div className="mt-1.5 flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => hdrInputRef.current?.click()}
+                      className={cn(
+                        'inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border px-2 py-1 text-[10.5px] font-medium transition-colors',
+                        customHdr
+                          ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)]'
+                          : 'border-[var(--border)] bg-[var(--bg)]/60 text-[var(--fg)] hover:border-[var(--accent)]/50',
+                      )}
+                      title="Load Radiance .hdr equirectangular HDRI map (or drag-and-drop .hdr onto viewport)"
+                    >
+                      <Upload className="h-3 w-3 shrink-0" />
+                      <span className="truncate">
+                        {customHdrInfo ? customHdrInfo.name : 'Load .hdr IBL'}
+                      </span>
+                    </button>
+                    {customHdr && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCustomHdr(null)
+                          setCustomHdrInfo(null)
+                          setHdrError(null)
+                        }}
+                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--bg)]/60 text-[var(--muted)] hover:text-[var(--fg)]"
+                        title="Clear custom .hdr IBL"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                  {hdrError && (
+                    <div className="mt-1 font-mono text-[9.5px] text-[var(--accent)]">
+                      {hdrError}
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -820,7 +1102,38 @@ export function ZenkoModel3DViewer({
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => setShowPartsDrawer((v) => !v)}
+            onClick={() => {
+              setShowMaterialDrawer((v) => {
+                const next = !v
+                if (next) setShowPartsDrawer(false)
+                return next
+              })
+            }}
+            className={cn(
+              'inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors',
+              showMaterialDrawer || matState.active
+                ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)]'
+                : 'border-transparent text-[var(--muted)] hover:bg-[var(--bg)]/60 hover:text-[var(--fg)]',
+            )}
+            title="Live Procedural Material Studio & Showcase Switcher (M)"
+          >
+            {matCooking ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Palette className="h-3.5 w-3.5" />
+            )}
+            <span className="hidden sm:inline">Material</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowPartsDrawer((v) => {
+                const next = !v
+                if (next) setShowMaterialDrawer(false)
+                return next
+              })
+            }}
             className={cn(
               'inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors',
               showPartsDrawer
@@ -918,6 +1231,292 @@ export function ZenkoModel3DViewer({
             <Box className="h-7 w-7 text-[var(--muted)]" />
             <p className="text-[12.5px] font-medium text-[var(--fg)]">3D Preview Unavailable</p>
             <p className="max-w-xs text-[11px] text-[var(--muted)]">{error}</p>
+          </div>
+        )}
+
+        {/* Collapsible Live Procedural Material Studio & Showcase Drawer */}
+        {showMaterialDrawer && (
+          <div className="absolute right-2.5 top-2.5 bottom-16 z-20 flex w-64 flex-col overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)]/94 backdrop-blur-md shadow-xl">
+            <div className="flex items-center justify-between border-b border-[var(--border)] px-2.5 py-2">
+              <div className="flex items-center gap-1.5">
+                <Palette className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <span className="text-[11px] font-semibold text-[var(--fg)]">Material Studio</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {matCooking && <Loader2 className="h-3 w-3 animate-spin text-[var(--accent)]" />}
+                {matState.active && (
+                  <button
+                    type="button"
+                    onClick={() => setMatState((s) => ({ ...s, active: false }))}
+                    className="font-mono text-[9.5px] text-[var(--muted)] hover:text-[var(--fg)]"
+                    title="Return to original loaded 3D asset"
+                  >
+                    Asset
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex-1 space-y-2.5 overflow-y-auto p-2.5">
+              {/* Showcase Geometry Switcher */}
+              <div>
+                <div className="mb-1 text-[9.5px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                  Showcase Mesh
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setMatState((s) => ({ ...s, active: false }))}
+                    className={cn(
+                      'rounded-md border px-2 py-1 text-left text-[10.5px] transition-colors',
+                      !matState.active
+                        ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--fg)] font-medium'
+                        : 'border-[var(--border)] bg-[var(--bg)]/50 text-[var(--muted)] hover:text-[var(--fg)]',
+                    )}
+                  >
+                    Loaded Asset
+                  </button>
+                  {(matCatalog?.primitives ?? []).map((prim) => (
+                    <button
+                      key={prim.id}
+                      type="button"
+                      onClick={() =>
+                        setMatState((s) => ({ ...s, active: true, primitive: prim.id }))
+                      }
+                      className={cn(
+                        'rounded-md border px-2 py-1 text-left text-[10.5px] transition-colors',
+                        matState.active && matState.primitive === prim.id
+                          ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--fg)] font-medium'
+                          : 'border-[var(--border)] bg-[var(--bg)]/50 text-[var(--muted)] hover:text-[var(--fg)]',
+                      )}
+                    >
+                      {prim.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Procedural PBR Material Preset */}
+              <div>
+                <div className="mb-1 flex items-center justify-between">
+                  <span className="text-[9.5px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                    PBR Material Graph
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setMatState((s) => ({
+                        ...s,
+                        active: true,
+                        seed: ((s.seed * 73 + 19) % 997) + 1,
+                      }))
+                    }
+                    className="inline-flex items-center gap-1 font-mono text-[9.5px] text-[var(--muted)] hover:text-[var(--accent)]"
+                    title="Randomize deterministic material seed"
+                  >
+                    <Shuffle className="h-2.5 w-2.5" />
+                    <span>#{matState.seed}</span>
+                  </button>
+                </div>
+                <select
+                  value={matState.preset}
+                  onChange={(e) =>
+                    setMatState((s) => ({ ...s, active: true, preset: e.target.value }))
+                  }
+                  className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-[11px] text-[var(--fg)] outline-none focus:border-[var(--accent)]"
+                >
+                  {(matCatalog?.presets ?? []).map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Parametric PBR Sliders */}
+              <div className="space-y-2">
+                <div>
+                  <div className="flex items-center justify-between font-mono text-[10px]">
+                    <span className="text-[var(--muted)]">UV Scale</span>
+                    <span className="text-[var(--fg)]">{matState.uvScale.toFixed(1)}×</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={6.0}
+                    step={0.25}
+                    value={matState.uvScale}
+                    onChange={(e) =>
+                      setMatState((s) => ({
+                        ...s,
+                        active: true,
+                        uvScale: Number(e.target.value),
+                      }))
+                    }
+                    className="h-1 w-full cursor-pointer accent-[var(--accent)]"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between font-mono text-[10px]">
+                    <span className="text-[var(--muted)]">Normal Strength</span>
+                    <span className="text-[var(--fg)]">{matState.normalScale.toFixed(2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={3.0}
+                    step={0.1}
+                    value={matState.normalScale}
+                    onChange={(e) =>
+                      setMatState((s) => ({
+                        ...s,
+                        active: true,
+                        normalScale: Number(e.target.value),
+                      }))
+                    }
+                    className="h-1 w-full cursor-pointer accent-[var(--accent)]"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between font-mono text-[10px]">
+                    <span className="text-[var(--muted)]">Roughness Mult</span>
+                    <span className="text-[var(--fg)]">{matState.roughnessScale.toFixed(2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.2}
+                    max={2.0}
+                    step={0.05}
+                    value={matState.roughnessScale}
+                    onChange={(e) =>
+                      setMatState((s) => ({
+                        ...s,
+                        active: true,
+                        roughnessScale: Number(e.target.value),
+                      }))
+                    }
+                    className="h-1 w-full cursor-pointer accent-[var(--accent)]"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between font-mono text-[10px]">
+                    <span className="text-[var(--muted)]">Metallic Mult</span>
+                    <span className="text-[var(--fg)]">{matState.metallicScale.toFixed(2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={2.0}
+                    step={0.05}
+                    value={matState.metallicScale}
+                    onChange={(e) =>
+                      setMatState((s) => ({
+                        ...s,
+                        active: true,
+                        metallicScale: Number(e.target.value),
+                      }))
+                    }
+                    className="h-1 w-full cursor-pointer accent-[var(--accent)]"
+                  />
+                </div>
+              </div>
+
+              {/* Quick PBR Channel Solo Strip */}
+              <div>
+                <div className="mb-1 text-[9.5px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                  Channel Solo
+                </div>
+                <div className="grid grid-cols-3 gap-1">
+                  {(['pbr', 'albedo', 'normals', 'roughness', 'metallic', 'ao'] as ViewerShadingMode[]).map(
+                    (modeId) => {
+                      const desc = SHADING_MODE_DESCRIPTORS.find((d) => d.id === modeId)
+                      if (!desc) return null
+                      return (
+                        <button
+                          key={modeId}
+                          type="button"
+                          onClick={() => setShading(modeId)}
+                          className={cn(
+                            'rounded-md border py-1 font-mono text-[9.5px] transition-colors',
+                            shading === modeId
+                              ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)] font-medium'
+                              : 'border-[var(--border)] bg-[var(--bg)]/50 text-[var(--muted)] hover:text-[var(--fg)]',
+                          )}
+                        >
+                          {desc.shortLabel}
+                        </button>
+                      )
+                    },
+                  )}
+                </div>
+              </div>
+
+              {/* Engine Channel Packing Export Target */}
+              <div className="border-t border-[var(--border)] pt-2">
+                <div className="mb-1 flex items-center justify-between">
+                  <span className="text-[9.5px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                    Export Pack
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setMatState((s) => ({ ...s, bitDepth16: !s.bitDepth16 }))}
+                    className={cn(
+                      'rounded border px-1.5 py-0.5 font-mono text-[9px] transition-colors',
+                      matState.bitDepth16
+                        ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)]'
+                        : 'border-[var(--border)] bg-[var(--bg)]/50 text-[var(--muted)]',
+                    )}
+                    title="Export 16-bit PNGs for Normal/Height/Roughness/AO data maps"
+                  >
+                    {matState.bitDepth16 ? '16-bit' : '8-bit'}
+                  </button>
+                </div>
+                <select
+                  value={matState.packPreset}
+                  onChange={(e) => setMatState((s) => ({ ...s, packPreset: e.target.value }))}
+                  className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-[10.5px] text-[var(--fg)] outline-none focus:border-[var(--accent)]"
+                >
+                  {(matCatalog?.pack_presets ?? []).map((pk) => (
+                    <option key={pk.id} value={pk.id}>
+                      {pk.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-1.5 border-t border-[var(--border)] p-2.5">
+              {matStatus && (
+                <div className="flex items-center justify-between gap-1 font-mono text-[9.5px] text-[var(--muted)]">
+                  <span className="truncate">{matStatus}</span>
+                  {matSavedGlb && onOpenResultPath && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenResultPath(matSavedGlb)}
+                      className="shrink-0 text-[var(--accent)] hover:underline"
+                    >
+                      Open
+                    </button>
+                  )}
+                </div>
+              )}
+              <button
+                type="button"
+                disabled={matSaving}
+                onClick={() => void handleSaveMaterialPack()}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-[var(--accent)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--primary-fg)] transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                {matSaving ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Download className="h-3 w-3" />
+                )}
+                <span>{matSaving ? 'Exporting Pack…' : 'Save Material Pack'}</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -1030,6 +1629,12 @@ export function ZenkoModel3DViewer({
               <span>{model.triCount.toLocaleString()} tris</span>
               <span>·</span>
               <span>{model.vertCount.toLocaleString()} verts</span>
+              {customHdrInfo && (
+                <>
+                  <span>·</span>
+                  <span className="text-[var(--accent)]">HDRI</span>
+                </>
+              )}
             </div>
           </div>
         )}

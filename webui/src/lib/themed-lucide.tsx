@@ -84,6 +84,7 @@ import GaugeRaw from 'lucide-react/dist/esm/icons/gauge.js'
 import GitBranchRaw from 'lucide-react/dist/esm/icons/git-branch.js'
 import GitCommitHorizontalRaw from 'lucide-react/dist/esm/icons/git-commit-horizontal.js'
 import GlobeRaw from 'lucide-react/dist/esm/icons/globe.js'
+import Grid2x2Raw from 'lucide-react/dist/esm/icons/grid-2x2.js'
 import GripHorizontalRaw from 'lucide-react/dist/esm/icons/grip-horizontal.js'
 import HistoryRaw from 'lucide-react/dist/esm/icons/history.js'
 import ImageRaw from 'lucide-react/dist/esm/icons/image.js'
@@ -137,6 +138,7 @@ import ShapesRaw from 'lucide-react/dist/esm/icons/shapes.js'
 import ShieldAlertRaw from 'lucide-react/dist/esm/icons/shield-alert.js'
 import ShieldCheckRaw from 'lucide-react/dist/esm/icons/shield-check.js'
 import ShieldRaw from 'lucide-react/dist/esm/icons/shield.js'
+import ShuffleRaw from 'lucide-react/dist/esm/icons/shuffle.js'
 import SigmaRaw from 'lucide-react/dist/esm/icons/sigma.js'
 import SlidersHorizontalRaw from 'lucide-react/dist/esm/icons/sliders-horizontal.js'
 import SlidersVerticalRaw from 'lucide-react/dist/esm/icons/sliders-vertical.js'
@@ -335,6 +337,7 @@ export const GitBranch = createThemedIcon('branch', GitBranchRaw)
 export const GitCommitHorizontal = createThemedIcon('gitCommit', GitCommitHorizontalRaw)
 export const Globe = createThemedIcon('globe', GlobeRaw)
 export const Globe2 = createThemedIcon('globe', EarthRaw)
+export const Grid2x2 = createThemedIcon('grid', Grid2x2Raw)
 export const GripHorizontal = createThemedIcon('gripHorizontal', GripHorizontalRaw)
 export const History = createThemedIcon('history', HistoryRaw)
 export const ImageIcon = createThemedIcon('image', ImageRaw)
@@ -394,6 +397,7 @@ export const Shapes = createThemedIcon('grid', ShapesRaw)
 export const Shield = createThemedIcon('shield', ShieldRaw)
 export const ShieldAlert = createThemedIcon('shieldAlert', ShieldAlertRaw)
 export const ShieldCheck = createThemedIcon('shieldCheck', ShieldCheckRaw)
+export const Shuffle = createThemedIcon('refreshCw', ShuffleRaw)
 export const Sigma = createThemedIcon('sigma', SigmaRaw)
 export const Sliders = createThemedIcon('sliders', SlidersVerticalRaw)
 export const SlidersHorizontal = createThemedIcon('sliders', SlidersHorizontalRaw)

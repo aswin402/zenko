@@ -497,6 +497,37 @@ async function parseGltfDocument(
         matDef.mrTexIdx = mapTex(readTexIdx(pbr, 'metallicRoughnessTexture'))
         matDef.emissiveTexIdx = mapTex(readTexIdx(mat, 'emissiveTexture'))
 
+        // Apply KHR_texture_transform (Scale -> Rotate -> Offset) cleanly to UVs when declared
+        const texInfos = [
+          pbr?.baseColorTexture,
+          mat.normalTexture,
+          pbr?.metallicRoughnessTexture,
+        ] as Array<{ extensions?: { KHR_texture_transform?: Record<string, unknown> } } | undefined>
+        const khrXf = texInfos
+          .map((ti) => ti?.extensions?.KHR_texture_transform)
+          .find((xf) => xf && typeof xf === 'object')
+        if (khrXf) {
+          const off = Array.isArray(khrXf.offset) ? (khrXf.offset as number[]) : [0, 0]
+          const scl = Array.isArray(khrXf.scale) ? (khrXf.scale as number[]) : [1, 1]
+          const rot = typeof khrXf.rotation === 'number' && Number.isFinite(khrXf.rotation) ? khrXf.rotation : 0
+          const ox = Number.isFinite(off[0]) ? off[0] : 0
+          const oy = Number.isFinite(off[1]) ? off[1] : 0
+          const sx = Number.isFinite(scl[0]) ? scl[0] : 1
+          const sy = Number.isFinite(scl[1]) ? scl[1] : 1
+          if (Math.abs(ox) > 1e-5 || Math.abs(oy) > 1e-5 || Math.abs(sx - 1) > 1e-5 || Math.abs(sy - 1) > 1e-5 || Math.abs(rot) > 1e-5) {
+            const cosR = Math.cos(rot)
+            const sinR = Math.sin(rot)
+            const xformed = new Float32Array(uvs.length)
+            for (let i = 0; i < uvs.length; i += 2) {
+              const u = uvs[i] * sx
+              const v = uvs[i + 1] * sy
+              xformed[i] = u * cosR + v * sinR + ox
+              xformed[i + 1] = -u * sinR + v * cosR + oy
+            }
+            uvs = xformed
+          }
+        }
+
         matDef.doubleSided = Boolean(mat.doubleSided)
         matDef.alphaMode = ALPHA_MODE_MAP[String(mat.alphaMode ?? 'OPAQUE')] ?? 0
         matDef.alphaCutoff = readNumProp(mat, 'alphaCutoff', 0.5)

@@ -9,6 +9,7 @@ import {
   type ChannelFilter,
   type ImageAnalysisSummary,
   type MonitorOverlayMode,
+  type NormalPreviewSource,
   type ParsedSvgInspection,
   type SampledPixelColor,
   type ScopeMode,
@@ -600,6 +601,180 @@ export function renderChannelCanvas(
   } catch {
     // Ignore tainted canvas cleanly
   }
+}
+
+// ── Interactive Tangent-Space Normal-Map & Height-to-Normal 60fps Lit Preview ─
+
+export interface NormalFieldCache {
+  width: number
+  height: number
+  /** Interleaved unit tangent-space normals `[nx, ny, nz]` per pixel (OpenGL Y+ basis). */
+  normals: Float32Array
+  key: string
+}
+
+/**
+ * Extracts a bounded unit tangent-space normal field from an image once so interactive
+ * pointer-drag relighting runs at 60fps with zero repeated `drawImage` / `getImageData` copies.
+ * - `normal_map`: decodes RGB directly as `[0..255] -> [-1..1]` tangent normals.
+ * - `height_map`: runs a periodic 3×3 Scharr derivative over luminance to preview height/albedo relief.
+ */
+export function extractNormalFieldFromImage(
+  img: HTMLImageElement,
+  source: NormalPreviewSource,
+  strength: number,
+  key: string,
+  maxDim = 768,
+): NormalFieldCache | null {
+  const natW = img.naturalWidth
+  const natH = img.naturalHeight
+  if (!natW || !natH) return null
+
+  const scale = Math.min(1, maxDim / Math.max(natW, natH))
+  const w = Math.max(8, Math.round(natW * scale))
+  const h = Math.max(8, Math.round(natH * scale))
+
+  const offscreen = document.createElement('canvas')
+  offscreen.width = w
+  offscreen.height = h
+  const ctx = offscreen.getContext('2d', { willReadFrequently: true })
+  if (!ctx) return null
+
+  let data: Uint8ClampedArray
+  try {
+    ctx.drawImage(img, 0, 0, w, h)
+    data = ctx.getImageData(0, 0, w, h).data
+  } catch {
+    return null
+  }
+
+  const normals = new Float32Array(w * h * 3)
+
+  if (source === 'normal_map') {
+    for (let i = 0, n = w * h; i < n; i += 1) {
+      const o = i * 4
+      const nx = (data[o] / 255) * 2 - 1
+      const ny = (data[o + 1] / 255) * 2 - 1
+      const nz = Math.max(0.05, (data[o + 2] / 255) * 2 - 1)
+      const invLen = 1 / Math.hypot(nx, ny, nz)
+      const no = i * 3
+      normals[no] = nx * invLen
+      normals[no + 1] = ny * invLen
+      normals[no + 2] = nz * invLen
+    }
+    return { width: w, height: h, normals, key }
+  }
+
+  // Height -> Normal via periodic 3x3 Scharr kernel
+  const lum = new Float32Array(w * h)
+  for (let i = 0, n = w * h; i < n; i += 1) {
+    const o = i * 4
+    lum[i] = (0.2126 * data[o] + 0.7152 * data[o + 1] + 0.0722 * data[o + 2]) / 255
+  }
+  const s = Math.max(0.25, Math.min(12, strength)) / 16
+  for (let y = 0; y < h; y += 1) {
+    const ym = (y + h - 1) % h
+    const yp = (y + 1) % h
+    const r0 = ym * w
+    const r1 = y * w
+    const r2 = yp * w
+    for (let x = 0; x < w; x += 1) {
+      const xm = (x + w - 1) % w
+      const xp = (x + 1) % w
+      const tl = lum[r0 + xm]
+      const tc = lum[r0 + x]
+      const tr = lum[r0 + xp]
+      const ml = lum[r1 + xm]
+      const mr = lum[r1 + xp]
+      const bl = lum[r2 + xm]
+      const bc = lum[r2 + x]
+      const br = lum[r2 + xp]
+      const dx = (-3 * tl + 3 * tr - 10 * ml + 10 * mr - 3 * bl + 3 * br) * s
+      const dy = (-3 * tl - 10 * tc - 3 * tr + 3 * bl + 10 * bc + 3 * br) * s
+      const nx = -dx
+      const ny = dy
+      const nz = 1.0
+      const invLen = 1 / Math.hypot(nx, ny, nz)
+      const no = (r1 + x) * 3
+      normals[no] = nx * invLen
+      normals[no + 1] = ny * invLen
+      normals[no + 2] = nz * invLen
+    }
+  }
+  return { width: w, height: h, normals, key }
+}
+
+/**
+ * Renders live GGX/Blinn-Phong relighted shading from a cached normal field onto a target 2D canvas.
+ */
+export function renderNormalLitFromField(
+  field: NormalFieldCache,
+  canvas: HTMLCanvasElement,
+  lightX: number,
+  lightY: number,
+  roughness: number,
+  directxY: boolean,
+): void {
+  const { width, height, normals } = field
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width
+    canvas.height = height
+  }
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+
+  const imgData = ctx.createImageData(width, height)
+  const out = imgData.data
+
+  // Directional light L & half-vector H for viewer V = (0, 0, 1)
+  const lz = 0.72
+  const lInv = 1 / Math.hypot(lightX, lightY, lz)
+  const lx = lightX * lInv
+  const ly = -lightY * lInv // Canvas screen-down Y -> OpenGL Y-up
+  const lzn = lz * lInv
+
+  const hx0 = lx
+  const hy0 = ly
+  const hz0 = lzn + 1.0
+  const hInv = 1 / Math.hypot(hx0, hy0, hz0)
+  const hx = hx0 * hInv
+  const hy = hy0 * hInv
+  const hz = hz0 * hInv
+
+  const rClamped = Math.max(0.08, Math.min(0.95, roughness))
+  const specExp = Math.max(4, Math.pow(2, (1 - rClamped) * 7.5 + 1.5))
+  const specGain = (1.15 - rClamped * 0.85) * 0.85
+  const ySign = directxY ? -1 : 1
+  const invGamma = 1 / 2.2
+
+  for (let i = 0, n = width * height; i < n; i += 1) {
+    const no = i * 3
+    const nx = normals[no]
+    const ny = normals[no + 1] * ySign
+    const nz = normals[no + 2]
+
+    const ndl = Math.max(0, nx * lx + ny * ly + nz * lzn)
+    const ndh = Math.max(0, nx * hx + ny * hy + nz * hz)
+    const spec = Math.pow(ndh, specExp) * specGain * (ndl > 0 ? 1 : 0)
+
+    // Neutral studio clay base (0.38 linear) + subtle cool sky/ground hemisphere ambient
+    const hemi = 0.5 + 0.5 * ny
+    const ambR = 0.055 + 0.045 * hemi
+    const ambG = 0.058 + 0.05 * hemi
+    const ambB = 0.068 + 0.062 * hemi
+
+    const linR = Math.min(1, ambR + 0.52 * ndl + spec)
+    const linG = Math.min(1, ambG + 0.5 * ndl + spec * 0.96)
+    const linB = Math.min(1, ambB + 0.48 * ndl + spec * 0.92)
+
+    const o = i * 4
+    out[o] = Math.round(Math.pow(linR, invGamma) * 255)
+    out[o + 1] = Math.round(Math.pow(linG, invGamma) * 255)
+    out[o + 2] = Math.round(Math.pow(linB, invGamma) * 255)
+    out[o + 3] = 255
+  }
+
+  ctx.putImageData(imgData, 0, 0)
 }
 
 // ── Zero-Regex Pure-DOM SVG Analyzer & Wireframe / Layer Visibility Compiler ─

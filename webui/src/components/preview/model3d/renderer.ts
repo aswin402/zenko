@@ -5,7 +5,12 @@
  * raycast part picking, and crisp PNG viewport snapshot capture.
  */
 
-import { uploadPmremToWebGL } from './envmap'
+import {
+  bakePmremFromEquirectHdr,
+  uploadBakedPmremToWebGL,
+  uploadPmremToWebGL,
+  type DecodedEquirectHdr,
+} from './envmap'
 import {
   computeWorldMatrices,
   mat3NormalFromMat4,
@@ -171,6 +176,9 @@ export class Model3DWebGLRenderer {
   private readonly fallbackWhiteTex: WebGLTexture
   private readonly fallbackNormalTex: WebGLTexture
   private readonly envCubeCache = new Map<ViewerEnvPreset, WebGLTexture>()
+  private customEnvCube: WebGLTexture | null = null
+  private customEnvKeyDir: Vec3 | null = null
+  private customEnvKeyColor: Vec3 | null = null
 
   private model: ParsedModel3D | null = null
   private gpuMeshes: GpuSubMesh[] = []
@@ -248,6 +256,20 @@ export class Model3DWebGLRenderer {
     const tex = uploadPmremToWebGL(this.gl, preset)
     if (tex) this.envCubeCache.set(preset, tex)
     return tex
+  }
+
+  public setCustomHdrEnv(hdr: DecodedEquirectHdr | null): void {
+    if (this.customEnvCube) {
+      this.gl.deleteTexture(this.customEnvCube)
+      this.customEnvCube = null
+    }
+    this.customEnvKeyDir = null
+    this.customEnvKeyColor = null
+    if (!hdr) return
+    const baked = bakePmremFromEquirectHdr(hdr)
+    this.customEnvCube = uploadBakedPmremToWebGL(this.gl, baked)
+    this.customEnvKeyDir = hdr.keyDir
+    this.customEnvKeyColor = hdr.keyColor
   }
 
   private clearModelResources(): void {
@@ -418,7 +440,8 @@ export class Model3DWebGLRenderer {
 
     const theme = readLiveThemeTokens()
     const envDesc = ENV_PRESET_MAP[settings.envPreset]
-    const envCube = this.getEnvCube(settings.envPreset)
+    const useCustomHdr = this.customEnvCube !== null
+    const envCube = this.customEnvCube ?? this.getEnvCube(settings.envPreset)
 
     // 1. Studio Floor Grid + Soft Contact Shadow (drawn beneath opaque scene with depth write off)
     if (settings.showGrid || settings.showContactShadow) {
@@ -480,13 +503,25 @@ export class Model3DWebGLRenderer {
     gl.useProgram(this.pbrProg)
     gl.uniformMatrix4fv(this.pbrLoc.u_view, false, view)
     gl.uniform3fv(this.pbrLoc.u_cam_pos, eye)
-    gl.uniform3fv(this.pbrLoc.u_key_dir, envDesc.keyDir)
-    gl.uniform3fv(this.pbrLoc.u_key_col, envDesc.keyColor)
+    gl.uniform3fv(
+      this.pbrLoc.u_key_dir,
+      useCustomHdr && this.customEnvKeyDir ? this.customEnvKeyDir : envDesc.keyDir,
+    )
+    gl.uniform3fv(
+      this.pbrLoc.u_key_col,
+      useCustomHdr && this.customEnvKeyColor ? this.customEnvKeyColor : envDesc.keyColor,
+    )
     gl.uniform3fv(this.pbrLoc.u_fill_dir, envDesc.fillDir)
-    gl.uniform3fv(this.pbrLoc.u_fill_col, envDesc.fillColor)
+    gl.uniform3fv(
+      this.pbrLoc.u_fill_col,
+      useCustomHdr ? [0.28, 0.3, 0.34] : envDesc.fillColor,
+    )
     gl.uniform3fv(this.pbrLoc.u_rim_dir, envDesc.rimDir)
-    gl.uniform3fv(this.pbrLoc.u_rim_col, envDesc.rimColor)
-    gl.uniform1f(this.pbrLoc.u_ibl_intensity, envDesc.iblIntensity)
+    gl.uniform3fv(
+      this.pbrLoc.u_rim_col,
+      useCustomHdr ? [0.35, 0.35, 0.38] : envDesc.rimColor,
+    )
+    gl.uniform1f(this.pbrLoc.u_ibl_intensity, useCustomHdr ? 1.25 : envDesc.iblIntensity)
     gl.uniform1f(this.pbrLoc.u_env_rot, settings.envRotation)
     gl.uniform1f(this.pbrLoc.u_exposure, settings.exposure)
     gl.uniform1i(this.pbrLoc.u_shading_mode, SHADING_MODE_INDEX[settings.shading])
@@ -631,6 +666,10 @@ export class Model3DWebGLRenderer {
     const gl = this.gl
     for (const tex of this.envCubeCache.values()) gl.deleteTexture(tex)
     this.envCubeCache.clear()
+    if (this.customEnvCube) {
+      gl.deleteTexture(this.customEnvCube)
+      this.customEnvCube = null
+    }
     gl.deleteTexture(this.fallbackWhiteTex)
     gl.deleteTexture(this.fallbackNormalTex)
     gl.deleteVertexArray(this.stageVao)

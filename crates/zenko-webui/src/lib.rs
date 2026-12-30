@@ -446,11 +446,19 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/zcraft/from-template", post(api::api_zcraft_from_template))
         .route("/api/zcraft/meta", get(api::api_zcraft_meta))
         .route("/api/zcraft/open", post(api::api_zcraft_open))
-        // ZStudio live interactive darkroom grading, scene-cut detection & video trim/interchange
+        // ZStudio live interactive darkroom grading, material studio, scene-cut detection & video trim/interchange
         .route("/api/zstudio/presets", get(api::api_zstudio_presets))
         .route("/api/zstudio/photo-grade", post(api::api_zstudio_photo_grade))
         .route("/api/zstudio/video-cuts", get(api::api_zstudio_video_cuts))
         .route("/api/zstudio/video-trim", post(api::api_zstudio_video_trim))
+        .route(
+            "/api/zstudio/material/presets",
+            get(api::api_zstudio_material_presets),
+        )
+        .route(
+            "/api/zstudio/material/preview-glb",
+            post(api::api_zstudio_material_preview_glb),
+        )
         // Component Customization Engine
         .route("/api/ui/active", put(api::api_update_active_ui))
         .route("/api/ui/preset/{preset_id}", post(api::api_apply_ui_preset))
@@ -1865,6 +1873,131 @@ mod tests {
             .expect("edl body");
         let edl_json: serde_json::Value = serde_json::from_slice(&edl_body).expect("edl json");
         assert_eq!(edl_json.get("format").and_then(|v| v.as_str()), Some("edl"));
+
+        // Regression test: /api/zstudio/material/{presets,preview-glb} (presets, path jail, live GLB, Photo-to-PBR + MaterialX save)
+        let mat_presets_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/zstudio/material/presets")
+                    .body(Body::empty())
+                    .expect("mat presets req"),
+            )
+            .await
+            .expect("mat presets resp");
+        assert_eq!(mat_presets_resp.status(), StatusCode::OK);
+        let mat_presets_body = axum::body::to_bytes(mat_presets_resp.into_body(), 1024 * 64)
+            .await
+            .expect("mat presets body");
+        let mat_presets_json: serde_json::Value =
+            serde_json::from_slice(&mat_presets_body).expect("mat presets json");
+        assert_eq!(
+            mat_presets_json
+                .get("presets")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len()),
+            Some(14),
+            "GET /api/zstudio/material/presets must expose all 14 procedural PBR presets"
+        );
+        assert_eq!(
+            mat_presets_json
+                .get("primitives")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len()),
+            Some(4),
+            "GET /api/zstudio/material/presets must expose showcase primitives"
+        );
+        assert_eq!(
+            mat_presets_json
+                .get("pack_presets")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len()),
+            Some(8),
+            "GET /api/zstudio/material/presets must expose all 8 engine pack presets"
+        );
+
+        let mat_escape = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zstudio/material/preview-glb")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"photo_path":"../../../etc/passwd","size":64}"#))
+                    .expect("mat escape req"),
+            )
+            .await
+            .expect("mat escape resp");
+        assert_eq!(mat_escape.status(), StatusCode::FORBIDDEN);
+
+        let mat_live_glb = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zstudio/material/preview-glb")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"preset":"brushed_steel","primitive":"material_ball","size":64,"uv_scale":2.0,"save":false}"#,
+                    ))
+                    .expect("mat live glb req"),
+            )
+            .await
+            .expect("mat live glb resp");
+        assert_eq!(mat_live_glb.status(), StatusCode::OK);
+        assert_eq!(
+            mat_live_glb
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("model/gltf-binary")
+        );
+        let glb_bytes = axum::body::to_bytes(mat_live_glb.into_body(), 1024 * 2048)
+            .await
+            .expect("mat glb bytes");
+        assert!(
+            glb_bytes.starts_with(b"glTF"),
+            "live material showcase preview must return valid glTF 2.0 binary"
+        );
+
+        let mat_photo_save = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zstudio/material/preview-glb")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"photo_path":"studio_live_test.png","primitive":"rounded_cube","size":64,"pack_preset":"material_x139","save":true}"#,
+                    ))
+                    .expect("mat photo save req"),
+            )
+            .await
+            .expect("mat photo save resp");
+        assert_eq!(mat_photo_save.status(), StatusCode::OK);
+        let mat_save_body = axum::body::to_bytes(mat_photo_save.into_body(), 1024 * 64)
+            .await
+            .expect("mat save body");
+        let mat_save_json: serde_json::Value =
+            serde_json::from_slice(&mat_save_body).expect("mat save json");
+        assert!(
+            mat_save_json
+                .get("glb_path")
+                .and_then(|v| v.as_str())
+                .is_some_and(|p| p.starts_with("hub:zstudio/materials/") && p.ends_with(".glb")),
+            "saved Photo-to-PBR material must write showcase GLB into hub:zstudio/materials/"
+        );
+        assert!(
+            mat_save_json
+                .get("files")
+                .and_then(|v| v.as_array())
+                .is_some_and(|files| files.iter().any(|f| {
+                    f.get("filename")
+                        .and_then(|n| n.as_str())
+                        .is_some_and(|n| n.ends_with(".mtlx"))
+                })),
+            "MaterialX 1.39 save must emit .mtlx sidecar alongside PBR PNG maps"
+        );
 
         // Regression test: Host guard blocks DNS rebinding and Sec-Fetch-Site blocks cross-site POST
         let bad_host = app

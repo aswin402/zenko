@@ -5,12 +5,16 @@
 
 export type ViewerShadingMode =
   | 'pbr'
+  | 'albedo'
+  | 'roughness'
+  | 'metallic'
+  | 'ao'
+  | 'normals'
+  | 'uv_checker'
   | 'clay'
   | 'wire_overlay'
   | 'wireframe'
-  | 'normals'
   | 'matcap'
-  | 'uv_checker'
 
 export type ViewerEnvPreset =
   | 'studio'
@@ -152,6 +156,50 @@ export interface ShadingModeDescriptor {
   label: string
   shortLabel: string
   shaderIndex: number
+  group: 'render' | 'channel'
+}
+
+export interface MaterialStudioOption {
+  id: string
+  label: string
+}
+
+export interface MaterialStudioCatalog {
+  presets: MaterialStudioOption[]
+  primitives: MaterialStudioOption[]
+  pack_presets: MaterialStudioOption[]
+}
+
+export interface MaterialStudioState {
+  active: boolean
+  primitive: string
+  preset: string
+  seed: number
+  uvScale: number
+  normalScale: number
+  roughnessScale: number
+  metallicScale: number
+  packPreset: string
+  bitDepth16: boolean
+}
+
+export const DEFAULT_MATERIAL_STUDIO_STATE: Readonly<MaterialStudioState> = {
+  active: false,
+  primitive: 'material_ball',
+  preset: 'brushed_steel',
+  seed: 42,
+  uvScale: 1.5,
+  normalScale: 1.0,
+  roughnessScale: 1.0,
+  metallicScale: 1.0,
+  packPreset: 'gltf_orm',
+  bitDepth16: false,
+}
+
+export interface CustomHdrEnvInfo {
+  name: string
+  width: number
+  height: number
 }
 
 export interface EnvPresetDescriptor {
@@ -203,13 +251,17 @@ export const POINTER_PICK_THRESHOLD_PX = 5
 export const PLAYBACK_SPEED_OPTIONS: readonly number[] = [0.25, 0.5, 1, 1.5, 2]
 
 export const SHADING_MODE_DESCRIPTORS: readonly ShadingModeDescriptor[] = [
-  { id: 'pbr', label: 'PBR Physical', shortLabel: 'PBR', shaderIndex: 0 },
-  { id: 'clay', label: 'Sculpt Clay', shortLabel: 'Clay', shaderIndex: 1 },
-  { id: 'wire_overlay', label: 'Shaded + Wire', shortLabel: 'Wire+', shaderIndex: 2 },
-  { id: 'wireframe', label: 'Wireframe', shortLabel: 'Wire', shaderIndex: 3 },
-  { id: 'normals', label: 'World Normals', shortLabel: 'Normal', shaderIndex: 4 },
-  { id: 'matcap', label: 'Studio Matcap', shortLabel: 'Matcap', shaderIndex: 5 },
-  { id: 'uv_checker', label: 'UV Checker', shortLabel: 'UV', shaderIndex: 6 },
+  { id: 'pbr', label: 'PBR Physical', shortLabel: 'PBR', shaderIndex: 0, group: 'render' },
+  { id: 'clay', label: 'Sculpt Clay', shortLabel: 'Clay', shaderIndex: 1, group: 'render' },
+  { id: 'wire_overlay', label: 'Shaded + Wire', shortLabel: 'Wire+', shaderIndex: 2, group: 'render' },
+  { id: 'wireframe', label: 'Wireframe', shortLabel: 'Wire', shaderIndex: 3, group: 'render' },
+  { id: 'matcap', label: 'Studio Matcap', shortLabel: 'Matcap', shaderIndex: 5, group: 'render' },
+  { id: 'albedo', label: 'Albedo (BaseColor)', shortLabel: 'Albedo', shaderIndex: 7, group: 'channel' },
+  { id: 'normals', label: 'World Normals', shortLabel: 'Normal', shaderIndex: 4, group: 'channel' },
+  { id: 'roughness', label: 'Roughness Map', shortLabel: 'Rough', shaderIndex: 8, group: 'channel' },
+  { id: 'metallic', label: 'Metallic Map', shortLabel: 'Metal', shaderIndex: 9, group: 'channel' },
+  { id: 'ao', label: 'Ambient Occlusion', shortLabel: 'AO', shaderIndex: 10, group: 'channel' },
+  { id: 'uv_checker', label: 'UV Checker Grid', shortLabel: 'UV', shaderIndex: 6, group: 'channel' },
 ]
 
 export const SHADING_MODE_INDEX: Readonly<Record<ViewerShadingMode, number>> = Object.fromEntries(

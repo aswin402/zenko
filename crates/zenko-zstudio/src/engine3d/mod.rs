@@ -2909,6 +2909,74 @@ pub fn export_scene3d_to_glb(
     write_full_scene_to_glb(&flattened, &[], &extras, &spec.skeletons, &[])
 }
 
+/// Exports a cooked `BakedMaterialSet` directly onto a studio showcase primitive (`.glb` with
+/// embedded BaseColor, glTF ORM, Tangent Normal, and optional Emissive textures — zero disk temp files).
+pub fn export_baked_material_showcase_glb(
+    baked: &BakedMaterialSet,
+    primitive: &Primitive3D,
+    uv_scale: f32,
+    normal_scale: f32,
+    theme: &DocumentTheme,
+) -> ZStudioResult<(Vec<u8>, Scene3DStats)> {
+    let mut raw = geometry::build_primitive_mesh(primitive);
+    let uv_s = uv_scale.clamp(0.25, 16.0);
+    if (uv_s - 1.0).abs() > 1e-4 {
+        for v in &mut raw.vertices {
+            v.uv = Vec2::new(v.uv.x * uv_s, v.uv.y * uv_s);
+        }
+    }
+
+    let mut bmin = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+    let mut bmax = Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for v in &raw.vertices {
+        bmin = Vec3::new(bmin.x.min(v.pos.x), bmin.y.min(v.pos.y), bmin.z.min(v.pos.z));
+        bmax = Vec3::new(bmax.x.max(v.pos.x), bmax.y.max(v.pos.y), bmax.z.max(v.pos.z));
+    }
+    if !bmin.x.is_finite() {
+        bmin = Vec3::new(-1.0, -1.0, -1.0);
+        bmax = Vec3::new(1.0, 1.0, 1.0);
+    }
+
+    let mut mat = resolve_material(
+        &Material3D {
+            color: "#ffffff".to_string(),
+            metallic: 1.0,
+            roughness: 1.0,
+            normal_scale: normal_scale.clamp(0.0, 4.0),
+            ..Default::default()
+        },
+        theme,
+    );
+    let orm = baked.pack_gltf_orm_texture();
+    mat.base_color_map = Some(baked.base_color_with_opacity_texture());
+    mat.normal_map = Some(baked.normal.to_texture2d());
+    mat.metallic_roughness_map = Some(std::sync::Arc::clone(&orm));
+    mat.ao_map = Some(orm);
+    mat.height_map = Some(baked.height.to_texture2d());
+    mat.emissive_map = baked.emissive.as_ref().map(|e| e.to_texture2d());
+
+    let total_vertices = raw.vertices.len();
+    let total_triangles = raw.indices.len();
+    let mesh_name = if baked.name.trim().is_empty() {
+        "material_showcase".to_string()
+    } else {
+        baked.name.clone()
+    };
+    let flattened = FlattenedScene3D {
+        meshes: vec![WorldMesh {
+            name: mesh_name,
+            vertices: raw.vertices,
+            indices: raw.indices,
+            material: mat,
+        }],
+        bounds_min: bmin,
+        bounds_max: bmax,
+        total_vertices,
+        total_triangles,
+    };
+    write_full_scene_to_glb(&flattened, &[], &[GlbMeshExtras::default()], &[], &[])
+}
+
 fn find_object_by_id<'a>(objects: &'a [Object3D], id: &str) -> Option<&'a Object3D> {
     for obj in objects {
         if obj.id.as_deref() == Some(id) {

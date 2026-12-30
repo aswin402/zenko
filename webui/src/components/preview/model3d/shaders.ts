@@ -110,7 +110,7 @@ uniform vec3 u_rim_col;
 uniform float u_ibl_intensity;
 uniform float u_env_rot;
 uniform float u_exposure;
-uniform int u_shading_mode; // 0=pbr, 1=clay, 2=wire_overlay(base), 3=wire, 4=normals, 5=matcap, 6=uv_checker
+uniform int u_shading_mode; // 0=pbr, 1=clay, 2=wire_overlay(base), 3=wire, 4=normals, 5=matcap, 6=uv_checker, 7=albedo, 8=roughness, 9=metallic, 10=ao
 uniform int u_tone_mapper;  // 0=pbr_neutral, 1=agx, 2=aces
 uniform int u_wire_pass;    // 1 when drawing wireframe edges
 uniform int u_selected;     // 1 when this part is selected
@@ -333,7 +333,35 @@ void main() {
     emissive *= texture(u_emissive_tex, v_uv).rgb;
   }
 
-  // Diagnostic / Non-PBR Shading Modes
+  // Diagnostic & PBR Channel Solo Modes
+  if (u_shading_mode == 7) {
+    vec3 srgb = linearToSrgb(clamp(albedo, vec3(0.0), vec3(1.0)));
+    if (u_selected == 1) srgb = mix(srgb, u_accent, pow(1.0 - ndv, 2.5) * 0.55);
+    fragColor = vec4(srgb, u_alpha_mode == 2 ? alpha : 1.0);
+    return;
+  }
+
+  if (u_shading_mode == 8) {
+    vec3 col = vec3(rough);
+    if (u_selected == 1) col = mix(col, u_accent, pow(1.0 - ndv, 2.5) * 0.55);
+    fragColor = vec4(col, 1.0);
+    return;
+  }
+
+  if (u_shading_mode == 9) {
+    vec3 col = vec3(metal);
+    if (u_selected == 1) col = mix(col, u_accent, pow(1.0 - ndv, 2.5) * 0.55);
+    fragColor = vec4(col, 1.0);
+    return;
+  }
+
+  if (u_shading_mode == 10) {
+    vec3 col = vec3(ao);
+    if (u_selected == 1) col = mix(col, u_accent, pow(1.0 - ndv, 2.5) * 0.55);
+    fragColor = vec4(col, 1.0);
+    return;
+  }
+
   if (u_shading_mode == 4) {
     vec3 nCol = N * 0.5 + 0.5;
     if (u_selected == 1) nCol = mix(nCol, u_accent, pow(1.0 - ndv, 2.5) * 0.55);

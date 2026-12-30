@@ -8,6 +8,25 @@ export type ScopeMode = 'histogram' | 'waveform' | 'parade' | 'vectorscope'
 export type MonitorOverlayMode = 'off' | 'false_color' | 'zebra' | 'focus_peaking'
 export type ChannelFilter = 'rgb' | 'r' | 'g' | 'b' | 'luma'
 export type SvgViewMode = 'rendered' | 'wireframe' | 'bounds' | 'source'
+export type NormalPreviewSource = 'normal_map' | 'height_map'
+
+export interface NormalLitSettings {
+  source: NormalPreviewSource
+  directxY: boolean
+  roughness: number
+  strength: number
+  lightX: number
+  lightY: number
+}
+
+export const DEFAULT_NORMAL_LIT_SETTINGS: Readonly<NormalLitSettings> = {
+  source: 'normal_map',
+  directxY: false,
+  roughness: 0.28,
+  strength: 3.2,
+  lightX: 0.45,
+  lightY: -0.45,
+}
 
 export interface MonitorOverlayDescriptor {
   id: MonitorOverlayMode

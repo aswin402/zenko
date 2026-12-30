@@ -4,6 +4,24 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.360] - 2026-12-30
+
+Shipped **Phase 4 (Final Phase) of the MaterialCraft + TextureCraft Pure-Rust Live Material Studio API & WebUI Pro 3D/Texture Inspector upgrade** (`crates/zenko-zstudio/src/engine3d/mod.rs`, `crates/zenko-webui/src/api/zstudio.rs`, `crates/zenko-webui/src/lib.rs`, `webui/src/components/preview/{ZenkoModel3DViewer,ZenkoImageSvgInspector,GlobalPreviewSidebar}.tsx`, `webui/src/components/preview/model3d/{types,shaders,envmap,parsers,renderer}.ts`, `webui/src/components/preview/image/{types,analysis}.ts`, `webui/src/lib/zcraft-links.ts`, zero new external crate or npm dependencies, zero `.unwrap()`/`.expect()` in production paths):
+
+### Pure-Rust Live Material Studio & Photo-to-PBR Endpoints (`zenko-zstudio`, `zenko-webui`)
+- **In-Memory Textured Showcase `.glb` Export (`export_baked_material_showcase_glb`):** Streams cooked `BakedMaterialSet` maps directly onto `MaterialBall`, `RoundedCube`, `ClothDrape`, or `Sphere` primitives with zero temporary disk files and UV tiling support.
+- **Declarative Material Studio Routes (`/api/zstudio/material/{presets,preview-glb}`):** `GET /api/zstudio/material/presets` exposes all 14 procedural PBR presets, 4 studio showcase primitives, and 8 engine channel-packing presets with zero frontend hardcoding; `POST /api/zstudio/material/preview-glb` supports live procedural cooking (`save: false` streaming `model/gltf-binary`), strictly session-jailed Photo-to-PBR extraction (`photo_path` guarded by `resolve_jailed_zcraft_path` + `read_jailed_bytes`), roughness/metallic/normal/UV modulation, and symlink-safe vault export (`save: true` writing `.glb` + engine-packed PBR PNGs / MaterialX 1.39 `.mtlx` into `hub:zstudio/materials/<slug>_<ts>/`), backed by full `tower::ServiceExt` HTTP integration tests.
+
+### Pro 3D Studio Viewer Upgrades (`ZenkoModel3DViewer`, `model3d/*`)
+- **PBR Channel Soloing & `KHR_texture_transform`:** Extended the WebGL2 GLSL ES 3.00 fragment shader and grouped Shading picker with live `Albedo`, `World Normals`, `Roughness`, `Metallic`, `Ambient Occlusion`, and `UV Checker` channel solo modes, plus glTF 2.0 `KHR_texture_transform` parsing in `model3d/parsers.ts`.
+- **Custom Radiance `.hdr` (RGBE + RLE) Equirectangular IBL (`model3d/envmap.ts`, `renderer.ts`):** Added a zero-dep, zero-regex Radiance `.hdr` decoder + 5-mip GGX-convolved RGBM PMREM cubemap baker with automatic dominant key-light extraction, supporting both file picker upload (`Look -> Load .hdr IBL`) and viewport `.hdr` drag-and-drop.
+- **Live Material Studio & Showcase Switcher Drawer (`M` shortcut):** Toggle seamlessly between the original loaded asset and live `Material Ball` / `Rounded Cube` / `Cloth Drape` / `Studio Sphere` showcases across all 14 procedural PBR presets with UV Scale, Normal Strength, Roughness/Metallic multipliers, deterministic Seed shuffler, quick Channel Solo strip, 8/16-bit engine pack target selector, and 1-click **Save Material Pack** to ZStudio Vault.
+
+### Pro Texture Inspection & 1-Click Photo-to-PBR (`ZenkoImageSvgInspector`, `image/*`)
+- **2×2 Seamless Tiling Check (`T` shortcut):** Inspect wrap continuity on any texture across a zero-gap 2×2 tiled grid with toggleable dashed seam hairlines and full zoom/pan/pixel-grid support.
+- **Interactive 60fps Normal-Map / Height-to-Normal Lit Preview (`N` shortcut):** Real-time pointer-draggable directional light relighting over cached unit tangent normals (`Normal Map` direct decode or 3×3 periodic Scharr `Height → Normal` derivation) with `OpenGL Y+` / `DirectX Y-` flip and roughness slider.
+- **1-Click `Extract PBR → 3D Ball` Action:** Added directly to the 32f Darkroom drawer to delight, make seamless, derive PBR maps, save engine-packed outputs, and open the live textured 3D Material Ball in one click.
+
 ## [0.1.359] - 2026-12-30
 
 Shipped **Phase 3 of the MaterialCraft + TextureCraft Pure-Rust Multi-Layer 3D PBR Texture Compositor, Smart Mask Engine, Height-to-Normal RNM Auto-Propagation, 7 Projection Modes & Seam-Free 3D Decal / Brush Painting upgrade** (`crates/zenko-zstudio/src/engine3d/{texture_stack,dsl,mod}.rs`, `crates/zenko-tools/src/zstudio_tool.rs`, `crates/zenko-core/src/types.rs`, zero new external crates, zero `.unwrap()`/`.expect()` in production paths):

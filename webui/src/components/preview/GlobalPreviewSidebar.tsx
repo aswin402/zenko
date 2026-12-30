@@ -1445,6 +1445,9 @@ export function GlobalPreviewSidebar({
           ext={target.ext}
           title={target.title}
           demoPreset={target.demoPreset}
+          onOpenResultPath={
+            !inlinePreview ? (hubPath) => ctx.openItem(createFilePreviewItem(hubPath)) : undefined
+          }
           onOpenFullscreenBrowser={
             !inlinePreview ? () => void handleOpenFullscreenInZenkoBrowser() : undefined
           }

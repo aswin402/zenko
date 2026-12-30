@@ -143,14 +143,19 @@ function encodeRgbm(r: number, g: number, b: number, dst: Uint8Array, offset: nu
 }
 
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5))
+const MAX_HDR_PIXELS = 8_388_608 // ~4K×2K bounded RAM safety limit
 
 /**
- * Convolves the procedural environment over a deterministic GGX-like cone centered on `normal`
- * for roughness `r ∈ [0, 1]`. At `r = 0` it evaluates sharp specular reflection directly.
+ * Convolves an arbitrary spherical radiance evaluator over a deterministic GGX-like cone
+ * centered on `normal` for roughness `r ∈ [0, 1]`. At `r = 0` it evaluates sharp reflection directly.
  */
-function convolveEnv(recipe: EnvRecipe, normal: Vec3, roughness: number): Vec3 {
+function convolveRadiance(
+  evalDir: (dir: Vec3) => Vec3,
+  normal: Vec3,
+  roughness: number,
+): Vec3 {
   if (roughness <= 0.02) {
-    return evalEnvRadiance(recipe, normal)
+    return evalDir(normal)
   }
   const sampleCount = roughness > 0.7 ? 28 : 20
   const alpha = roughness * roughness
@@ -178,7 +183,7 @@ function convolveEnv(recipe: EnvRecipe, normal: Vec3, roughness: number): Vec3 {
     const dx = tx * lx + bx * ly + normal[0] * lz
     const dy = ty * lx + by * ly + normal[1] * lz
     const dz = tz * lx + bz * ly + normal[2] * lz
-    const rad = evalEnvRadiance(recipe, [dx, dy, dz])
+    const rad = evalDir([dx, dy, dz])
     const w = Math.max(0.05, cosTheta)
     sumR += rad[0] * w
     sumG += rad[1] * w
@@ -193,13 +198,15 @@ export interface BakedPmremCubemap {
   mips: Uint8Array[][] // [mipLevel][face 0..5]
 }
 
-const pmremCache = new Map<ViewerEnvPreset, BakedPmremCubemap>()
+export interface DecodedEquirectHdr {
+  width: number
+  height: number
+  rgb: Float32Array
+  keyDir: Vec3
+  keyColor: Vec3
+}
 
-export function getOrBakePmremCubemap(preset: ViewerEnvPreset): BakedPmremCubemap {
-  const cached = pmremCache.get(preset)
-  if (cached) return cached
-
-  const recipe = ENV_RECIPES[preset]
+function bakeCubemapFromEvaluator(evalDir: (dir: Vec3) => Vec3): BakedPmremCubemap {
   const mips: Uint8Array[][] = []
   for (let mip = 0; mip < PMREM_MIP_LEVELS; mip++) {
     const size = PMREM_BASE_SIZE >> mip
@@ -212,7 +219,7 @@ export function getOrBakePmremCubemap(preset: ViewerEnvPreset): BakedPmremCubema
         for (let px = 0; px < size; px++) {
           const u = ((px + 0.5) / size) * 2 - 1
           const dir = cubemapFaceDir(face, u, v)
-          const rad = convolveEnv(recipe, dir, roughness)
+          const rad = convolveRadiance(evalDir, dir, roughness)
           encodeRgbm(rad[0], rad[1], rad[2], pixels, (py * size + px) * 4)
         }
       }
@@ -220,19 +227,223 @@ export function getOrBakePmremCubemap(preset: ViewerEnvPreset): BakedPmremCubema
     }
     mips.push(faces)
   }
+  return { mips }
+}
 
-  const baked: BakedPmremCubemap = { mips }
+function readAsciiLine(bytes: Uint8Array, pos: number): { line: string; nextPos: number } | null {
+  if (pos >= bytes.length) return null
+  let end = pos
+  while (end < bytes.length && bytes[end] !== 10) end++
+  let trimEnd = end
+  if (trimEnd > pos && bytes[trimEnd - 1] === 13) trimEnd--
+  let out = ''
+  for (let i = pos; i < trimEnd; i++) out += String.fromCharCode(bytes[i])
+  return { line: out, nextPos: end < bytes.length ? end + 1 : end }
+}
+
+function splitWsTokens(s: string): string[] {
+  const out: string[] = []
+  let tok = ''
+  for (let i = 0; i <= s.length; i++) {
+    const ch = i < s.length ? s.charCodeAt(i) : 32
+    if (ch === 32 || ch === 9) {
+      if (tok.length > 0) {
+        out.push(tok)
+        tok = ''
+      }
+    } else {
+      tok += s[i]
+    }
+  }
+  return out
+}
+
+/**
+ * Pure-TS zero-regex Radiance `.hdr` (RGBE + Adaptive RLE) equirectangular decoder.
+ * Decodes linear HDR float RGB and extracts the dominant directional key light automatically.
+ */
+export function parseRadianceHdrRgbe(buffer: ArrayBuffer): DecodedEquirectHdr | null {
+  const bytes = new Uint8Array(buffer)
+  if (bytes.length < 24) return null
+
+  const first = readAsciiLine(bytes, 0)
+  if (!first || (!first.line.startsWith('#?RADIANCE') && !first.line.startsWith('#?RGBE'))) {
+    return null
+  }
+
+  let pos = first.nextPos
+  let exposure = 1.0
+  let headerLines = 0
+  while (pos < bytes.length && headerLines < 128) {
+    const next = readAsciiLine(bytes, pos)
+    if (!next) return null
+    pos = next.nextPos
+    headerLines++
+    const trimmed = next.line.trim()
+    if (trimmed.length === 0) break
+    if (trimmed.startsWith('EXPOSURE=')) {
+      const val = Number.parseFloat(trimmed.slice(9))
+      if (Number.isFinite(val) && val > 0) exposure *= val
+    }
+  }
+
+  const resLine = readAsciiLine(bytes, pos)
+  if (!resLine) return null
+  pos = resLine.nextPos
+  const tokens = splitWsTokens(resLine.line)
+  if (tokens.length < 4) return null
+
+  const height = Number.parseInt(tokens[1], 10)
+  const width = Number.parseInt(tokens[3], 10)
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 4 || height < 2) return null
+  if (width * height > MAX_HDR_PIXELS) return null
+
+  const flipY = tokens[0] === '+Y'
+  const flipX = tokens[2] === '-X'
+  const invExp = 1 / Math.max(exposure, 1e-4)
+  const rgb = new Float32Array(width * height * 3)
+  const scanline = new Uint8Array(width * 4)
+
+  for (let y = 0; y < height; y++) {
+    if (pos + 4 > bytes.length) return null
+    const useRle =
+      width >= 8 &&
+      width <= 0x7fff &&
+      bytes[pos] === 2 &&
+      bytes[pos + 1] === 2 &&
+      ((bytes[pos + 2] << 8) | bytes[pos + 3]) === width
+
+    if (useRle) {
+      pos += 4
+      for (let ch = 0; ch < 4; ch++) {
+        let x = 0
+        while (x < width) {
+          if (pos >= bytes.length) return null
+          const code = bytes[pos++]
+          if (code > 128) {
+            const count = code - 128
+            if (pos >= bytes.length || x + count > width) return null
+            const val = bytes[pos++]
+            for (let k = 0; k < count; k++) {
+              scanline[(x + k) * 4 + ch] = val
+            }
+            x += count
+          } else {
+            const count = code
+            if (count === 0 || pos + count > bytes.length || x + count > width) return null
+            for (let k = 0; k < count; k++) {
+              scanline[(x + k) * 4 + ch] = bytes[pos++]
+            }
+            x += count
+          }
+        }
+      }
+    } else {
+      const need = width * 4
+      if (pos + need > bytes.length) return null
+      scanline.set(bytes.subarray(pos, pos + need))
+      pos += need
+    }
+
+    const dstY = flipY ? height - 1 - y : y
+    for (let x = 0; x < width; x++) {
+      const dstX = flipX ? width - 1 - x : x
+      const so = x * 4
+      const e = scanline[so + 3]
+      const dstO = (dstY * width + dstX) * 3
+      if (e > 0) {
+        const scale = Math.pow(2, e - 136) * invExp
+        rgb[dstO] = Math.min(32, scanline[so] * scale)
+        rgb[dstO + 1] = Math.min(32, scanline[so + 1] * scale)
+        rgb[dstO + 2] = Math.min(32, scanline[so + 2] * scale)
+      }
+    }
+  }
+
+  // Locate dominant light direction in upper hemisphere for complementary direct specular highlight
+  let peakLum = 0
+  let peakDir: Vec3 = [0.58, 0.72, 0.38]
+  let peakCol: Vec3 = [2.2, 2.1, 2.0]
+  const stepY = Math.max(1, Math.floor(height / 32))
+  const stepX = Math.max(1, Math.floor(width / 64))
+  for (let y = 0; y < height; y += stepY) {
+    const theta = ((y + 0.5) / height) * Math.PI
+    const sinT = Math.sin(theta)
+    const cosT = Math.cos(theta)
+    for (let x = 0; x < width; x += stepX) {
+      const o = (y * width + x) * 3
+      const r = rgb[o]
+      const g = rgb[o + 1]
+      const b = rgb[o + 2]
+      const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) * sinT
+      if (lum > peakLum) {
+        peakLum = lum
+        const phi = ((x + 0.5) / width - 0.5) * Math.PI * 2
+        peakDir = [Math.cos(phi) * sinT, cosT, Math.sin(phi) * sinT]
+        const clampGain = Math.min(3.0, Math.max(0.45, Math.sqrt(Math.max(lum, 0.1)))) / Math.max(lum, 1e-4)
+        peakCol = [
+          Math.min(3.5, r * clampGain * sinT),
+          Math.min(3.5, g * clampGain * sinT),
+          Math.min(3.5, b * clampGain * sinT),
+        ]
+      }
+    }
+  }
+
+  return { width, height, rgb, keyDir: peakDir, keyColor: peakCol }
+}
+
+function sampleEquirectHdr(hdr: DecodedEquirectHdr, dir: Vec3): Vec3 {
+  const len = Math.hypot(dir[0], dir[1], dir[2]) || 1
+  const dx = dir[0] / len
+  const dy = Math.max(-1, Math.min(1, dir[1] / len))
+  const dz = dir[2] / len
+  const u = Math.atan2(dz, dx) / (Math.PI * 2) + 0.5
+  const v = Math.acos(dy) / Math.PI
+  const fx = ((u % 1) + 1) % 1 * hdr.width - 0.5
+  const fy = Math.max(0, Math.min(1, v)) * hdr.height - 0.5
+  const x0 = ((Math.floor(fx) % hdr.width) + hdr.width) % hdr.width
+  const x1 = (x0 + 1) % hdr.width
+  const y0 = Math.max(0, Math.min(hdr.height - 1, Math.floor(fy)))
+  const y1 = Math.max(0, Math.min(hdr.height - 1, y0 + 1))
+  const tx = fx - Math.floor(fx)
+  const ty = fy - Math.floor(fy)
+
+  const o00 = (y0 * hdr.width + x0) * 3
+  const o10 = (y0 * hdr.width + x1) * 3
+  const o01 = (y1 * hdr.width + x0) * 3
+  const o11 = (y1 * hdr.width + x1) * 3
+  const out: Vec3 = [0, 0, 0]
+  for (let c = 0; c < 3; c++) {
+    const top = hdr.rgb[o00 + c] + (hdr.rgb[o10 + c] - hdr.rgb[o00 + c]) * tx
+    const bot = hdr.rgb[o01 + c] + (hdr.rgb[o11 + c] - hdr.rgb[o01 + c]) * tx
+    out[c] = top + (bot - top) * ty
+  }
+  return out
+}
+
+export function bakePmremFromEquirectHdr(hdr: DecodedEquirectHdr): BakedPmremCubemap {
+  return bakeCubemapFromEvaluator((dir) => sampleEquirectHdr(hdr, dir))
+}
+
+const pmremCache = new Map<ViewerEnvPreset, BakedPmremCubemap>()
+
+export function getOrBakePmremCubemap(preset: ViewerEnvPreset): BakedPmremCubemap {
+  const cached = pmremCache.get(preset)
+  if (cached) return cached
+
+  const recipe = ENV_RECIPES[preset]
+  const baked = bakeCubemapFromEvaluator((dir) => evalEnvRadiance(recipe, dir))
   pmremCache.set(preset, baked)
   return baked
 }
 
-export function uploadPmremToWebGL(
+export function uploadBakedPmremToWebGL(
   gl: WebGL2RenderingContext,
-  preset: ViewerEnvPreset,
+  baked: BakedPmremCubemap,
 ): WebGLTexture | null {
   const tex = gl.createTexture()
   if (!tex) return null
-  const baked = getOrBakePmremCubemap(preset)
 
   gl.bindTexture(gl.TEXTURE_CUBE_MAP, tex)
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0)
@@ -260,4 +471,11 @@ export function uploadPmremToWebGL(
   gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_BASE_LEVEL, 0)
   gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAX_LEVEL, PMREM_MIP_LEVELS - 1)
   return tex
+}
+
+export function uploadPmremToWebGL(
+  gl: WebGL2RenderingContext,
+  preset: ViewerEnvPreset,
+): WebGLTexture | null {
+  return uploadBakedPmremToWebGL(gl, getOrBakePmremCubemap(preset))
 }

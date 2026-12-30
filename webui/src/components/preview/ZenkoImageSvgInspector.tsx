@@ -22,6 +22,7 @@ import {
 } from 'react'
 import {
   Activity,
+  Box,
   Check,
   Code,
   Columns2,
@@ -30,6 +31,7 @@ import {
   Eye,
   EyeOff,
   Focus,
+  Grid2x2,
   LayoutGrid,
   ListTree,
   Loader2,
@@ -38,6 +40,7 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
+  Sun,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react'
@@ -46,15 +49,19 @@ import { ZSTUDIO_API } from '@/lib/zcraft-links'
 import {
   analyzeImageElement,
   drawScopeCanvas,
+  extractNormalFieldFromImage,
   parseSvgForInspection,
   renderChannelCanvas,
   renderMonitorOverlayCanvas,
+  renderNormalLitFromField,
   rgbaToSampledPixel,
+  type NormalFieldCache,
 } from './image/analysis'
 import {
   BACKDROP_DESCRIPTORS,
   CHANNEL_DESCRIPTORS,
   DEFAULT_LIVE_DARKROOM_PARAMS,
+  DEFAULT_NORMAL_LIT_SETTINGS,
   INSPECTOR_LOUPE_CELLS,
   INSPECTOR_MAX_SWATCHES,
   INSPECTOR_MAX_ZOOM,
@@ -72,6 +79,7 @@ import {
   type ImageCompareCandidate,
   type LiveDarkroomParams,
   type MonitorOverlayMode,
+  type NormalLitSettings,
   type ParsedSvgInspection,
   type SampledPixelColor,
   type ScopeMode,
@@ -138,6 +146,9 @@ export function ZenkoImageSvgInspector({
   const imgRef = useRef<HTMLImageElement | null>(null)
   const channelCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const monitorCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const normalLitCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const normalFieldCacheRef = useRef<NormalFieldCache | null>(null)
+  const draggingNormalLightRef = useRef(false)
   const readbackCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const loupeCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const scopeCanvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -153,6 +164,11 @@ export function ZenkoImageSvgInspector({
   const [backdrop, setBackdrop] = useState<BackdropMode>(isSvg ? 'checker' : 'theme')
   const [channel, setChannel] = useState<ChannelFilter>('rgb')
   const [monitorOverlay, setMonitorOverlay] = useState<MonitorOverlayMode>('off')
+  const [tile2x2, setTile2x2] = useState(false)
+  const [showTileSeams, setShowTileSeams] = useState(true)
+  const [normalLitOn, setNormalLitOn] = useState(false)
+  const [normalLit, setNormalLit] = useState<NormalLitSettings>({ ...DEFAULT_NORMAL_LIT_SETTINGS })
+  const [extractingPbr, setExtractingPbr] = useState(false)
   const [eyedropperOn, setEyedropperOn] = useState(false)
   const [sampledPixel, setSampledPixel] = useState<SampledPixelColor | null>(null)
   const [loupeScreenPos, setLoupeScreenPos] = useState<{ x: number; y: number } | null>(null)
@@ -223,6 +239,10 @@ export function ZenkoImageSvgInspector({
     setAnalysis(null)
     setChannel('rgb')
     setMonitorOverlay('off')
+    setTile2x2(false)
+    setNormalLitOn(false)
+    setNormalLit({ ...DEFAULT_NORMAL_LIT_SETTINGS })
+    normalFieldCacheRef.current = null
     setSampledPixel(null)
     setLoupeScreenPos(null)
     setOpenMenu(null)
@@ -342,6 +362,43 @@ export function ZenkoImageSvgInspector({
     }
   }, [darkroomModified, darkroomParams, filePath, onOpenResultPath, savingGrade])
 
+  const handleExtractPbrTo3D = useCallback(async () => {
+    if (!filePath || extractingPbr) return
+    setExtractingPbr(true)
+    setGradeStatus(null)
+    try {
+      const resp = await fetch(ZSTUDIO_API.materialPreviewGlb, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          photo_path: filePath,
+          primitive: 'material_ball',
+          size: 512,
+          delight_strength: 0.55,
+          make_seamless: true,
+          pack_preset: 'gltf_orm',
+          save: true,
+        }),
+      })
+      const data = (await resp.json().catch(() => null)) as {
+        ok?: boolean
+        glb_path?: string
+        files?: Array<{ filename: string }>
+        error?: string
+      } | null
+      if (!resp.ok || !data?.ok || !data.glb_path) {
+        setGradeStatus(data?.error || 'Photo-to-PBR failed')
+        return
+      }
+      setGradeStatus(`Extracted ${data.files?.length ?? 4} PBR files`)
+      onOpenResultPath?.(data.glb_path)
+    } catch {
+      setGradeStatus('Photo-to-PBR failed')
+    } finally {
+      setExtractingPbr(false)
+    }
+  }, [extractingPbr, filePath, onOpenResultPath])
+
   const effectiveDisplaySrc = !bypassGrade && gradedPreviewUrl ? gradedPreviewUrl : src
 
   // Auto-select first open comparison candidate when available
@@ -425,6 +482,31 @@ export function ZenkoImageSvgInspector({
     const accent = readThemeVar('--accent', '#ea5829')
     renderMonitorOverlayCanvas(imgRef.current, monitorCanvasRef.current, monitorOverlay, accent)
   }, [monitorOverlay, imgLoaded, effectiveDisplaySrc])
+
+  // Re-render Interactive Normal-Map / Height-to-Normal Lit Preview at 60fps
+  useEffect(() => {
+    if (!normalLitOn || isSvg || !imgLoaded || !imgRef.current || !normalLitCanvasRef.current) return
+    const cacheKey = `${effectiveDisplaySrc}|${normalLit.source}|${normalLit.strength.toFixed(2)}`
+    let field = normalFieldCacheRef.current
+    if (!field || field.key !== cacheKey) {
+      field = extractNormalFieldFromImage(
+        imgRef.current,
+        normalLit.source,
+        normalLit.strength,
+        cacheKey,
+      )
+      normalFieldCacheRef.current = field
+    }
+    if (!field) return
+    renderNormalLitFromField(
+      field,
+      normalLitCanvasRef.current,
+      normalLit.lightX,
+      normalLit.lightY,
+      normalLit.roughness,
+      normalLit.directxY,
+    )
+  }, [normalLitOn, isSvg, imgLoaded, effectiveDisplaySrc, normalLit])
 
   // Re-draw live scopes canvas when scopes HUD opens, mode changes, or analysis completes
   useEffect(() => {
@@ -573,6 +655,31 @@ export function ZenkoImageSvgInspector({
             setShowDarkroom((v) => !v)
           }
           break
+        case 't':
+          if (!isSvg) {
+            setTile2x2((v) => {
+              const next = !v
+              if (next) {
+                setNormalLitOn(false)
+                setCompareOn(false)
+              }
+              return next
+            })
+          }
+          break
+        case 'n':
+          if (!isSvg) {
+            setNormalLitOn((v) => {
+              const next = !v
+              if (next) {
+                setTile2x2(false)
+                setChannel('rgb')
+                setMonitorOverlay('off')
+              }
+              return next
+            })
+          }
+          break
         case '\\':
           if (!isSvg && darkroomModified) {
             setBypassGrade((v) => !v)
@@ -687,6 +794,20 @@ export function ZenkoImageSvgInspector({
     [svgViewMode, zoomAtPoint],
   )
 
+  const updateNormalLightFromClient = useCallback((clientX: number, clientY: number) => {
+    const stage = stageRef.current
+    if (!stage) return
+    const rect = stage.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return
+    const nx = ((clientX - rect.left) / rect.width) * 2 - 1
+    const ny = ((clientY - rect.top) / rect.height) * 2 - 1
+    setNormalLit((prev) => ({
+      ...prev,
+      lightX: Math.max(-1.4, Math.min(1.4, nx * 1.35)),
+      lightY: Math.max(-1.4, Math.min(1.4, ny * 1.35)),
+    }))
+  }, [])
+
   const handleStagePointerDown = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>) => {
       if (svgViewMode === 'source' || draggingSplitRef.current) return
@@ -700,7 +821,13 @@ export function ZenkoImageSvgInspector({
         })
         return
       }
-      if (e.button !== 0) return
+      if (normalLitOn && e.button === 0 && !e.shiftKey) {
+        e.currentTarget.setPointerCapture(e.pointerId)
+        draggingNormalLightRef.current = true
+        updateNormalLightFromClient(e.clientX, e.clientY)
+        return
+      }
+      if (e.button !== 0 && !(normalLitOn && e.button === 1)) return
       e.currentTarget.setPointerCapture(e.pointerId)
       dragPanRef.current = {
         active: true,
@@ -710,7 +837,16 @@ export function ZenkoImageSvgInspector({
         origTy: panZoom.ty,
       }
     },
-    [copyTextWithFlash, eyedropperOn, panZoom.tx, panZoom.ty, sampledPixel, svgViewMode],
+    [
+      copyTextWithFlash,
+      eyedropperOn,
+      normalLitOn,
+      panZoom.tx,
+      panZoom.ty,
+      sampledPixel,
+      svgViewMode,
+      updateNormalLightFromClient,
+    ],
   )
 
   const handleStagePointerMove = useCallback(
@@ -719,6 +855,10 @@ export function ZenkoImageSvgInspector({
         const rect = stageRef.current.getBoundingClientRect()
         const pct = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100
         setSplitPct(Math.max(4, Math.min(96, pct)))
+        return
+      }
+      if (draggingNormalLightRef.current) {
+        updateNormalLightFromClient(e.clientX, e.clientY)
         return
       }
       if (dragPanRef.current.active) {
@@ -735,11 +875,17 @@ export function ZenkoImageSvgInspector({
         sampleAtPointer(e.clientX, e.clientY)
       }
     },
-    [eyedropperOn, sampleAtPointer],
+    [eyedropperOn, sampleAtPointer, updateNormalLightFromClient],
   )
 
   const handleStagePointerUp = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
     draggingSplitRef.current = false
+    if (draggingNormalLightRef.current) {
+      draggingNormalLightRef.current = false
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId)
+      }
+    }
     if (dragPanRef.current.active) {
       dragPanRef.current.active = false
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
@@ -948,6 +1094,57 @@ export function ZenkoImageSvgInspector({
             </>
           ) : (
             <div className="flex items-center gap-1">
+              {/* 2×2 Seamless Texture Tiling Check */}
+              <button
+                type="button"
+                onClick={() => {
+                  setTile2x2((v) => {
+                    const next = !v
+                    if (next) {
+                      setNormalLitOn(false)
+                      setCompareOn(false)
+                    }
+                    return next
+                  })
+                }}
+                title="2×2 Seamless Texture Tiling Check (T)"
+                className={cn(
+                  'inline-flex h-7 items-center gap-1 rounded-lg border px-2 font-mono text-[10.5px] font-medium transition-colors',
+                  tile2x2
+                    ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)]'
+                    : 'border-[var(--border)] bg-[var(--bg)]/80 text-[var(--muted)] hover:text-[var(--fg)]',
+                )}
+              >
+                <Grid2x2 className="size-3" />
+                <span className="hidden lg:inline">2×2</span>
+              </button>
+
+              {/* Interactive Tangent Normal-Map / Height-to-Normal Relighting Preview */}
+              <button
+                type="button"
+                onClick={() => {
+                  setNormalLitOn((v) => {
+                    const next = !v
+                    if (next) {
+                      setTile2x2(false)
+                      setChannel('rgb')
+                      setMonitorOverlay('off')
+                    }
+                    return next
+                  })
+                }}
+                title="Interactive Normal-Map Lit Preview (N · drag to move directional light)"
+                className={cn(
+                  'inline-flex h-7 items-center gap-1 rounded-lg border px-2 font-mono text-[10.5px] font-medium transition-colors',
+                  normalLitOn
+                    ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)]'
+                    : 'border-[var(--border)] bg-[var(--bg)]/80 text-[var(--muted)] hover:text-[var(--fg)]',
+                )}
+              >
+                <Sun className="size-3" />
+                <span className="hidden lg:inline">Lit</span>
+              </button>
+
               {/* Pro Exposure / Focus Monitor Overlay (False Color / Zebra 95% / Focus Peaking) */}
               <div className="relative">
                 <button
@@ -1163,7 +1360,7 @@ export function ZenkoImageSvgInspector({
             style={BACKDROP_STYLE_MAP[backdrop]}
             className={cn(
               'relative flex min-h-0 flex-1 items-center justify-center overflow-hidden',
-              eyedropperOn ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing',
+              eyedropperOn || normalLitOn ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing',
             )}
           >
             {/* Scoped wireframe CSS rule for inline SVG DOM inspection */}
@@ -1221,10 +1418,45 @@ export function ZenkoImageSvgInspector({
                 style={{ imageRendering: pixelated ? 'pixelated' : 'auto' }}
                 className={cn(
                   'block max-h-[76vh] max-w-full rounded-lg border border-[var(--border)]/70 object-contain shadow-md',
-                  (channel !== 'rgb' || monitorOverlay !== 'off' || useInteractiveSvgDom) &&
+                  (channel !== 'rgb' ||
+                    monitorOverlay !== 'off' ||
+                    tile2x2 ||
+                    normalLitOn ||
+                    useInteractiveSvgDom) &&
                     'pointer-events-none invisible',
                 )}
               />
+
+              {/* 2×2 Seamless Texture Tiling Check Stage */}
+              {tile2x2 && !isSvg ? (
+                <div className="pointer-events-none absolute inset-0 grid grid-cols-2 grid-rows-2 overflow-hidden rounded-lg border border-[var(--border)]/70 shadow-md">
+                  {[0, 1, 2, 3].map((idx) => (
+                    <img
+                      key={idx}
+                      src={effectiveDisplaySrc}
+                      alt={`${title} tile ${idx + 1}`}
+                      draggable={false}
+                      style={{ imageRendering: pixelated ? 'pixelated' : 'auto' }}
+                      className="h-full w-full object-fill"
+                    />
+                  ))}
+                  {showTileSeams ? (
+                    <>
+                      <div className="pointer-events-none absolute top-0 bottom-0 left-1/2 w-px -translate-x-1/2 border-l border-dashed border-[var(--accent)]/60" />
+                      <div className="pointer-events-none absolute right-0 left-0 top-1/2 h-px -translate-y-1/2 border-t border-dashed border-[var(--accent)]/60" />
+                    </>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {/* Interactive Normal-Map / Height-to-Normal Lit Preview Canvas */}
+              {normalLitOn && !isSvg ? (
+                <canvas
+                  ref={normalLitCanvasRef}
+                  style={{ imageRendering: pixelated ? 'pixelated' : 'auto' }}
+                  className="pointer-events-none absolute inset-0 h-full w-full rounded-lg border border-[var(--border)]/70 object-contain shadow-md"
+                />
+              ) : null}
 
               {/* Isolated channel canvas overlay (R / G / B / Luma) */}
               {channel !== 'rgb' && !isSvg ? (
@@ -1412,6 +1644,89 @@ export function ZenkoImageSvgInspector({
               </div>
             ) : null}
 
+            {/* Floating 2×2 Seamless Tile Controls Pill */}
+            {tile2x2 && !isSvg ? (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="absolute top-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)]/92 px-3 py-1 font-mono text-[10px] text-[var(--fg)] shadow-lg backdrop-blur-md"
+              >
+                <span className="text-[var(--accent)]">2×2 Tile</span>
+                <button
+                  type="button"
+                  onClick={() => setShowTileSeams((v) => !v)}
+                  className={cn(
+                    'rounded-full border px-2 py-0.5 text-[9.5px] transition-colors',
+                    showTileSeams
+                      ? 'border-[var(--accent)]/60 bg-[var(--accent)]/15 text-[var(--accent)]'
+                      : 'border-[var(--border)] bg-[var(--bg)] text-[var(--muted)]',
+                  )}
+                >
+                  Seam Guides {showTileSeams ? 'On' : 'Off'}
+                </button>
+              </div>
+            ) : null}
+
+            {/* Floating Interactive Normal-Map Lit Controls + Light Reticle */}
+            {normalLitOn && !isSvg ? (
+              <>
+                <div
+                  style={{
+                    left: `${50 + (normalLit.lightX / 1.35) * 44}%`,
+                    top: `${50 + (normalLit.lightY / 1.35) * 44}%`,
+                  }}
+                  className="pointer-events-none absolute z-20 size-5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[var(--accent)] bg-[var(--accent)]/25 shadow-[0_0_12px_var(--accent)]"
+                />
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className="absolute top-3 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)]/94 px-2.5 py-1 font-mono text-[10px] text-[var(--fg)] shadow-xl backdrop-blur-md"
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setNormalLit((p) => ({
+                        ...p,
+                        source: p.source === 'normal_map' ? 'height_map' : 'normal_map',
+                      }))
+                    }
+                    className="rounded-md border border-[var(--accent)]/50 bg-[var(--accent)]/15 px-1.5 py-0.5 text-[var(--accent)]"
+                    title="Switch between direct Tangent Normal Map and Height-to-Normal Scharr derivation"
+                  >
+                    {normalLit.source === 'normal_map' ? 'Normal' : 'Height→Nrm'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNormalLit((p) => ({ ...p, directxY: !p.directxY }))}
+                    className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-1.5 py-0.5 text-[var(--muted)] hover:text-[var(--fg)]"
+                    title="Toggle OpenGL (Y+) vs DirectX (Y-) green channel convention"
+                  >
+                    {normalLit.directxY ? 'DX Y-' : 'GL Y+'}
+                  </button>
+                  <label className="inline-flex items-center gap-1 text-[var(--muted)]">
+                    <span>Rough</span>
+                    <input
+                      type="range"
+                      min={0.08}
+                      max={0.9}
+                      step={0.02}
+                      value={normalLit.roughness}
+                      onChange={(e) =>
+                        setNormalLit((p) => ({ ...p, roughness: Number(e.target.value) }))
+                      }
+                      className="w-16 accent-[var(--accent)]"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setNormalLit({ ...DEFAULT_NORMAL_LIT_SETTINGS })}
+                    className="text-[var(--muted)] hover:text-[var(--fg)]"
+                    title="Reset light direction & roughness"
+                  >
+                    Reset
+                  </button>
+                </div>
+              </>
+            ) : null}
+
             {/* Copied Color Toast */}
             {copiedToken ? (
               <div className="pointer-events-none absolute top-3 left-1/2 z-30 -translate-x-1/2 rounded-lg border border-[var(--accent)]/60 bg-[var(--surface)]/95 px-2.5 py-1 font-mono text-[11px] text-[var(--fg)] shadow-lg backdrop-blur-md">
@@ -1570,6 +1885,16 @@ export function ZenkoImageSvgInspector({
                 {savingGrade ? <Loader2 className="size-3 animate-spin" /> : <Download className="size-3" />}
                 <span>{savingGrade ? 'Saving…' : 'Save to ZStudio Vault'}</span>
               </button>
+              <button
+                type="button"
+                disabled={extractingPbr}
+                onClick={() => void handleExtractPbrTo3D()}
+                title="1-Click Photo-to-PBR: delight, make seamless, derive Normal/Roughness/AO & open 3D Material Ball"
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--fg)] transition-colors hover:border-[var(--accent)]/60 hover:text-[var(--accent)] disabled:opacity-50"
+              >
+                {extractingPbr ? <Loader2 className="size-3 animate-spin" /> : <Box className="size-3" />}
+                <span>{extractingPbr ? 'Extracting PBR…' : 'Extract PBR → 3D Ball'}</span>
+              </button>
             </div>
           </div>
         ) : null}
@@ -1691,7 +2016,7 @@ export function ZenkoImageSvgInspector({
             </div>
           ) : (
             <span className="hidden truncate text-[10px] sm:inline">
-              Wheel zoom · I pick · H scopes · C split{isSvg ? ' · W wire · L layers' : ' · M monitor · G grade · \\ bypass'}
+              Wheel zoom · I pick · H scopes · C split{isSvg ? ' · W wire · L layers' : ' · T tile · N lit · M monitor · G grade'}
             </span>
           )}
         </div>

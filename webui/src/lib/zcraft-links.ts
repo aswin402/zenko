@@ -22,6 +22,8 @@ export const ZSTUDIO_API = {
   photoGrade: '/api/zstudio/photo-grade',
   videoCuts: '/api/zstudio/video-cuts',
   videoTrim: '/api/zstudio/video-trim',
+  materialPresets: '/api/zstudio/material/presets',
+  materialPreviewGlb: '/api/zstudio/material/preview-glb',
 } as const
 
 export const ZENKO_BROWSER_API = {
@@ -116,6 +118,8 @@ export const LOCAL_DOWNLOADABLE_FILE_EXTS: ReadonlySet<string> = new Set([
   'glb',
   'gltf',
   'obj',
+  'mtl',
+  'mtlx',
   'stl',
   '3mf',
 ])
