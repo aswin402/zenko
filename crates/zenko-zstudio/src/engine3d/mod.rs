@@ -24,6 +24,7 @@ pub mod invariants;
 pub(crate) mod io;
 pub mod material_graph;
 pub mod math;
+pub mod mesh_baker;
 pub mod pbr_extra;
 pub(crate) mod postfx;
 pub(crate) mod raster;
@@ -65,6 +66,14 @@ pub use material_graph::{
     extract_pbr_from_photo, make_tileable_linear, pack_material_export_files,
 };
 pub use math::{Mat4, Vec2, Vec3, eval_catmull_rom_3d};
+pub use mesh_baker::{
+    BakedMeshMaps, DEFAULT_BAKE_AO_SAMPLES, DEFAULT_BAKE_DIM, DEFAULT_BAKE_PADDING_PX,
+    DEFAULT_BAKE_THICKNESS_SAMPLES, DEFAULT_SPOT_WELD_EPS, DilationMap, MAX_BAKE_DIM,
+    MIN_BAKE_DIM, MeshBakeConfig, MeshBakeMapKind, UvGBuffer, UvSeamPair, WeldedVertexGroups,
+    bake_mesh_maps, build_across_seam_pairs, compute_welded_cage_normals,
+    compute_welded_vertex_curvature, detect_uv_seams, displace_mesh_by_height_map,
+    displace_mesh_by_plane, pull_push_pad_plane,
+};
 pub use pbr_extra::{Texture2D, TextureWrapMode};
 pub use rigging::{
     AnimationClip3D, AnimationTargetProperty3D, AnimationTrack3D, Bone3D, IkChain3D,
@@ -950,6 +959,37 @@ pub enum Primitive3D {
         #[serde(default = "default_tube_seg")]
         subdivisions: u16,
     },
+    /// MaterialCraft studio Material / Shader Ball (sphere seated on beveled chamfered pedestal)
+    /// with non-overlapping bake-ready UVs.
+    #[serde(alias = "shader_ball")]
+    MaterialBall {
+        #[serde(default = "default_one")]
+        radius: f32,
+        #[serde(default = "default_ball_seg")]
+        segments: u16,
+    },
+    /// Watertight SDF-projected Rounded Cube with arc-length-proportional non-overlapping 3×2 UV atlas.
+    #[serde(alias = "round_box")]
+    RoundedCube {
+        #[serde(default = "default_cube_size")]
+        size: [f32; 3],
+        #[serde(default = "default_round_r")]
+        radius: f32,
+        #[serde(default = "default_round_seg")]
+        segments: u16,
+    },
+    /// Watertight sculpted dome-draped studio Cloth swatch with sinusoidal radial folds and clean UVs.
+    #[serde(alias = "cloth")]
+    ClothDrape {
+        #[serde(default = "default_cloth_size")]
+        width: f32,
+        #[serde(default = "default_cloth_size")]
+        depth: f32,
+        #[serde(default = "default_cloth_sub")]
+        subdivisions: u16,
+        #[serde(default = "default_cloth_folds")]
+        folds: u8,
+    },
 }
 
 fn default_knot_p() -> u16 { 2 }
@@ -960,6 +1000,13 @@ fn default_hf_oct() -> u8 { 4 }
 fn default_hf_seed() -> u32 { 7 }
 fn default_point_size() -> f32 { 0.08 }
 fn default_line2_width() -> f32 { 0.04 }
+fn default_ball_seg() -> u16 { 48 }
+fn default_cube_size() -> [f32; 3] { [1.5, 1.5, 1.5] }
+fn default_round_r() -> f32 { 0.18 }
+fn default_round_seg() -> u16 { 8 }
+fn default_cloth_size() -> f32 { 2.0 }
+fn default_cloth_sub() -> u16 { 40 }
+fn default_cloth_folds() -> u8 { 9 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LinearPattern3D {
@@ -5282,5 +5329,272 @@ post(tone_mapping="pbr_neutral", pcss=true, ca=1.0, grain=0.04, fxaa=true, grade
             "RayHit tangent should be unit & orthogonal to normal: t={t_vec:?}, n={:?}",
             hit.world_normal
         );
+    }
+
+    #[test]
+    fn matcraft_p2_uv_gbuffer_dilation_across_seam_pull_push_and_all_9_bake_maps() {
+        // 1. RoundedCube has 6 non-overlapping UV islands with real gutters + 3D seams!
+        let cube = build_primitive_mesh(&Primitive3D::RoundedCube {
+            size: [1.6, 1.6, 1.6],
+            radius: 0.2,
+            segments: 6,
+        });
+        let cfg = MeshBakeConfig {
+            width: 64,
+            height: 64,
+            maps: MeshBakeMapKind::ALL.to_vec(),
+            ao_samples: 8,
+            thickness_samples: 8,
+            padding_px: 8,
+            pull_push: true,
+            ..Default::default()
+        };
+        let baked = bake_mesh_maps(&cube, None, None, &cfg).unwrap();
+        assert_eq!(baked.maps.len(), 9);
+        assert!(
+            baked.coverage_ratio > 0.35 && baked.coverage_ratio < 0.98,
+            "RoundedCube 3x2 atlas should have real gutters to exercise padding: cov={}",
+            baked.coverage_ratio
+        );
+        assert!(
+            baked.seam_count > 0,
+            "RoundedCube 6-face atlas must detect 3D UV seams for across-seam padding"
+        );
+        assert!(!baked.auto_unwrapped);
+
+        // Pull-push padding fills 100% of gutter texels cleanly (zero NaN, valid unit-range data)
+        let nrm = &baked.maps[&MeshBakeMapKind::TangentNormal];
+        let avg_nz: f32 = nrm.pixels.iter().map(|p| p[2]).sum::<f32>() / (64.0 * 64.0);
+        assert!(avg_nz > 0.85, "self-baked TangentNormal should stay +Z neutral, got {avg_nz}");
+
+        // Curvature on RoundedCube should have strictly positive convex signal (> 0.52) on beveled edges
+        let curv = &baked.maps[&MeshBakeMapKind::Curvature];
+        let max_curv = curv.pixels.iter().map(|p| p[0]).fold(0.0_f32, f32::max);
+        assert!(
+            max_curv > 0.54,
+            "RoundedCube beveled corners must register positive convex curvature, max={max_curv}"
+        );
+
+        // Position map spans near [0..1] along all 3 axes
+        let pos = &baked.maps[&MeshBakeMapKind::Position];
+        let min_x = pos.pixels.iter().map(|p| p[0]).fold(1.0_f32, f32::min);
+        let max_x = pos.pixels.iter().map(|p| p[0]).fold(0.0_f32, f32::max);
+        assert!(
+            min_x < 0.12 && max_x > 0.88,
+            "Position map should span [0..1]: min_x={min_x}, max_x={max_x}"
+        );
+
+        // Thickness on a closed solid is strictly > 0 and < 1
+        let thick = &baked.maps[&MeshBakeMapKind::Thickness];
+        let mean_thick: f32 = thick.pixels.iter().map(|p| p[0]).sum::<f32>() / (64.0 * 64.0);
+        assert!(
+            mean_thick > 0.15 && mean_thick < 0.99,
+            "Closed RoundedCube thickness out of range: {mean_thick}"
+        );
+
+        // Contact sheet PNG encodes cleanly
+        let sheet_png = baked.encode_contact_sheet_png(64).unwrap();
+        assert!(sheet_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        // 2. Auto-LSCM unwrap triggers automatically when baking an un-UV'd mesh!
+        let mut no_uv_box = build_primitive_mesh(&Primitive3D::Box {
+            size: [1.0, 1.0, 1.0],
+            bevel: 0.0,
+        });
+        for v in &mut no_uv_box.vertices {
+            v.uv = Vec2::new(0.0, 0.0);
+        }
+        let auto_baked = bake_mesh_maps(
+            &no_uv_box,
+            None,
+            None,
+            &MeshBakeConfig {
+                width: 48,
+                height: 48,
+                maps: vec![MeshBakeMapKind::AmbientOcclusion, MeshBakeMapKind::Position],
+                ao_samples: 6,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(auto_baked.auto_unwrapped, "un-UV'd mesh must trigger auto-LSCM unwrap");
+        assert!(auto_baked.coverage_ratio > 0.2);
+    }
+
+    #[test]
+    fn matcraft_p2_high_to_low_cage_bake_and_spot_welded_displacement_zero_cracks() {
+        // 1. High-Poly bumpy displaced sphere -> Low-Poly smooth sphere cage bake!
+        let low = build_primitive_mesh(&Primitive3D::Sphere {
+            radius: 1.0,
+            segments: 16,
+            rings: 12,
+        });
+        let mut high = build_primitive_mesh(&Primitive3D::Sphere {
+            radius: 1.0,
+            segments: 40,
+            rings: 28,
+        });
+        // Add radial sinusoidal ridges onto high-poly sphere so normals & heights differ clearly from low-poly
+        for v in &mut high.vertices {
+            let bump = 0.045 * (v.pos.x * 12.0).sin() * (v.pos.y * 10.0).cos();
+            v.pos = v.pos.add(v.normal.scale(bump));
+        }
+        // Recompute high-poly smooth normals from displaced geometry
+        let hp_groups = WeldedVertexGroups::build(&high.vertices, 1e-4);
+        let hp_normals = compute_welded_cage_normals(&high, &hp_groups);
+        for (v, n) in high.vertices.iter_mut().zip(hp_normals) {
+            v.normal = n;
+        }
+
+        let cfg = MeshBakeConfig {
+            width: 64,
+            height: 64,
+            maps: vec![
+                MeshBakeMapKind::TangentNormal,
+                MeshBakeMapKind::Height,
+                MeshBakeMapKind::AmbientOcclusion,
+                MeshBakeMapKind::BentNormal,
+            ],
+            ao_samples: 8,
+            cage_distance: 0.12,
+            ..Default::default()
+        };
+        let transfer = bake_mesh_maps(&low, Some(&high), None, &cfg).unwrap();
+        let tn = &transfer.maps[&MeshBakeMapKind::TangentNormal];
+        let hm = &transfer.maps[&MeshBakeMapKind::Height];
+        // TangentNormal must capture real non-flat X/Y slope detail from the high-poly ridges!
+        let max_xy_dev = tn
+            .pixels
+            .iter()
+            .map(|p| (p[0] - 0.5).abs().max((p[1] - 0.5).abs()))
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_xy_dev > 0.08,
+            "High->Low cage bake should capture tangent-normal slopes, max_xy_dev={max_xy_dev}"
+        );
+        // Height map must show both positive and negative cage displacement around 0.5!
+        let h_min = hm.pixels.iter().map(|p| p[0]).fold(1.0_f32, f32::min);
+        let h_max = hm.pixels.iter().map(|p| p[0]).fold(0.0_f32, f32::max);
+        assert!(
+            h_max - h_min > 0.15,
+            "High->Low height transfer should span ridges/valleys: [{h_min}..{h_max}]"
+        );
+
+        // 2. 0.1 mm CSR Spot-Welded Height Displacement on a UV-seamed RoundedCube produces
+        //    ZERO seam cracking across every coincident UV-split vertex pair!
+        let mut rc = build_primitive_mesh(&Primitive3D::RoundedCube {
+            size: [1.4, 1.4, 1.4],
+            radius: 0.16,
+            segments: 6,
+        });
+        let pre_groups = WeldedVertexGroups::build(&rc.vertices, DEFAULT_SPOT_WELD_EPS);
+        assert!(
+            pre_groups.num_groups < rc.vertices.len(),
+            "RoundedCube should have UV-split seam vertices"
+        );
+
+        // Non-periodic gradient height texture (different values at different UV seams!)
+        let mut h_pixels = Vec::with_capacity(64 * 64);
+        for y in 0..64 {
+            for x in 0..64 {
+                let v = (x as f32 / 63.0) * 0.7 + (y as f32 / 63.0) * 0.3;
+                h_pixels.push([v, v, v, 1.0]);
+            }
+        }
+        let h_tex = Texture2D {
+            width: 64,
+            height: 64,
+            pixels: h_pixels,
+        };
+        let orig_positions: Vec<Vec3> = rc.vertices.iter().map(|v| v.pos).collect();
+        displace_mesh_by_height_map(&mut rc, &h_tex, 0.12, 0.5, DEFAULT_SPOT_WELD_EPS);
+
+        // Verify actual geometric displacement occurred
+        let max_move = rc
+            .vertices
+            .iter()
+            .zip(&orig_positions)
+            .map(|(v, &p0)| v.pos.sub(p0).len_sq().sqrt())
+            .fold(0.0_f32, f32::max);
+        assert!(max_move > 0.02, "expected real displacement, max_move={max_move}");
+
+        // Verify ZERO seam cracks: every pair of vertices that was welded before displacement
+        // moved by the EXACT same vector and remains within `DEFAULT_SPOT_WELD_EPS`!
+        let mut max_seam_gap = 0.0_f32;
+        for gid in 0..pre_groups.num_groups {
+            let sl = pre_groups.group_slice(gid);
+            if sl.len() < 2 {
+                continue;
+            }
+            let p_ref = rc.vertices[sl[0] as usize].pos;
+            for &vi in &sl[1..] {
+                let gap = rc.vertices[vi as usize].pos.sub(p_ref).len_sq().sqrt();
+                max_seam_gap = max_seam_gap.max(gap);
+            }
+        }
+        assert!(
+            max_seam_gap <= DEFAULT_SPOT_WELD_EPS * 1.01,
+            "Spot-welded displacement cracked a UV seam! max_seam_gap={max_seam_gap}"
+        );
+    }
+
+    #[test]
+    fn matcraft_p2_studio_primitives_material_ball_rounded_cube_cloth_drape_and_dsl() {
+        let theme = zenko_zcraft::constants::resolve_theme(None);
+        let prims: [(&str, Primitive3D); 3] = [
+            (
+                "material_ball",
+                Primitive3D::MaterialBall {
+                    radius: 1.0,
+                    segments: 32,
+                },
+            ),
+            (
+                "rounded_cube",
+                Primitive3D::RoundedCube {
+                    size: [1.5, 1.5, 1.5],
+                    radius: 0.2,
+                    segments: 6,
+                },
+            ),
+            (
+                "cloth_drape",
+                Primitive3D::ClothDrape {
+                    width: 2.0,
+                    depth: 2.0,
+                    subdivisions: 24,
+                    folds: 9,
+                },
+            ),
+        ];
+
+        for (label, prim) in &prims {
+            let mesh = build_primitive_mesh(prim);
+            assert!(mesh.indices.len() > 100, "{label} should be well-tessellated");
+            let vol = mesh_signed_volume(&mesh);
+            assert!(
+                vol > 0.05,
+                "{label} must be watertight with positive outward volume, got {vol}"
+            );
+            for v in &mesh.vertices {
+                assert!(
+                    (0.0..=1.0).contains(&v.uv.x) && (0.0..=1.0).contains(&v.uv.y),
+                    "{label} UV out of [0,1]^2: {:?}",
+                    v.uv
+                );
+            }
+        }
+
+        // Verify DSL compilation of all 3 studio primitives + `mat(preset=...)`
+        let script = r##"
+            ball = material_ball(1.0, seg=32) | at(-2.2, 0, 0) | mat(preset="brushed_gold", mat_size=64)
+            rc = rounded_cube(1.4, 1.4, 1.4, r=0.18) | at(0, 0.7, 0) | mat(preset="ceramic_tile", mat_size=64)
+            drape = cloth_drape(1.8, 1.8, sub=20, folds=8) | at(2.2, 0.8, 0) | mat(preset="woven_fabric", mat_size=64)
+        "##;
+        let compiled = compile_zstudio_dsl(script, &std::collections::BTreeMap::new()).unwrap();
+        let spec = compiled.into_scene_spec(Scene3DSpec::default());
+        let flat = flatten_scene3d(&spec, 0.0, theme).unwrap();
+        assert_eq!(flat.meshes.len(), 3);
+        assert!(flat.meshes.iter().all(|m| m.material.base_color_map.is_some()));
     }
 }

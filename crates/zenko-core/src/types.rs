@@ -10786,6 +10786,7 @@ pub const ZSTUDIO_ACTIONS: &[&str] = &[
     "create_image",
     "create_3d",
     "create_material",
+    "bake_mesh",
     "edit_image",
     "patch_project",
     "create_svg",
@@ -10818,6 +10819,7 @@ pub enum ZStudioAction {
     CreateImage,
     Create3d,
     CreateMaterial,
+    BakeMesh,
     EditImage,
     PatchProject,
     CreateSvg,
@@ -10853,6 +10855,7 @@ impl ZStudioAction {
             }
             "create_material" | "material" | "pbr_material" | "texture_gen" | "photo_to_pbr"
             | "material_graph" => Some(Self::CreateMaterial),
+            "bake_mesh" | "bake_maps" | "mesh_bake" | "bake_3d" => Some(Self::BakeMesh),
             "edit_image" | "photo_edit" | "filter_image" | "grade_image" | "retouch" => {
                 Some(Self::EditImage)
             }
@@ -10906,6 +10909,7 @@ impl ZStudioAction {
             Self::CreateImage => "create_image",
             Self::Create3d => "create_3d",
             Self::CreateMaterial => "create_material",
+            Self::BakeMesh => "bake_mesh",
             Self::EditImage => "edit_image",
             Self::PatchProject => "patch_project",
             Self::CreateSvg => "create_svg",
@@ -10941,6 +10945,7 @@ impl ZStudioAction {
             Self::CreateImage
             | Self::Create3d
             | Self::CreateMaterial
+            | Self::BakeMesh
             | Self::EditImage
             | Self::PatchProject
             | Self::CreateSvg

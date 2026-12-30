@@ -40,37 +40,39 @@ use zenko_zstudio::{
     AudioAutomationCurve, AudioEnvelopeCurve, AudioFadeCurve, AudioFxOp, AudioMixBus, AudioMixClip,
     AudioMixSpec, AudioMixTrack, AudioTrackRole, Axis3D, BLEND_MODE_NAMES, BROADCAST_SAMPLE_RATE,
     BlendMode, BrandKitSpec, CANVAS_PRESETS, CaptionStyle, CinemaFxOp, DEFAULT_MIN_SHOT_SEC,
-    DEFAULT_SCENE_CUT_THRESHOLD, DEFAULT_STUDIO_AUDIO_RATE, DIAGRAM_KIND_NAMES,
-    DeckToVideoOptions, DiagramSpec, Export3DFormat, ExportPackPreset, HtmlCompileOptions,
-    HtmlRenderEngineMode, ImageStackMode, ImageTraceOptions, LinearImageF32, MATERIAL_PRESET_NAMES,
-    MAX_ANIM_FRAMES, MaskSpec, Material3D, MaterialGraphSpec, MulticamAngle, MulticamSwitch,
-    NleAdjustmentClip, NleClip, NleColorGrade, NleEditOp, NleEditSpec, NleOverlay, NleVideoTrack,
-    Object3D, PHOTO_LUT_PRESETS, PanoramaLayout, PhotoDocumentSpec, PhotoLayerNode, PhotoOp,
-    Primitive3D, ProjectPatchOp, ProxyPolicy, SOUNDTRACK_KINDS, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS,
-    STUDIO_RECIPES, STUDIO_TEMPLATES, STUDIO_VIDEO_FORMATS, SafeZoneProfile, Scene3DSessionStore,
-    Scene3DSpec, Scene3DTxOp, SceneTransitionKind, SfxEvent, SfxKind, SoundtrackKind,
-    StudioAnimFormat, StudioCanvasSpec, StudioImageFormat, StudioMotionSpec, StudioPhotoSpec,
-    StudioProjectFile, StudioProjectPayload, StudioVideoFormat, SvgOptimizeOptions,
-    VideoEncoderMode, ZStudioError, align_transcript_to_forced_words, analyze_part_features,
+    DEFAULT_SCENE_CUT_THRESHOLD, DEFAULT_SPOT_WELD_EPS, DEFAULT_STUDIO_AUDIO_RATE,
+    DIAGRAM_KIND_NAMES, DeckToVideoOptions, DiagramSpec, Export3DFormat, ExportPackPreset,
+    HtmlCompileOptions, HtmlRenderEngineMode, ImageStackMode, ImageTraceOptions, LinearImageF32,
+    MATERIAL_PRESET_NAMES, MAX_ANIM_FRAMES, MaskSpec, Material3D, MaterialGraphSpec,
+    MeshBakeConfig, MeshBakeMapKind, MulticamAngle, MulticamSwitch, NleAdjustmentClip, NleClip,
+    NleColorGrade, NleEditOp, NleEditSpec, NleOverlay, NleVideoTrack, Object3D, PHOTO_LUT_PRESETS,
+    PanoramaLayout, PhotoDocumentSpec, PhotoLayerNode, PhotoOp, Primitive3D, ProjectPatchOp,
+    ProxyPolicy, SOUNDTRACK_KINDS, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS, STUDIO_RECIPES,
+    STUDIO_TEMPLATES, STUDIO_VIDEO_FORMATS, SafeZoneProfile, Scene3DSessionStore, Scene3DSpec,
+    Scene3DTxOp, SceneTransitionKind, SfxEvent, SfxKind, SoundtrackKind, StudioAnimFormat,
+    StudioCanvasSpec, StudioImageFormat, StudioMotionSpec, StudioPhotoSpec, StudioProjectFile,
+    StudioProjectPayload, StudioVideoFormat, SvgOptimizeOptions, Texture2D, VideoEncoderMode,
+    ZStudioError, align_transcript_to_forced_words, analyze_part_features,
     analyze_reference_gif_bytes, analyze_reference_rgba_sequence, analyze_wav_audio,
     apply_brand_kit_to_motion, apply_nle_edit_ops, apply_photo_pipeline_f32,
-    apply_project_patches, audit_3d_print_dfm, bake_ops_to_cube_lut, compare_png_renders,
-    compile_html_to_canvas, compile_html_to_motion, compile_markdown_to_motion_spec,
-    compile_material_preset, compile_multicam_to_nle_clips, compile_pdf_to_motion_spec,
-    compile_pptx_to_motion_spec, compile_studio_recipe, compile_studio_template,
-    compile_website_to_motion_spec, compile_zstudio_dsl, compose_pixmaps_contact_sheet_png,
-    compute_part_clearance, concat_scene_wav_tracks, cook_material_graph, decode_image_linear_f32, decode_image_rgba, decode_png_to_rgba8,
+    apply_project_patches, audit_3d_print_dfm, bake_mesh_maps, bake_ops_to_cube_lut,
+    compare_png_renders, compile_html_to_canvas, compile_html_to_motion,
+    compile_markdown_to_motion_spec, compile_material_preset, compile_multicam_to_nle_clips,
+    compile_pdf_to_motion_spec, compile_pptx_to_motion_spec, compile_studio_recipe,
+    compile_studio_template, compile_website_to_motion_spec, compile_zstudio_dsl,
+    compose_pixmaps_contact_sheet_png, compute_part_clearance, concat_scene_wav_tracks,
+    cook_material_graph, decode_image_linear_f32, decode_image_rgba, decode_png_to_rgba8,
     decode_wav_mono_f32, decode_wav_stereo_f32, detect_browser_required_features,
-    detect_faces_linear, detect_scene_cuts_file, encode_hdr_rgbe, encode_jpeg_baseline,
-    encode_pixmaps_to_animated_webp, encode_pixmaps_to_apng, encode_pixmaps_to_gif,
-    encode_pixmaps_to_video, encode_rgba8_to_webp, encode_tiff_linear,
+    detect_faces_linear, detect_scene_cuts_file, displace_mesh_by_height_map, encode_hdr_rgbe,
+    encode_jpeg_baseline, encode_pixmaps_to_animated_webp, encode_pixmaps_to_apng,
+    encode_pixmaps_to_gif, encode_pixmaps_to_video, encode_rgba8_to_webp, encode_tiff_linear,
     export_animated_scene3d_to_glb, export_motion_to_otio_json, export_nle_to_edl,
     export_nle_to_fcpxml, export_nle_to_otio_json, export_scene3d_to_3mf,
     export_scene3d_to_blueprint_svg, export_scene3d_to_glb, export_scene3d_to_obj,
     export_scene3d_to_step, export_scene3d_to_stl, extract_brand_from_html_or_css,
     extract_color_match_stats, extract_pbr_from_photo, ffmpeg_is_available, flatten_scene3d_public,
-    html_has_scene_blocks, import_edl_to_nle_spec, import_fcpxml_to_nle_spec,
-    import_otio_to_nle_spec, inspect_project, lint_assembly, list_studio_recipes,
+    html_has_scene_blocks, import_edl_to_nle_spec, import_fcpxml_to_nle_spec, import_glb_bytes,
+    import_obj_str, import_otio_to_nle_spec, import_stl_bytes, inspect_project, lint_assembly, list_studio_recipes,
     list_studio_templates, mix_voice_bgm_and_sfx, optimize_svg, pack_material_export_files,
     parse_srt, parse_vtt, probe_media_metadata, reflow_motion_spec_for_preset, render_audio_mix,
     render_motion_storyboard_with_safe_zone, render_nle_edit, render_photo_document,
@@ -129,7 +131,20 @@ impl Tool for ZStudioTool {
         let templates: Vec<&str> = STUDIO_TEMPLATES.iter().map(|t| t.id).collect();
         let themes: Vec<&str> = DOCUMENT_THEMES.iter().map(|t| t.id).collect();
         let props: serde_json::Map<String, Value> = [
-            ("action", json!({ "type": "string", "enum": ZSTUDIO_ACTIONS, "description": "Studio action: `list_templates`, `list_presets`, `list_recipes`, `render_template`, `render_recipe`, `render_html`, `create_diagram`, `create_svg`, `create_image`, `create_3d`, `create_material`, `edit_image`, `patch_project`, `render_storyboard`, `snapshot_frames`, `compare_renders`, `create_animation`, `create_video`, `edit_video`, `deck_to_video`, `website_to_video`, `brand_kit`, `synthesize_voice`, `analyze_audio`, `mix_audio`, `probe_media`, or `analyze_reference`." })),
+            ("action", json!({ "type": "string", "enum": ZSTUDIO_ACTIONS, "description": "Studio action: `list_templates`, `list_presets`, `list_recipes`, `render_template`, `render_recipe`, `render_html`, `create_diagram`, `create_svg`, `create_image`, `create_3d`, `create_material`, `bake_mesh`, `edit_image`, `patch_project`, `render_storyboard`, `snapshot_frames`, `compare_renders`, `create_animation`, `create_video`, `edit_video`, `deck_to_video`, `website_to_video`, `brand_kit`, `synthesize_voice`, `analyze_audio`, `mix_audio`, `probe_media`, or `analyze_reference`." })),
+            ("mesh_path", json!({ "type": "string", "description": "Workspace or `hub:` `.glb`/`.obj`/`.stl` low-poly mesh path for `bake_mesh`." })),
+            ("high_poly_path", json!({ "type": "string", "description": "Optional workspace or `hub:` high-poly `.glb`/`.obj`/`.stl` mesh path for High->Low cage baking in `bake_mesh`." })),
+            ("high_poly_script", json!({ "type": "string", "description": "Optional `ZStudio-Pipe` DSL script generating an inline high-poly target mesh for `bake_mesh`." })),
+            ("primitive", json!({ "type": "string", "enum": ["material_ball", "rounded_cube", "cloth_drape", "sphere", "torus", "box"], "description": "Built-in studio showcase primitive shorthand for `bake_mesh` when no `mesh_path` or `script` is given." })),
+            ("bake_maps", json!({ "type": "array", "items": { "type": "string", "enum": ["normal", "world_normal", "ao", "bent_normal", "curvature", "thickness", "position", "height", "id"] }, "description": "Mesh maps to bake in `bake_mesh` (default `[\"normal\", \"ao\", \"curvature\", \"position\"]`)." })),
+            ("bake_size", json!({ "type": "integer", "description": "Baked map resolution (`32..=2048`, default `512`) for `bake_mesh`." })),
+            ("ao_samples", json!({ "type": "integer", "description": "Hemisphere QMC ray count (`4..=64`, default `24`) for AO & BentNormal in `bake_mesh`." })),
+            ("cage_distance", json!({ "type": "number", "description": "Optional High->Low cage raycast offset (`0` = auto `3%` of mesh diagonal) for `bake_mesh`." })),
+            ("padding_px", json!({ "type": "integer", "description": "8-neighbor UV seam dilation radius in texels (default `16`, `0` = full canvas) for `bake_mesh`." })),
+            ("pull_push", json!({ "type": "boolean", "description": "Apply Kraus-Ertl MIP pull-push infinite gutter padding after 3D across-seam dilation (default `true`)." })),
+            ("directx_y", json!({ "type": "boolean", "description": "Invert tangent normal Y channel for DirectX/Unreal (`false` = OpenGL Y+)." })),
+            ("displace_height_path", json!({ "type": "string", "description": "Optional workspace or `hub:` height-map PNG to apply 0.1 mm CSR spot-welded geometric displacement and export a displaced `.glb` in `bake_mesh`." })),
+            ("displace_strength", json!({ "type": "number", "description": "Geometric displacement amplitude along welded outward normals (default `0.08`) for `bake_mesh`." })),
             ("material_preset", json!({ "type": "string", "enum": MATERIAL_PRESET_NAMES, "description": "Built-in procedural PBR material preset slug for `create_material` or `create_3d` (`brushed_steel`, `worn_painted_metal`, `oxidized_copper`, `brushed_gold`, `carbon_fiber`, `anodized_aluminum`, `oak_wood`, `brick_mortar`, `weathered_concrete`, `mossy_cobblestone`, `pebbled_leather`, `woven_fabric`, `ceramic_tile`, `hammered_iron`)." })),
             ("material_graph", json!({ "type": "object", "description": "Declarative procedural PBR node DAG (`name`, `size`, `seed`, `nodes`: [{`id`, `op`, ...}], `outputs`: {`base_color`, `roughness`, `metallic`, `height`, `normal`, `ao`, `emissive`, `opacity`}) for `create_material`." })),
             ("photo_path", json!({ "type": "string", "description": "Optional workspace or `hub:` photograph path for `create_material` Photo-to-PBR extraction (auto delighting, seamless tiling, height/normal/roughness/AO derivation)." })),
@@ -287,7 +302,7 @@ impl Tool for ZStudioTool {
         .collect();
         ToolSpec {
             name: TOOL_ZSTUDIO.into(),
-            description: "Pure-Rust 2D/3D creative studio: procedural PBR materials & Photo-to-PBR (`create_material`, MaterialX 1.39), CAD/PBR 3D modeling (`create_3d`, GLB/OBJ/STL/3MF/STEP), SVG/diagrams/HTML visuals, 32-bit photo darkroom, NLE video/motion/VFX (Lottie/EDL/FCPXML/OTIO), 48 kHz stereo audio DSP/mixing (`mix_audio`), and TTS voiceover (`synthesize_voice`).".into(),
+            description: "Pure-Rust 2D/3D creative studio: PBR materials & Photo-to-PBR (`create_material`, MaterialX), SAH-BVH mesh baking (`bake_mesh`), CAD/PBR 3D (`create_3d`, GLB/OBJ/STL/3MF/STEP), SVG/diagrams/HTML, 32f darkroom, NLE video/motion/VFX (Lottie/EDL/FCPXML/OTIO), 48 kHz audio DSP (`mix_audio`), and TTS (`synthesize_voice`).".into(),
             parameters: json!({
                 "type": "object",
                 "properties": props,
@@ -330,6 +345,7 @@ impl Tool for ZStudioTool {
                 Box::pin(handle_create_3d(ctx, &self.scenes_3d, &args)).await
             }
             ZStudioAction::CreateMaterial => Box::pin(handle_create_material(ctx, &args)).await,
+            ZStudioAction::BakeMesh => Box::pin(handle_bake_mesh(ctx, &args)).await,
             ZStudioAction::EditImage => handle_edit_image(ctx, &args).await,
             ZStudioAction::PatchProject => handle_patch_project(ctx, raw_action, &args).await,
             ZStudioAction::CreateAnimation => handle_create_animation(ctx, &args).await,
@@ -793,6 +809,19 @@ fn parse_motion_spec(args: &Value) -> std::result::Result<StudioMotionSpec, ZStu
             "make_seamless",
             "normal_strength",
             "render_preview",
+            "mesh_path",
+            "high_poly_path",
+            "high_poly_script",
+            "primitive",
+            "bake_maps",
+            "bake_size",
+            "ao_samples",
+            "cage_distance",
+            "padding_px",
+            "pull_push",
+            "directx_y",
+            "displace_height_path",
+            "displace_strength",
         ] {
             obj.remove(key);
         }
@@ -8018,6 +8047,458 @@ async fn handle_create_material(
             "vision_attached": vision_attached,
         }));
     }
+    Ok(out)
+}
+
+fn load_raw_mesh_from_bytes(
+    bytes: &[u8],
+    ext: &str,
+) -> std::result::Result<zenko_zstudio::engine3d::geometry::RawMesh, ZStudioError> {
+    match ext {
+        "obj" => {
+            let txt = std::str::from_utf8(bytes)
+                .map_err(|e| ZStudioError::invalid_arg(format!("invalid UTF-8 .obj: {e}"), "Provide valid UTF-8 OBJ text."))?;
+            import_obj_str(txt)
+        }
+        "stl" => import_stl_bytes(bytes),
+        _ => import_glb_bytes(bytes),
+    }
+}
+
+fn flatten_meshes_to_raw_with_ids(
+    flat: &zenko_zstudio::engine3d::FlattenedScene3D,
+) -> (zenko_zstudio::engine3d::geometry::RawMesh, Vec<u32>) {
+    let mut raw = zenko_zstudio::engine3d::geometry::RawMesh::default();
+    let mut face_ids = Vec::new();
+    for (mi, mesh) in flat.meshes.iter().enumerate() {
+        let base = raw.vertices.len() as u32;
+        raw.vertices.extend_from_slice(&mesh.vertices);
+        for &[a, b, c] in &mesh.indices {
+            raw.indices.push([base + a, base + b, base + c]);
+            face_ids.push((mi as u32) + 1);
+        }
+    }
+    (raw, face_ids)
+}
+
+/// Pure-Rust SAH-BVH 9-Map Mesh Baker (`bake_mesh`): bakes TangentNormal, WorldNormal, AO,
+/// BentNormal, Curvature, Thickness, Position, Height & MaterialId with UV-Space G-Buffer,
+/// 3D across-seam padding, 8-neighbor dilation + MIP pull-push, plus optional 0.1 mm CSR
+/// spot-welded geometric height displacement export.
+async fn handle_bake_mesh(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    let theme_id = args
+        .get("theme")
+        .and_then(Value::as_str)
+        .unwrap_or(DEFAULT_DECK_THEME_ID);
+    let theme = resolve_theme(Some(theme_id));
+    let bake_size = args
+        .get("bake_size")
+        .or_else(|| args.get("size"))
+        .and_then(Value::as_u64)
+        .unwrap_or(512)
+        .clamp(32, 2048) as u32;
+    let ao_samples = args
+        .get("ao_samples")
+        .and_then(Value::as_u64)
+        .unwrap_or(24)
+        .clamp(4, 64) as u8;
+    let cage_distance = args
+        .get("cage_distance")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0) as f32;
+    let padding_px = args
+        .get("padding_px")
+        .and_then(Value::as_u64)
+        .unwrap_or(16) as u32;
+    let pull_push = args
+        .get("pull_push")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let directx_y = args
+        .get("directx_y")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let bit_depth_16 = args
+        .get("bit_depth_16")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let attach_preview = args
+        .get("attach_preview")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let displace_strength = args
+        .get("displace_strength")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.08) as f32;
+
+    let bake_maps: Vec<MeshBakeMapKind> = args
+        .get("bake_maps")
+        .or_else(|| args.get("maps"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .filter_map(MeshBakeMapKind::parse)
+                .collect::<Vec<_>>()
+        })
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| {
+            vec![
+                MeshBakeMapKind::TangentNormal,
+                MeshBakeMapKind::AmbientOcclusion,
+                MeshBakeMapKind::Curvature,
+                MeshBakeMapKind::Position,
+            ]
+        });
+
+    let read_jailed_mesh = |raw_path: &str, label: &str| -> std::result::Result<(PathBuf, String), ZStudioError> {
+        let resolved = resolve_readable_path_for_session(
+            &ctx.workspace_dir,
+            &ctx.hub_dir,
+            &ctx.data_dir,
+            &ctx.session_id,
+            raw_path,
+            true,
+        )
+        .map_err(|e| {
+            ZStudioError::invalid_arg(
+                format!("`{label}` rejected: {e}"),
+                "Use a valid relative workspace or `hub:` path to a `.glb`, `.obj`, or `.stl` file.",
+            )
+        })?;
+        let ext = resolved
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("glb")
+            .to_ascii_lowercase();
+        Ok((resolved, ext))
+    };
+
+    let low_file = args
+        .get("mesh_path")
+        .or_else(|| args.get("import_mesh_path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let low_bytes_opt = if let Some(p) = low_file {
+        let (path, ext) = read_jailed_mesh(p, "mesh_path")?;
+        let bytes = tokio::fs::read(&path).await?;
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("baked_mesh")
+            .to_string();
+        Some((bytes, ext, stem))
+    } else {
+        None
+    };
+
+    let high_file = args
+        .get("high_poly_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let high_bytes_opt = if let Some(p) = high_file {
+        let (path, ext) = read_jailed_mesh(p, "high_poly_path")?;
+        let bytes = tokio::fs::read(&path).await?;
+        Some((bytes, ext))
+    } else {
+        None
+    };
+
+    let disp_height_bytes = if let Some(p) = args
+        .get("displace_height_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let resolved = resolve_readable_path_for_session(
+            &ctx.workspace_dir,
+            &ctx.hub_dir,
+            &ctx.data_dir,
+            &ctx.session_id,
+            p,
+            true,
+        )
+        .map_err(|e| {
+            ZStudioError::invalid_arg(
+                format!("`displace_height_path` rejected: {e}"),
+                "Use a valid relative workspace or `hub:` path to a height PNG/JPEG/WebP image.",
+            )
+        })?;
+        Some(tokio::fs::read(&resolved).await?)
+    } else {
+        None
+    };
+
+    let low_script = args
+        .get("script")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let high_script = args
+        .get("high_poly_script")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let primitive_slug = args
+        .get("primitive")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let custom_name = args
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
+    let cfg = MeshBakeConfig {
+        width: bake_size,
+        height: bake_size,
+        maps: bake_maps,
+        ao_samples,
+        cage_distance,
+        padding_px,
+        pull_push,
+        directx_y,
+        ..Default::default()
+    };
+
+    let (
+        bake_name,
+        width,
+        height,
+        coverage_ratio,
+        auto_unwrapped,
+        seam_count,
+        encoded_maps,
+        sheet_png,
+        displaced_glb_opt,
+    ) = tokio::task::spawn_blocking(move || {
+        let (mut low_raw, face_ids, default_stem) = if let Some((bytes, ext, stem)) = low_bytes_opt {
+            let m = load_raw_mesh_from_bytes(&bytes, &ext)?;
+            let ids = vec![1u32; m.indices.len()];
+            (m, ids, stem)
+        } else if let Some(ref src) = low_script {
+            let compiled = compile_zstudio_dsl(src, &std::collections::BTreeMap::new())?;
+            let spec = compiled.into_scene_spec(Scene3DSpec::default());
+            let flat = flatten_scene3d_public(&spec, 0.0, theme)?;
+            let (m, ids) = flatten_meshes_to_raw_with_ids(&flat);
+            (m, ids, "script_mesh".to_string())
+        } else {
+            let slug = primitive_slug.as_deref().unwrap_or("material_ball");
+            let prim = match slug.to_ascii_lowercase().as_str() {
+                "rounded_cube" | "round_box" => Primitive3D::RoundedCube {
+                    size: [1.5, 1.5, 1.5],
+                    radius: 0.18,
+                    segments: 8,
+                },
+                "cloth_drape" | "cloth" => Primitive3D::ClothDrape {
+                    width: 2.0,
+                    depth: 2.0,
+                    subdivisions: 40,
+                    folds: 9,
+                },
+                "sphere" => Primitive3D::Sphere {
+                    radius: 1.0,
+                    segments: 36,
+                    rings: 24,
+                },
+                "torus" => Primitive3D::Torus {
+                    major_radius: 1.0,
+                    minor_radius: 0.35,
+                    radial_segments: 24,
+                    tubular_segments: 48,
+                },
+                "box" => Primitive3D::Box {
+                    size: [1.5, 1.5, 1.5],
+                    bevel: 0.08,
+                },
+                _ => Primitive3D::MaterialBall {
+                    radius: 1.0,
+                    segments: 48,
+                },
+            };
+            let spec = Scene3DSpec {
+                objects: vec![Object3D {
+                    id: Some(slug.to_string()),
+                    geometry: Some(prim),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let flat = flatten_scene3d_public(&spec, 0.0, theme)?;
+            let (m, ids) = flatten_meshes_to_raw_with_ids(&flat);
+            (m, ids, slug.to_string())
+        };
+
+        let high_raw = if let Some((bytes, ext)) = high_bytes_opt {
+            Some(load_raw_mesh_from_bytes(&bytes, &ext)?)
+        } else if let Some(ref src) = high_script {
+            let compiled = compile_zstudio_dsl(src, &std::collections::BTreeMap::new())?;
+            let spec = compiled.into_scene_spec(Scene3DSpec::default());
+            let flat = flatten_scene3d_public(&spec, 0.0, theme)?;
+            let (m, _) = flatten_meshes_to_raw_with_ids(&flat);
+            Some(m)
+        } else {
+            None
+        };
+
+        let baked = bake_mesh_maps(&low_raw, high_raw.as_ref(), Some(&face_ids), &cfg)?;
+        let stem = custom_name.unwrap_or(default_stem);
+        let safe_stem = sanitize_slug(&stem);
+
+        let mut out_files = Vec::with_capacity(baked.maps.len());
+        for (&kind, plane) in &baked.maps {
+            let is_srgb = kind.is_srgb();
+            let png = plane.encode_png(is_srgb, bit_depth_16 && !is_srgb)?;
+            out_files.push((
+                format!("{safe_stem}_{}.png", kind.slug()),
+                kind.slug().to_string(),
+                png,
+            ));
+        }
+        let sheet_png = baked.encode_contact_sheet_png(256)?;
+
+        let displaced_glb = if let Some(h_bytes) = disp_height_bytes {
+            let h_tex = Texture2D::from_image_bytes(&h_bytes, false).ok_or_else(|| {
+                ZStudioError::invalid_arg(
+                    "failed to decode `displace_height_path` image",
+                    "Provide a valid PNG, JPEG, or WebP height map.",
+                )
+            })?;
+            displace_mesh_by_height_map(
+                &mut low_raw,
+                &h_tex,
+                displace_strength,
+                0.5,
+                DEFAULT_SPOT_WELD_EPS,
+            );
+            let positions: Vec<[f32; 3]> = low_raw.vertices.iter().map(|v| v.pos.to_array()).collect();
+            let normals: Vec<[f32; 3]> = low_raw.vertices.iter().map(|v| v.normal.to_array()).collect();
+            let uvs: Vec<[f32; 2]> = low_raw.vertices.iter().map(|v| [v.uv.x, v.uv.y]).collect();
+            let indices: Vec<u32> = low_raw.indices.iter().flatten().copied().collect();
+            let disp_scene = Scene3DSpec {
+                objects: vec![Object3D {
+                    id: Some(format!("{safe_stem}_displaced")),
+                    geometry: Some(Primitive3D::CustomMesh {
+                        positions,
+                        indices,
+                        normals: Some(normals),
+                        uvs: Some(uvs),
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let (glb, _) = export_scene3d_to_glb(&disp_scene, 0.0, theme)?;
+            Some((format!("{safe_stem}_displaced.glb"), glb))
+        } else {
+            None
+        };
+
+        Ok::<_, ZStudioError>((
+            safe_stem,
+            baked.width,
+            baked.height,
+            baked.coverage_ratio,
+            baked.auto_unwrapped,
+            baked.seam_count,
+            out_files,
+            sheet_png,
+            displaced_glb,
+        ))
+    })
+    .await
+    .map_err(|e| ZStudioError::render(format!("mesh bake worker failed: {e}")))??;
+
+    let base_dir_str = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| format!("hub:{HUB_SUBDIR_ZSTUDIO}/bakes/{bake_name}"));
+    let out_dir = resolve_output_path(ctx, &base_dir_str)?;
+    tokio::fs::create_dir_all(&out_dir).await?;
+
+    let mut written_maps = Vec::with_capacity(encoded_maps.len());
+    for (filename, kind_slug, png_bytes) in &encoded_maps {
+        let map_path = out_dir.join(filename);
+        tokio::fs::write(&map_path, png_bytes).await?;
+        let rel = format_display_rel_path(
+            &map_path,
+            &ctx.workspace_dir,
+            &ctx.hub_dir,
+            &format!("{base_dir_str}/{filename}"),
+        );
+        written_maps.push(json!({
+            "kind": kind_slug,
+            "filename": filename,
+            "path": rel,
+            "bytes": png_bytes.len(),
+        }));
+    }
+
+    let mut displaced_rel: Option<String> = None;
+    if let Some((glb_name, glb_bytes)) = displaced_glb_opt {
+        let glb_path = out_dir.join(&glb_name);
+        tokio::fs::write(&glb_path, &glb_bytes).await?;
+        displaced_rel = Some(format_display_rel_path(
+            &glb_path,
+            &ctx.workspace_dir,
+            &ctx.hub_dir,
+            &format!("{base_dir_str}/{glb_name}"),
+        ));
+    }
+
+    let sheet_name = format!("{bake_name}_bake_sheet.png");
+    let sheet_path = out_dir.join(&sheet_name);
+    tokio::fs::write(&sheet_path, &sheet_png).await?;
+    let sheet_rel = format_display_rel_path(
+        &sheet_path,
+        &ctx.workspace_dir,
+        &ctx.hub_dir,
+        &format!("{base_dir_str}/{sheet_name}"),
+    );
+    let vision_attached =
+        attach_preview && !sheet_png.is_empty() && sheet_png.len() <= ZCRAFT_VISION_MAX_IMAGE_BYTES;
+    let vault_ref = if sheet_rel.starts_with("hub:") {
+        Some(sheet_rel.clone())
+    } else {
+        None
+    };
+
+    let payload = json!({
+        "success": true,
+        "action": "bake_mesh",
+        "name": bake_name,
+        "width": width,
+        "height": height,
+        "uv_coverage": coverage_ratio,
+        "auto_unwrapped": auto_unwrapped,
+        "uv_seams_padded": seam_count,
+        "output_dir": format_display_rel_path(&out_dir, &ctx.workspace_dir, &ctx.hub_dir, &base_dir_str),
+        "contact_sheet": sheet_rel,
+        "displaced_mesh": displaced_rel,
+        "maps": written_maps,
+    })
+    .to_string();
+
+    let mut out = ToolOutput::ok(payload);
+    out.metadata = Some(json!({
+        "path": sheet_path.display().to_string(),
+        "hub_path": vault_ref,
+        "bytes": sheet_png.len(),
+        "vision_attached": vision_attached,
+    }));
     Ok(out)
 }
 

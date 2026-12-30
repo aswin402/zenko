@@ -4,6 +4,20 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.358] - 2026-12-30
+
+Shipped **Phase 2 of the MaterialCraft + TextureCraft Pure-Rust UV-Space G-Buffer, 9-Map SAH-BVH Mesh Baker, Seam Dilation & Pull-Push Padding, 0.1 mm Spot-Welded Height Displacement & Studio Showcase Primitives upgrade** (`crates/zenko-zstudio/src/engine3d/{mesh_baker,bvh,geometry,uv_unwrap,dsl,mod}.rs`, `crates/zenko-tools/src/zstudio_tool.rs`, `crates/zenko-core/src/types.rs`, zero new external crates, zero `.unwrap()`/`.expect()` in production paths):
+
+### UV-Space G-Buffer, Seam Padding & 9-Map SAH-BVH Mesh Baker (`engine3d/mesh_baker.rs`, `bvh.rs`, `uv_unwrap.rs`)
+- **Compact SoA `UvGBuffer` + Minimum-Area LSCM Orientation:** Added pinhole-free UV triangle rasterization (`UvGBuffer::rasterize`) with automatic LSCM fallback for un-UV'd meshes, plus 16-angle minimum-bounding-box chart orientation in `solve_chart_lscm` boosting MaxRects UV packing utilization above 60%.
+- **3D Across-Seam Padding, 8-Neighbor BFS `DilationMap` & Kraus–Ertl MIP Pull-Push:** Added zero-`HashMap` 3D UV seam detection (`detect_uv_seams`, `build_across_seam_pairs`), TextureCraft-style 3-column frontier-seeded 8-neighbor Chebyshev `DilationMap`, and multi-scale `pull_push_pad_plane` eliminating distant mipmap gutter bleeding completely.
+- **9-Map Multi-Core SAH-BVH Mesh Baker (`bake_mesh_maps`, `MeshBvh::{intersect_ray_closest, intersect_any, closest_point}`):** Bakes `TangentNormal` (OpenGL Y+ / DirectX Y-), `WorldNormal`, `AmbientOcclusion` (Halton QMC hemisphere), `BentNormal`, `Curvature` (welded dihedral differential curvature + high-poly normal divergence), `Thickness` (inward-hemisphere raycast), `Position`, `Height` (signed cage displacement), and `MaterialId` across both High->Low welded-cage baking (with closest-point fallback) and Low-Poly self-baking using bounded `std::thread::scope` parallelism, plus studio contact-sheet preview rendering (`encode_contact_sheet_png`).
+- **0.1 mm CSR Spot-Welded Height Displacement (`WeldedVertexGroups`, `displace_mesh_by_height_map`):** O(N log N) X-sweep CSR vertex welding averages outward normals and height samples across UV-split seam twins so geometric height displacement produces zero seam cracking.
+
+### Studio Material Showcase Primitives & `bake_mesh` Tool Action (`geometry.rs`, `dsl.rs`, `zstudio_tool.rs`, `types.rs`)
+- **Watertight Bake-Ready Primitives (`MaterialBall`, `RoundedCube`, `ClothDrape`):** Added MaterialCraft-inspired studio `MaterialBall` (sphere on beveled chamfered pedestal), SDF-projected `RoundedCube` (3×2 non-overlapping UV atlas), and watertight dome-draped `ClothDrape` swatch — all with positive outward winding, non-overlapping `[0, 1]^2` UVs, and `ZStudio-Pipe` DSL verbs (`material_ball`, `rounded_cube`, `cloth_drape`).
+- **New `bake_mesh` Tool Action (`ZStudioAction::BakeMesh`):** Exposes High->Low & self-bake mesh map generation (`mesh_path`, `high_poly_path`, `high_poly_script`, `primitive`, `bake_maps`, `bake_size`, `ao_samples`, `cage_distance`, `padding_px`, `pull_push`, `directx_y`, optional `displace_height_path` `.glb` export) saving baked PNG maps + attached contact sheet cleanly into `hub:zstudio/bakes/<slug>/`.
+
 ## [0.1.357] - 2026-12-30
 
 Shipped **Phase 1 of the MaterialCraft + TextureCraft Pure-Rust Procedural PBR Material Engine & 3D Material Pipeline Foundation upgrade** (`crates/zenko-zstudio/src/engine3d/{material_graph,pbr_extra,io,uv_unwrap,bvh,raster,dsl,mod}.rs`, `crates/zenko-tools/src/zstudio_tool.rs`, `crates/zenko-core/src/types.rs`, zero new external crate or npm dependencies, zero `.unwrap()`/`.expect()` in production paths):

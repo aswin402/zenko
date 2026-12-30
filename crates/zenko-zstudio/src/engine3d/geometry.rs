@@ -281,6 +281,20 @@ pub fn build_primitive_mesh(prim: &Primitive3D) -> RawMesh {
             smooth_catmull_rom,
             subdivisions,
         } => build_fat_line2_mesh(points, *width, *closed, *smooth_catmull_rom, *subdivisions),
+        Primitive3D::MaterialBall { radius, segments } => {
+            build_material_ball_mesh(*radius, *segments)
+        }
+        Primitive3D::RoundedCube {
+            size,
+            radius,
+            segments,
+        } => build_rounded_cube_mesh(*size, *radius, *segments),
+        Primitive3D::ClothDrape {
+            width,
+            depth,
+            subdivisions,
+            folds,
+        } => build_cloth_drape_mesh(*width, *depth, *subdivisions, *folds),
     }
 }
 
@@ -1688,5 +1702,340 @@ fn build_gear_mesh(teeth: u16, module: f32, thickness: f32, bore_radius: f32) ->
         let in3 = mesh.push_vert(pi3, inn, Vec2::new(0.0, 1.0));
         mesh.push_quad(in0, in1, in2, in3);
     }
+    mesh
+}
+
+// ============================================================================
+// Studio Material Showcase Primitives: MaterialBall, RoundedCube, ClothDrape
+// (All watertight, positive outward winding, non-overlapping bake-ready UVs!)
+// ============================================================================
+
+fn smoothstep_f32(from: f32, to: f32, value: f32) -> f32 {
+    let t = ((value - from) / (to - from).max(1e-6)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Builds a studio Material / Shader Ball: smooth UV sphere seated on a beveled chamfered
+/// collar pedestal, packed cleanly into non-overlapping `[0, 1]^2` UV islands!
+pub fn build_material_ball_mesh(radius: f32, segments: u16) -> RawMesh {
+    let r = radius.clamp(0.1, 20.0);
+    let segs = (segments as usize).clamp(16, 96);
+    let rings = (segs / 2).clamp(10, 48);
+    let mut mesh = RawMesh::default();
+
+    // 1. Upper material sphere centered at y = 1.32 * r, mapped to UV box [0.02..0.98] x [0.02..0.58]
+    let ball_cy = 1.32 * r;
+    let ball_base = mesh.vertices.len() as u32;
+    for i in 0..=rings {
+        let v_t = i as f32 / rings as f32;
+        let theta = v_t * PI;
+        let st = theta.sin();
+        let ct = theta.cos();
+        for j in 0..=segs {
+            let u_t = j as f32 / segs as f32;
+            let phi = u_t * TAU;
+            let n = Vec3::new(st * phi.cos(), ct, -st * phi.sin()).normalize();
+            let p = Vec3::new(n.x * r, ball_cy + n.y * r, n.z * r);
+            mesh.push_vert(p, n, Vec2::new(0.02 + u_t * 0.96, 0.02 + v_t * 0.56));
+        }
+    }
+    let stride = (segs + 1) as u32;
+    for i in 0..rings as u32 {
+        for j in 0..segs as u32 {
+            let a = ball_base + i * stride + j;
+            let b = a + 1;
+            let c = a + stride + 1;
+            let d = a + stride;
+            // Winding (a, d, c, b) produces outward +N normals for (theta down, phi around +Y)
+            mesh.push_quad(a, d, c, b);
+        }
+    }
+
+    // 2. Beveled pedestal base (revolved profile + top/bottom caps) in UV box [0.02..0.98] x [0.62..0.98]
+    let pr = 1.05 * r;
+    let top = 0.34 * r;
+    let bot = 0.0_f32;
+    let bev = 0.07 * r;
+    let mut profile: Vec<(f32, f32)> = Vec::with_capacity(24);
+    profile.push((0.0, top + 0.06 * r));
+    profile.push((0.62 * r, top + 0.06 * r));
+    for k in 1..=5 {
+        let a = (k as f32 / 5.0) * (PI * 0.5);
+        profile.push((0.62 * r + 0.06 * r * a.sin(), top + 0.06 * r * a.cos()));
+    }
+    profile.push((pr - bev, top));
+    for k in 1..=5 {
+        let a = (k as f32 / 5.0) * (PI * 0.5);
+        profile.push((pr - bev + bev * a.sin(), top - bev + bev * a.cos()));
+    }
+    profile.push((pr, bot + bev));
+    for k in 1..=5 {
+        let a = (k as f32 / 5.0) * (PI * 0.5);
+        profile.push((pr - bev + bev * a.cos(), bot + bev - bev * a.sin()));
+    }
+    profile.push((0.0, bot));
+
+    // Arc-length parameterization along pedestal profile
+    let mut arc = vec![0.0_f32; profile.len()];
+    for k in 1..profile.len() {
+        let dr = profile[k].0 - profile[k - 1].0;
+        let dy = profile[k].1 - profile[k - 1].1;
+        arc[k] = arc[k - 1] + dr.hypot(dy);
+    }
+    let total_arc = arc.last().copied().unwrap_or(1.0).max(1e-5);
+
+    let ped_base = mesh.vertices.len() as u32;
+    for (pi_idx, &(rad, y)) in profile.iter().enumerate() {
+        // Compute profile tangent `(dr, dy)` -> outward normal `(dy, -dr)`
+        let (r0, y0) = profile[pi_idx.saturating_sub(1)];
+        let (r1, y1) = profile[(pi_idx + 1).min(profile.len() - 1)];
+        let dr = r1 - r0;
+        let dy = y1 - y0;
+        let (nr_raw, ny_raw) = if pi_idx == 0 {
+            (0.0, 1.0)
+        } else if pi_idx + 1 == profile.len() {
+            (0.0, -1.0)
+        } else {
+            (-dy, dr)
+        };
+        let nlen = nr_raw.hypot(ny_raw).max(1e-6);
+        let nr = nr_raw / nlen;
+        let ny = ny_raw / nlen;
+        let v_uv = 0.62 + (arc[pi_idx] / total_arc) * 0.36;
+
+        for j in 0..=segs {
+            let u_t = j as f32 / segs as f32;
+            let phi = u_t * TAU;
+            let cp = phi.cos();
+            let sp = -phi.sin();
+            let pos = Vec3::new(rad * cp, y, rad * sp);
+            let nrm = Vec3::new(nr * cp, ny, nr * sp).normalize();
+            mesh.push_vert(pos, nrm, Vec2::new(0.02 + u_t * 0.96, v_uv));
+        }
+    }
+    for i in 0..(profile.len() - 1) as u32 {
+        for j in 0..segs as u32 {
+            let a = ped_base + i * stride + j;
+            let b = a + 1;
+            let c = a + stride + 1;
+            let d = a + stride;
+            mesh.push_quad(a, d, c, b);
+        }
+    }
+
+    mesh
+}
+
+/// Builds a watertight SDF-projected Rounded Cube with analytical outward normals and a clean
+/// non-overlapping 3×2 UV atlas (bake-ready & 3D-paint-ready!).
+pub fn build_rounded_cube_mesh(size: [f32; 3], radius: f32, segments: u16) -> RawMesh {
+    let half = Vec3::new(
+        size[0].abs().max(0.05) * 0.5,
+        size[1].abs().max(0.05) * 0.5,
+        size[2].abs().max(0.05) * 0.5,
+    );
+    let min_h = half.x.min(half.y).min(half.z);
+    let bevel = radius.clamp(0.0, min_h * 0.92);
+    let sub = (segments as usize).clamp(2, 24);
+    let inner = Vec3::new(half.x - bevel, half.y - bevel, half.z - bevel);
+
+    // Build 1D sample distribution along `[-half_axis, +half_axis]` concentrating vertices on bevels
+    let axis_samples = |h_ax: f32| -> Vec<f32> {
+        if bevel <= 1e-5 {
+            return vec![-h_ax, h_ax];
+        }
+        let flat_h = (h_ax - bevel).max(0.0);
+        let mut pts = Vec::with_capacity(sub * 2 + 3);
+        for k in 0..=sub {
+            let t = k as f32 / sub as f32;
+            pts.push(-h_ax + t * bevel);
+        }
+        if flat_h > 1e-4 {
+            pts.push(0.0);
+        }
+        for k in 0..=sub {
+            let t = k as f32 / sub as f32;
+            let x = flat_h + t * bevel;
+            if pts.last().is_none_or(|&prev| (x - prev).abs() > 1e-5) {
+                pts.push(x);
+            }
+        }
+        pts
+    };
+
+    // 6 cube faces: (outward normal, right +U, up +V) arranged so `right × up = outward normal`!
+    let faces = [
+        (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)),
+        (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 1.0, 0.0)),
+        (Vec3::new(0.0, 0.0, -1.0), Vec3::new(-1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)),
+        (Vec3::new(-1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 1.0, 0.0)),
+        (Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, -1.0)),
+        (Vec3::new(0.0, -1.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)),
+    ];
+
+    let mut mesh = RawMesh::default();
+    let pad = 0.015_f32;
+    let tile_w = (1.0 - 4.0 * pad) / 3.0;
+    let tile_h = (1.0 - 3.0 * pad) / 2.0;
+
+    for (fi, (n, u_ax, v_ax)) in faces.iter().enumerate() {
+        let col = (fi % 3) as f32;
+        let row = (fi / 3) as f32;
+        let uv_ox = pad + col * (tile_w + pad);
+        let uv_oy = pad + row * (tile_h + pad);
+
+        let hu = (u_ax.x * half.x + u_ax.y * half.y + u_ax.z * half.z).abs();
+        let hv = (v_ax.x * half.x + v_ax.y * half.y + v_ax.z * half.z).abs();
+        let hd = (n.x * half.x + n.y * half.y + n.z * half.z).abs();
+        let us = axis_samples(hu);
+        let vs = axis_samples(hv);
+        let cols = us.len() - 1;
+        let rows = vs.len() - 1;
+
+        let base = mesh.vertices.len() as u32;
+        for &ov in &vs {
+            let tv = ((ov / hv.max(1e-5)) * 0.5 + 0.5).clamp(0.0, 1.0);
+            for &ou in &us {
+                let tu = ((ou / hu.max(1e-5)) * 0.5 + 0.5).clamp(0.0, 1.0);
+                let pt = n.scale(hd).add(u_ax.scale(ou)).add(v_ax.scale(ov));
+                let clamped = Vec3::new(
+                    pt.x.clamp(-inner.x, inner.x),
+                    pt.y.clamp(-inner.y, inner.y),
+                    pt.z.clamp(-inner.z, inner.z),
+                );
+                let diff = pt.sub(clamped);
+                let (pos, nrm) = if bevel > 1e-5 && diff.len_sq() > 1e-10 {
+                    let dir = diff.normalize();
+                    (clamped.add(dir.scale(bevel)), dir)
+                } else {
+                    (pt, *n)
+                };
+                mesh.push_vert(pos, nrm, Vec2::new(uv_ox + tu * tile_w, uv_oy + tv * tile_h));
+            }
+        }
+        let stride = (cols + 1) as u32;
+        for r in 0..rows as u32 {
+            for c in 0..cols as u32 {
+                let a = base + r * stride + c;
+                let b = a + 1;
+                let c_v = a + stride + 1;
+                let d = a + stride;
+                // Because `u_ax × v_ax = +n`, (a, b, c_v, d) has exact outward CCW winding!
+                mesh.push_quad(a, b, c_v, d);
+            }
+        }
+    }
+
+    mesh
+}
+
+/// Builds a watertight sculpted dome-draped Cloth swatch with radial hanging folds, smooth
+/// normals, thickened underside shell, and non-overlapping top/bottom bake-ready UVs.
+pub fn build_cloth_drape_mesh(width: f32, depth: f32, subdivisions: u16, folds: u8) -> RawMesh {
+    let hw = width.abs().max(0.2) * 0.5;
+    let hd = depth.abs().max(0.2) * 0.5;
+    let sub = (subdivisions as usize).clamp(8, 96);
+    let fold_count = f32::from(folds.clamp(3, 18));
+    let thickness = (hw.min(hd) * 0.045).clamp(0.01, 0.08);
+    let stride = sub + 1;
+
+    // 1. Evaluate draped top sheet positions & analytical smooth normals
+    let mut top_pos = Vec::with_capacity(stride * stride);
+    for row in 0..=sub {
+        let v = row as f32 / sub as f32;
+        let z = v * 2.0 - 1.0;
+        for col in 0..=sub {
+            let u = col as f32 / sub as f32;
+            let x = u * 2.0 - 1.0;
+            let reach = x.hypot(z);
+            let hang = smoothstep_f32(0.25, 1.3, reach);
+            let fold = (z.atan2(x) * fold_count).sin() * hang;
+            let gather = 1.0 - 0.28 * hang + 0.07 * fold;
+            let drop = 0.48 - 0.92 * hang.powf(1.4) + 0.05 * fold * hang;
+            top_pos.push(Vec3::new(x * gather * hw, drop * hw.min(hd), z * gather * hd));
+        }
+    }
+
+    let mut top_nrm = vec![Vec3::UP; stride * stride];
+    for r in 0..=sub {
+        for c in 0..=sub {
+            let c0 = c.saturating_sub(1);
+            let c1 = (c + 1).min(sub);
+            let r0 = r.saturating_sub(1);
+            let r1 = (r + 1).min(sub);
+            let dx = top_pos[r * stride + c1].sub(top_pos[r * stride + c0]);
+            let dz = top_pos[r1 * stride + c].sub(top_pos[r0 * stride + c]);
+            // `dz × dx` points +Y upward for +X right, +Z forward
+            let n = dz.cross(dx);
+            top_nrm[r * stride + c] = if n.len_sq() > 1e-10 { n.normalize() } else { Vec3::UP };
+        }
+    }
+
+    let mut mesh = RawMesh::default();
+    // Top surface mapped into UV [0.02..0.98] x [0.02..0.48]
+    for r in 0..=sub {
+        let v = r as f32 / sub as f32;
+        for c in 0..=sub {
+            let u = c as f32 / sub as f32;
+            let i = r * stride + c;
+            mesh.push_vert(
+                top_pos[i],
+                top_nrm[i],
+                Vec2::new(0.02 + u * 0.96, 0.02 + v * 0.46),
+            );
+        }
+    }
+    let bot_base = mesh.vertices.len() as u32;
+    // Bottom surface offset inward by `-normal * thickness`, UV [0.02..0.98] x [0.52..0.98]
+    for r in 0..=sub {
+        let v = r as f32 / sub as f32;
+        for c in 0..=sub {
+            let u = c as f32 / sub as f32;
+            let i = r * stride + c;
+            let p_bot = top_pos[i].sub(top_nrm[i].scale(thickness));
+            mesh.push_vert(
+                p_bot,
+                top_nrm[i].scale(-1.0),
+                Vec2::new(0.02 + u * 0.96, 0.52 + v * 0.46),
+            );
+        }
+    }
+
+    let st_u32 = stride as u32;
+    for r in 0..sub as u32 {
+        for c in 0..sub as u32 {
+            let a = r * st_u32 + c;
+            let b = a + 1;
+            let c_v = a + st_u32 + 1;
+            let d = a + st_u32;
+            // Top surface (+Y outward): (a, d, c_v, b)
+            mesh.push_quad(a, d, c_v, b);
+            // Bottom surface (-Y outward): reversed winding
+            let ba = bot_base + a;
+            let bb = bot_base + b;
+            let bc = bot_base + c_v;
+            let bd = bot_base + d;
+            mesh.push_quad(ba, bb, bc, bd);
+        }
+    }
+
+    // Stitch all 4 outer hem borders watertightly so the cloth is a valid closed solid!
+    let mut stitch_edge = |pairs: &[(u32, u32)]| {
+        for &(t0, t1) in pairs {
+            let b0 = bot_base + t0;
+            let b1 = bot_base + t1;
+            mesh.push_quad(t0, t1, b1, b0);
+        }
+    };
+    let s = sub as u32;
+    let north: Vec<(u32, u32)> = (0..s).map(|c| (c, c + 1)).collect();
+    let east: Vec<(u32, u32)> = (0..s).map(|r| (r * st_u32 + s, (r + 1) * st_u32 + s)).collect();
+    let south: Vec<(u32, u32)> = (0..s).rev().map(|c| (s * st_u32 + c + 1, s * st_u32 + c)).collect();
+    let west: Vec<(u32, u32)> = (0..s).rev().map(|r| ((r + 1) * st_u32, r * st_u32)).collect();
+    stitch_edge(&north);
+    stitch_edge(&east);
+    stitch_edge(&south);
+    stitch_edge(&west);
+
     mesh
 }

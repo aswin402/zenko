@@ -670,8 +670,20 @@ impl SceneBvh {
 }
 
 // ============================================================================
-// MeshBvh (Single-Mesh Exact Signed Distance for Hard-Surface BooleanCsg)
+// MeshBvh (Single-Mesh Exact Signed Distance, Raycasting & Closest-Point Queries)
 // ============================================================================
+
+/// Closest ray-triangle intersection returned by `MeshBvh::intersect_ray_closest`.
+#[derive(Debug, Clone, Copy)]
+#[allow(dead_code)]
+pub struct MeshRayHit {
+    pub t: f32,
+    pub tri_idx: usize,
+    pub pos: Vec3,
+    pub normal: Vec3,
+    pub uv: Vec2,
+    pub front_facing: bool,
+}
 
 pub struct MeshBvh {
     nodes: Vec<BvhNode>,
@@ -681,27 +693,34 @@ pub struct MeshBvh {
 impl MeshBvh {
     pub fn from_raw_mesh(mesh: &RawMesh) -> Self {
         let mut tris = Vec::with_capacity(mesh.indices.len());
-        for &[i0, i1, i2] in &mesh.indices {
-            let v0 = mesh.vertices[i0 as usize];
-            let v1 = mesh.vertices[i1 as usize];
-            let v2 = mesh.vertices[i2 as usize];
+        for (ti, &[i0, i1, i2]) in mesh.indices.iter().enumerate() {
+            let (Some(&v0), Some(&v1), Some(&v2)) = (
+                mesh.vertices.get(i0 as usize),
+                mesh.vertices.get(i1 as usize),
+                mesh.vertices.get(i2 as usize),
+            ) else {
+                continue;
+            };
             let e1 = v1.pos.sub(v0.pos);
             let e2 = v2.pos.sub(v0.pos);
             let fnrm = e1.cross(e2).normalize();
+            let n0 = if v0.normal.len_sq() > 1e-6 { v0.normal.normalize() } else { fnrm };
+            let n1 = if v1.normal.len_sq() > 1e-6 { v1.normal.normalize() } else { fnrm };
+            let n2 = if v2.normal.len_sq() > 1e-6 { v2.normal.normalize() } else { fnrm };
             tris.push(BvhTri {
                 v0: v0.pos,
                 e1,
                 e2,
-                n0: fnrm,
-                n1: fnrm,
-                n2: fnrm,
+                n0,
+                n1,
+                n2,
                 t0: [1.0, 0.0, 0.0, 1.0],
                 t1: [1.0, 0.0, 0.0, 1.0],
                 t2: [1.0, 0.0, 0.0, 1.0],
                 uv0: v0.uv,
                 uv1: v1.uv,
                 uv2: v2.uv,
-                mesh_idx: 0,
+                mesh_idx: ti as u32,
                 double_sided: true,
                 opaque_shadow: true,
                 shadow_tint: Vec3::ZERO,
@@ -709,6 +728,208 @@ impl MeshBvh {
         }
         let (nodes, tris) = build_flat_sah_bvh(tris);
         Self { nodes, tris }
+    }
+
+    /// Fast early-exit ray occlusion test for AO / Thickness baking (zero heap allocs).
+    pub fn intersect_any(&self, origin: Vec3, dir: Vec3, t_min: f32, t_max: f32) -> bool {
+        if self.nodes.is_empty() {
+            return false;
+        }
+        let inv_dir = safe_inv_dir(dir);
+        let mut stack = [0u32; 64];
+        let mut sp = 0usize;
+        stack[sp] = 0;
+        sp += 1;
+        while sp > 0 {
+            sp -= 1;
+            let node = &self.nodes[stack[sp] as usize];
+            if ray_aabb_hit(origin, inv_dir, node.aabb_min, node.aabb_max, t_min, t_max).is_infinite() {
+                continue;
+            }
+            if node.tri_count > 0 {
+                let first = node.left_or_first as usize;
+                let end = first + node.tri_count as usize;
+                for tri in &self.tris[first..end] {
+                    if ray_tri_hit(tri, origin, dir, t_min, t_max).is_some() {
+                        return true;
+                    }
+                }
+            } else {
+                let l = node.left_or_first;
+                if sp + 2 <= stack.len() {
+                    stack[sp] = l;
+                    stack[sp + 1] = l + 1;
+                    sp += 2;
+                }
+            }
+        }
+        false
+    }
+
+    /// Front-to-back SAH-BVH closest ray hit with interpolated smooth normal and UV.
+    pub fn intersect_ray_closest(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        t_min: f32,
+        t_max: f32,
+    ) -> Option<MeshRayHit> {
+        if self.nodes.is_empty() {
+            return None;
+        }
+        let inv_dir = safe_inv_dir(dir);
+        let mut best_t = t_max;
+        let mut best: Option<(usize, f32, f32, bool)> = None;
+        let mut stack = [0u32; 64];
+        let mut sp = 0usize;
+        stack[sp] = 0;
+        sp += 1;
+
+        while sp > 0 {
+            sp -= 1;
+            let node = &self.nodes[stack[sp] as usize];
+            if ray_aabb_hit(origin, inv_dir, node.aabb_min, node.aabb_max, t_min, best_t) >= best_t {
+                continue;
+            }
+            if node.tri_count > 0 {
+                let first = node.left_or_first as usize;
+                let end = first + node.tri_count as usize;
+                for (offset, tri) in self.tris[first..end].iter().enumerate() {
+                    if let Some((t, u, v, front)) = ray_tri_hit(tri, origin, dir, t_min, best_t) {
+                        best_t = t;
+                        best = Some((first + offset, u, v, front));
+                    }
+                }
+            } else {
+                let l_idx = node.left_or_first as usize;
+                let r_idx = l_idx + 1;
+                let dl = ray_aabb_hit(
+                    origin,
+                    inv_dir,
+                    self.nodes[l_idx].aabb_min,
+                    self.nodes[l_idx].aabb_max,
+                    t_min,
+                    best_t,
+                );
+                let dr = ray_aabb_hit(
+                    origin,
+                    inv_dir,
+                    self.nodes[r_idx].aabb_min,
+                    self.nodes[r_idx].aabb_max,
+                    t_min,
+                    best_t,
+                );
+                if dl <= dr {
+                    if dr < best_t && sp < stack.len() {
+                        stack[sp] = r_idx as u32;
+                        sp += 1;
+                    }
+                    if dl < best_t && sp < stack.len() {
+                        stack[sp] = l_idx as u32;
+                        sp += 1;
+                    }
+                } else {
+                    if dl < best_t && sp < stack.len() {
+                        stack[sp] = l_idx as u32;
+                        sp += 1;
+                    }
+                    if dr < best_t && sp < stack.len() {
+                        stack[sp] = r_idx as u32;
+                        sp += 1;
+                    }
+                }
+            }
+        }
+
+        let (tri_pos_idx, u, v, front_facing) = best?;
+        let tri = &self.tris[tri_pos_idx];
+        let w = 1.0 - u - v;
+        let normal = tri
+            .n0
+            .scale(w)
+            .add(tri.n1.scale(u))
+            .add(tri.n2.scale(v))
+            .normalize();
+        let uv = Vec2::new(
+            tri.uv0.x * w + tri.uv1.x * u + tri.uv2.x * v,
+            tri.uv0.y * w + tri.uv1.y * u + tri.uv2.y * v,
+        );
+        Some(MeshRayHit {
+            t: best_t,
+            tri_idx: tri.mesh_idx as usize,
+            pos: origin.add(dir.scale(best_t)),
+            normal,
+            uv,
+            front_facing,
+        })
+    }
+
+    /// Exact closest surface point, interpolated smooth normal, and original triangle index.
+    pub fn closest_point(&self, p: Vec3) -> Option<(f32, Vec3, Vec3, usize)> {
+        if self.nodes.is_empty() {
+            return None;
+        }
+        let mut best_sq = f32::INFINITY;
+        let mut best: Option<(Vec3, Vec3, usize)> = None;
+        let mut stack = [0u32; 64];
+        let mut sp = 0usize;
+        stack[sp] = 0;
+        sp += 1;
+
+        while sp > 0 {
+            sp -= 1;
+            let node = &self.nodes[stack[sp] as usize];
+            if point_aabb_dist_sq(p, node.aabb_min, node.aabb_max) >= best_sq {
+                continue;
+            }
+            if node.tri_count > 0 {
+                let first = node.left_or_first as usize;
+                let end = first + node.tri_count as usize;
+                for tri in &self.tris[first..end] {
+                    let v0 = tri.v0;
+                    let v1 = v0.add(tri.e1);
+                    let v2 = v0.add(tri.e2);
+                    let (d2, cp, u, v) = point_triangle_closest(p, v0, v1, v2);
+                    if d2 < best_sq {
+                        best_sq = d2;
+                        let w = (1.0 - u - v).clamp(0.0, 1.0);
+                        let n = tri
+                            .n0
+                            .scale(w)
+                            .add(tri.n1.scale(u))
+                            .add(tri.n2.scale(v))
+                            .normalize();
+                        best = Some((cp, n, tri.mesh_idx as usize));
+                    }
+                }
+            } else {
+                let l = node.left_or_first as usize;
+                let r = l + 1;
+                let dl = point_aabb_dist_sq(p, self.nodes[l].aabb_min, self.nodes[l].aabb_max);
+                let dr = point_aabb_dist_sq(p, self.nodes[r].aabb_min, self.nodes[r].aabb_max);
+                if dl <= dr {
+                    if dr < best_sq && sp < stack.len() {
+                        stack[sp] = r as u32;
+                        sp += 1;
+                    }
+                    if dl < best_sq && sp < stack.len() {
+                        stack[sp] = l as u32;
+                        sp += 1;
+                    }
+                } else {
+                    if dl < best_sq && sp < stack.len() {
+                        stack[sp] = l as u32;
+                        sp += 1;
+                    }
+                    if dr < best_sq && sp < stack.len() {
+                        stack[sp] = r as u32;
+                        sp += 1;
+                    }
+                }
+            }
+        }
+        let (cp, n, tri_idx) = best?;
+        Some((best_sq.sqrt(), cp, n, tri_idx))
     }
 
     /// Computes exact unsigned closest distance to the mesh surface + odd/even ray parity sign.
@@ -818,6 +1039,54 @@ fn point_aabb_dist_sq(p: Vec3, bmin: Vec3, bmax: Vec3) -> f32 {
         p.z.clamp(bmin.z, bmax.z),
     );
     p.sub(clamped).len_sq()
+}
+
+/// Exact Ericson closest-point-on-triangle returning `(dist_sq, closest_point, bary_u, bary_v)`
+/// where `closest_point = (1 - u - v) * a + u * b + v * c`.
+fn point_triangle_closest(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (f32, Vec3, f32, f32) {
+    let ab = b.sub(a);
+    let ac = c.sub(a);
+    let ap = p.sub(a);
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return (ap.len_sq(), a, 0.0, 0.0);
+    }
+    let bp = p.sub(b);
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return (bp.len_sq(), b, 1.0, 0.0);
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let u = d1 / (d1 - d3).max(1e-12);
+        let cp = a.add(ab.scale(u));
+        return (p.sub(cp).len_sq(), cp, u, 0.0);
+    }
+    let cp_v = p.sub(c);
+    let d5 = ab.dot(cp_v);
+    let d6 = ac.dot(cp_v);
+    if d6 >= 0.0 && d5 <= d6 {
+        return (cp_v.len_sq(), c, 0.0, 1.0);
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let v = d2 / (d2 - d6).max(1e-12);
+        let cp = a.add(ac.scale(v));
+        return (p.sub(cp).len_sq(), cp, 0.0, v);
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6)).max(1e-12);
+        let cp = b.add(c.sub(b).scale(w));
+        return (p.sub(cp).len_sq(), cp, 1.0 - w, w);
+    }
+    let denom = 1.0 / (va + vb + vc).max(1e-12);
+    let u = vb * denom;
+    let v = vc * denom;
+    let cp = a.add(ab.scale(u)).add(ac.scale(v));
+    (p.sub(cp).len_sq(), cp, u, v)
 }
 
 /// Exact Ericson closest-point-on-triangle squared distance.

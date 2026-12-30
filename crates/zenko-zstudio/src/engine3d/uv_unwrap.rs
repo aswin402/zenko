@@ -323,17 +323,48 @@ fn solve_chart_lscm(poly: &PolyMesh, chart: &[usize]) -> UnwrappedChart {
     } else {
         1.0
     };
+    for uv in &mut uvs {
+        uv[0] *= scale;
+        uv[1] *= scale;
+    }
+
+    // Orient chart to its minimum-area axis-aligned bounding box (16 angles in [0, pi/2),
+    // snapping 45°-diagonal LSCM pins upright so MaxRects packing achieves >60% UV utilization!)
+    let mut best_angle = 0.0_f64;
+    let mut best_bbox_area = f64::INFINITY;
+    for step in 0..16 {
+        let ang = (step as f64 / 16.0) * std::f64::consts::FRAC_PI_2;
+        let (s, c) = ang.sin_cos();
+        let (mut lo_u, mut hi_u) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut lo_v, mut hi_v) = (f64::INFINITY, f64::NEG_INFINITY);
+        for uv in &uvs {
+            let ru = uv[0] * c - uv[1] * s;
+            let rv = uv[0] * s + uv[1] * c;
+            lo_u = lo_u.min(ru);
+            hi_u = hi_u.max(ru);
+            lo_v = lo_v.min(rv);
+            hi_v = hi_v.max(rv);
+        }
+        let area = (hi_u - lo_u).max(1e-6) * (hi_v - lo_v).max(1e-6);
+        if area < best_bbox_area {
+            best_bbox_area = area;
+            best_angle = ang;
+        }
+    }
+    let (bs, bc) = best_angle.sin_cos();
     let mut min_u = f64::INFINITY;
     let mut min_v = f64::INFINITY;
     let mut max_u = f64::NEG_INFINITY;
     let mut max_v = f64::NEG_INFINITY;
     for uv in &mut uvs {
-        uv[0] *= scale;
-        uv[1] *= scale;
-        min_u = min_u.min(uv[0]);
-        min_v = min_v.min(uv[1]);
-        max_u = max_u.max(uv[0]);
-        max_v = max_v.max(uv[1]);
+        let ru = uv[0] * bc - uv[1] * bs;
+        let rv = uv[0] * bs + uv[1] * bc;
+        uv[0] = ru;
+        uv[1] = rv;
+        min_u = min_u.min(ru);
+        min_v = min_v.min(rv);
+        max_u = max_u.max(ru);
+        max_v = max_v.max(rv);
     }
     if !min_u.is_finite() {
         min_u = 0.0;

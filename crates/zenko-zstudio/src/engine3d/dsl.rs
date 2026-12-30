@@ -1870,6 +1870,35 @@ fn eval_geometry_constructor(
                 ..Default::default()
             })
         }
+        "material_ball" | "shader_ball" => Ok(Object3D {
+            geometry: Some(Primitive3D::MaterialBall {
+                radius: arg_f32(pos, kw, 0, "r", 1.0),
+                segments: arg_f32(pos, kw, 1, "seg", 48.0).clamp(16.0, 96.0) as u16,
+            }),
+            ..Default::default()
+        }),
+        "rounded_cube" | "round_box" => {
+            let sx = arg_f32(pos, kw, 0, "w", 1.5);
+            let sy = arg_f32(pos, kw, 1, "h", sx);
+            let sz = arg_f32(pos, kw, 2, "d", sy);
+            Ok(Object3D {
+                geometry: Some(Primitive3D::RoundedCube {
+                    size: kw.get("size").and_then(DslVal::as_vec3).unwrap_or([sx, sy, sz]),
+                    radius: kw.get("r").or_else(|| kw.get("bevel")).and_then(DslVal::as_f32).unwrap_or(0.18),
+                    segments: kw.get("seg").and_then(DslVal::as_f32).unwrap_or(8.0).clamp(2.0, 24.0) as u16,
+                }),
+                ..Default::default()
+            })
+        }
+        "cloth_drape" | "cloth" => Ok(Object3D {
+            geometry: Some(Primitive3D::ClothDrape {
+                width: arg_f32(pos, kw, 0, "w", 2.0),
+                depth: arg_f32(pos, kw, 1, "d", arg_f32(pos, kw, 0, "w", 2.0)),
+                subdivisions: kw.get("sub").or_else(|| kw.get("subdivisions")).and_then(DslVal::as_f32).unwrap_or(40.0).clamp(8.0, 96.0) as u16,
+                folds: kw.get("folds").and_then(DslVal::as_f32).unwrap_or(9.0).clamp(3.0, 18.0) as u8,
+            }),
+            ..Default::default()
+        }),
         "sdf" => {
             let kind = arg_str(pos, kw, 0, "kind").unwrap_or("sphere").to_ascii_lowercase();
             let r = arg_f32(pos, kw, 1, "r", 0.8);
