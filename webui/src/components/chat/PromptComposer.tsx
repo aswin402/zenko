@@ -49,6 +49,7 @@ import {
   PromptInputTextarea,
   PromptInputToolbar,
   PromptInputTools,
+  extractClipboardFileHints,
   type PromptInputVariant,
 } from '@/components/ui/chatcn/prompt-input'
 import type { SendButtonIconKey } from '@/components/ui/chatcn/send-button'
@@ -457,23 +458,53 @@ export const PromptComposer = memo(function PromptComposer({
   )
 
   const handleClipboardFallback = useCallback(
-    async (hints: { uriList: string[]; plainText: string }) => {
+    async (hints: {
+      uriList: string[]
+      pathHints: string[]
+      plainText: string
+      allowTextFallback?: boolean
+    }) => {
       const remaining = Math.max(0, COMPOSER_MAX_ATTACHMENTS - stagedAttachments.length)
       if (remaining <= 0) {
         onNotify?.(`Limit of ${COMPOSER_MAX_ATTACHMENTS} attachments reached.`, 'error')
         return
       }
+      const insertFallbackText = (textToInsert: string) => {
+        if (!textToInsert) return
+        const cur = latestValueRef.current
+        const ta = composerRootRef.current?.querySelector('textarea')
+        if (ta && typeof ta.selectionStart === 'number' && typeof ta.selectionEnd === 'number') {
+          const start = ta.selectionStart
+          const end = ta.selectionEnd
+          const next = `${cur.slice(0, start)}${textToInsert}${cur.slice(end)}`
+          const nextCaret = start + textToInsert.length
+          latestValueRef.current = next
+          onChange(next)
+          requestAnimationFrame(() => {
+            try {
+              ta.setSelectionRange(nextCaret, nextCaret)
+            } catch {
+              // ignore
+            }
+          })
+        } else {
+          onChange(cur ? `${cur}${textToInsert}` : textToInsert)
+        }
+      }
       try {
-        const res = await api<{ items?: ComposerAttachmentItem[]; rejected?: string[] }>(
-          '/api/attachments/clipboard',
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              max_items: remaining,
-              uri_hints: hints.uriList,
-            }),
-          },
-        )
+        const res = await api<{
+          items?: ComposerAttachmentItem[]
+          rejected?: string[]
+          fallback_text?: string
+        }>('/api/attachments/clipboard', {
+          method: 'POST',
+          body: JSON.stringify({
+            max_items: remaining,
+            uri_hints: hints.uriList,
+            path_hints: hints.pathHints,
+            allow_text_fallback: Boolean(hints.allowTextFallback),
+          }),
+        })
         const items = Array.isArray(res.items) ? res.items : []
         if (items.length > 0) {
           setStagedAttachments((prev) => {
@@ -486,31 +517,13 @@ export const PromptComposer = memo(function PromptComposer({
           onNotify?.(res.rejected[0], 'error')
           return
         }
-        if (hints.plainText) {
-          const cur = latestValueRef.current
-          const ta = composerRootRef.current?.querySelector('textarea')
-          if (ta && typeof ta.selectionStart === 'number' && typeof ta.selectionEnd === 'number') {
-            const start = ta.selectionStart
-            const end = ta.selectionEnd
-            const next = `${cur.slice(0, start)}${hints.plainText}${cur.slice(end)}`
-            const nextCaret = start + hints.plainText.length
-            latestValueRef.current = next
-            onChange(next)
-            requestAnimationFrame(() => {
-              try {
-                ta.setSelectionRange(nextCaret, nextCaret)
-              } catch {
-                // ignore
-              }
-            })
-          } else {
-            onChange(cur ? `${cur}${hints.plainText}` : hints.plainText)
-          }
+        const fallback = res.fallback_text || hints.plainText
+        if (fallback) {
+          insertFallbackText(fallback)
         }
       } catch {
         if (hints.plainText) {
-          const cur = latestValueRef.current
-          onChange(cur ? `${cur}${hints.plainText}` : hints.plainText)
+          insertFallbackText(hints.plainText)
         }
       }
     },
@@ -555,15 +568,23 @@ export const PromptComposer = memo(function PromptComposer({
       const uriRaw =
         data.getData('text/uri-list') || data.getData('x-special/gnome-copied-files') || ''
       const plain = data.getData('text/plain') || ''
-      const uriLines = uriRaw
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter((l) => l.startsWith('file:///') || l.startsWith('file://localhost/'))
-      if (uriLines.length > 0) {
+      const { uriHints, pathHints } = extractClipboardFileHints(uriRaw, plain)
+      if (uriHints.length > 0 || pathHints.length > 0) {
         event.preventDefault()
-        void handleClipboardFallback({ uriList: uriLines, plainText: '' })
+        void handleClipboardFallback({
+          uriList: uriHints,
+          pathHints,
+          plainText: '',
+          allowTextFallback: false,
+        })
       } else if (plain.length === 0) {
-        void handleClipboardFallback({ uriList: [], plainText: '' })
+        event.preventDefault()
+        void handleClipboardFallback({
+          uriList: [],
+          pathHints: [],
+          plainText: '',
+          allowTextFallback: false,
+        })
       }
     }
     window.addEventListener('paste', onWindowPaste)

@@ -44,6 +44,21 @@ import { cn } from '@/lib/utils'
 interface FullscreenInspectSnapshot {
   page_count?: number
   markdown?: string
+  is_binary?: boolean
+  binary_label?: string
+  bytes?: number
+  blend_info?: {
+    version?: string | null
+    total_blocks?: number
+    counts?: {
+      objects?: number
+      meshes?: number
+      materials?: number
+      images?: number
+      actions?: number
+    }
+    companion_3d_path?: string | null
+  } | null
   sheets?: Array<{ name: string }>
   active_sheet?: string | null
   range_slice?: {
@@ -432,6 +447,24 @@ export function FullscreenPreviewStage() {
               </pre>
             </div>
           )
+        ) : inspectData?.blend_info?.companion_3d_path ? (
+          <ZenkoModel3DViewer
+            src={buildZCraftInlineMediaUrl(inspectData.blend_info.companion_3d_path)}
+            ext={extFromPath(inspectData.blend_info.companion_3d_path)}
+            title={params.title}
+          />
+        ) : inspectData?.is_binary ? (
+          <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+            <ZCraftFileIcon ext={params.ext} iconStyle="theme_accent" size="md" />
+            <div className="text-sm font-semibold text-[var(--fg)]">{params.title}</div>
+            <div className="font-mono text-xs text-[var(--muted)]">
+              {inspectData.binary_label || 'Binary File'}
+              {inspectData.blend_info?.version ? ` · Blender ${inspectData.blend_info.version}` : ''}
+              {inspectData.blend_info?.counts?.meshes
+                ? ` · ${inspectData.blend_info.counts.meshes} meshes`
+                : ''}
+            </div>
+          </div>
         ) : canRaster ? (
           <div className="mx-auto flex w-full max-w-5xl flex-col gap-5 px-6 py-6">
             {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((pageNum) => (

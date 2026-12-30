@@ -64,7 +64,7 @@ impl Tool for ZBrowserTool {
         let mut props = serde_json::Map::new();
         for (k, v) in [
             ("action", json!({ "type": "string", "enum": ZBROWSER_ALL_ACTIONS, "description": "Action to run." })),
-            ("url", json!({ "type": "string", "description": "Target HTTP/HTTPS URL." })),
+            ("url", json!({ "type": "string", "description": "Target HTTP/HTTPS URL, or local `hub:` / workspace asset path (auto-resolves to Zenko Fullscreen Preview)." })),
             ("mode", json!({ "type": "string", "enum": ZBROWSER_DISPLAY_MODES, "description": "headless|gui|attach." })),
             ("backend", json!({ "type": "string", "enum": ZBROWSER_BACKENDS, "description": "Engine override (default auto)." })),
             ("profile", json!({ "type": "string", "description": "Persistent browser profile slug." })),
@@ -243,7 +243,7 @@ impl ZBrowserTool {
         let ws = Some(workspace_owned.as_str());
 
         match action {
-            BrowserAction::Open => Box::pin(self.handle_open_action(args, ws)).await,
+            BrowserAction::Open => Box::pin(self.handle_open_action(ctx, args, ws)).await,
             BrowserAction::Status
             | BrowserAction::Show
             | BrowserAction::Hide
@@ -252,7 +252,7 @@ impl ZBrowserTool {
             | BrowserAction::Back
             | BrowserAction::Forward
             | BrowserAction::Reload => {
-                Box::pin(self.handle_navigation_action(action, args, max_chars, ws)).await
+                Box::pin(self.handle_navigation_action(ctx, action, args, max_chars, ws)).await
             }
             BrowserAction::Tabs
             | BrowserAction::SwitchTab
@@ -400,7 +400,12 @@ impl ZBrowserTool {
     }
 
     #[inline(never)]
-    async fn handle_open_action(&self, args: &Value, ws: Option<&str>) -> Result<ToolOutput> {
+    async fn handle_open_action(
+        &self,
+        ctx: &ToolContext,
+        args: &Value,
+        ws: Option<&str>,
+    ) -> Result<ToolOutput> {
         let mode = args
             .get("mode")
             .and_then(Value::as_str)
@@ -411,7 +416,11 @@ impl ZBrowserTool {
             .and_then(BrowserBackendKind::parse);
         let profile = args.get("profile").and_then(Value::as_str);
         let cdp_url = args.get("cdp_url").and_then(Value::as_str);
-        let url = args.get("url").and_then(Value::as_str);
+        let resolved_url = args
+            .get("url")
+            .and_then(Value::as_str)
+            .map(|raw| resolve_browser_preview_url(raw, ctx));
+        let url = resolved_url.as_deref();
         let resource_policy = args
             .get("resource_policy")
             .and_then(Value::as_str)
@@ -468,6 +477,7 @@ impl ZBrowserTool {
     #[inline(never)]
     async fn handle_navigation_action(
         &self,
+        ctx: &ToolContext,
         action: BrowserAction,
         args: &Value,
         max_chars: usize,
@@ -475,16 +485,19 @@ impl ZBrowserTool {
     ) -> Result<ToolOutput> {
         match action {
             BrowserAction::Navigate => {
-                let url = args
+                let raw_url = args
                     .get("url")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| ZenkoError::Tool("`navigate` requires `url`".into()))?;
+                let resolved_url = resolve_browser_preview_url(raw_url, ctx);
                 let new_tab = args.get("new_tab").and_then(Value::as_bool).unwrap_or(false);
                 let isolated = args.get("isolated").and_then(Value::as_bool).unwrap_or(false);
-                let (final_url, title, tab) =
-                    self.manager.navigate(url, new_tab, ws, isolated).await?;
+                let (final_url, title, tab) = self
+                    .manager
+                    .navigate(&resolved_url, new_tab, ws, isolated)
+                    .await?;
                 let tree = self
                     .manager
                     .call_bridge_method(
@@ -2737,12 +2750,159 @@ fn format_action_receipt(label: &str, val: Value) -> ToolOutput {
     out
 }
 
+const PREVIEW_EXT_KIND_TABLE: &[(&str, &str)] = &[
+    ("glb", "model3d"),
+    ("gltf", "model3d"),
+    ("obj", "model3d"),
+    ("stl", "model3d"),
+    ("3mf", "model3d"),
+    ("png", "image"),
+    ("jpg", "image"),
+    ("jpeg", "image"),
+    ("webp", "image"),
+    ("svg", "image"),
+    ("gif", "image"),
+    ("apng", "image"),
+    ("mp4", "video"),
+    ("m4v", "video"),
+    ("webm", "video"),
+    ("mov", "video"),
+    ("mkv", "video"),
+    ("mp3", "audio"),
+    ("wav", "audio"),
+    ("ogg", "audio"),
+    ("opus", "audio"),
+    ("flac", "audio"),
+    ("m4a", "audio"),
+    ("aac", "audio"),
+    ("xlsx", "sheet"),
+    ("xls", "sheet"),
+    ("ods", "sheet"),
+    ("csv", "sheet"),
+    ("md", "markdown"),
+    ("markdown", "markdown"),
+    ("pdf", "document"),
+    ("docx", "document"),
+    ("doc", "document"),
+    ("pptx", "document"),
+    ("ppt", "document"),
+    ("odp", "document"),
+    ("odt", "document"),
+    ("rtf", "document"),
+    ("epub", "document"),
+    ("blend", "document"),
+    ("blend1", "document"),
+    ("blend2", "document"),
+];
+
+fn percent_encode_query_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 16);
+    for b in raw.bytes() {
+        let is_unreserved =
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~');
+        if is_unreserved {
+            out.push(b as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(&mut out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+/// Automatically converts local `hub:...` or workspace previewable file paths into Zenko's
+/// loopback Fullscreen Preview URL so `zbrowser(action="open", url="hub:zstudio/model.glb")`
+/// works on the very first call without needing to reverse-engineer WebUI query parameters.
+fn resolve_browser_preview_url(raw_url: &str, ctx: &ToolContext) -> String {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("about:")
+    {
+        return trimmed.to_string();
+    }
+
+    let is_hub = trimmed.starts_with("hub:");
+    let resolved = crate::jail::resolve_readable_path_for_session(
+        &ctx.workspace_dir,
+        &ctx.hub_dir,
+        &ctx.data_dir,
+        &ctx.session_id,
+        trimmed,
+        true,
+    );
+    let Ok(file_path) = resolved else {
+        return trimmed.to_string();
+    };
+    if !is_hub && !file_path.is_file() {
+        return trimmed.to_string();
+    }
+
+    let title = file_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("Preview");
+    let ext = file_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let kind = PREVIEW_EXT_KIND_TABLE
+        .iter()
+        .find_map(|&(e, k)| (e == ext).then_some(k))
+        .unwrap_or("code");
+
+    let canonical_path = if is_hub {
+        trimmed.to_string()
+    } else if let Ok(rel_hub) = file_path.strip_prefix(&ctx.hub_dir) {
+        format!("hub:{}", rel_hub.display())
+    } else {
+        trimmed.to_string()
+    };
+
+    let port = std::env::var("ZENKO_WEBUI_PORT")
+        .ok()
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(zenko_core::DEFAULT_WEBUI_PORT);
+
+    format!(
+        "http://{}:{port}/?zenko_preview=fullscreen&kind={kind}&path={}&title={}&ext={}",
+        zenko_core::DEFAULT_WEBUI_BIND,
+        percent_encode_query_component(&canonical_path),
+        percent_encode_query_component(title),
+        percent_encode_query_component(&ext),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::RwLock;
     use tokio::sync::Notify;
     use zenko_core::{BrowserConfig, SecretVault};
+
+    #[test]
+    fn resolve_browser_preview_url_maps_hub_assets_and_preserves_http_urls() {
+        let tmp = std::env::temp_dir().join(format!("zenko_zbrowser_prev_{}", zenko_core::new_id()));
+        let zstudio_dir = tmp.join("zstudio");
+        std::fs::create_dir_all(&zstudio_dir).expect("mkdir");
+        std::fs::write(zstudio_dir.join("cat.glb"), b"glTF").expect("write glb");
+        let ctx = test_ctx(&tmp);
+
+        assert_eq!(
+            resolve_browser_preview_url("https://example.com/a?b=1", &ctx),
+            "https://example.com/a?b=1"
+        );
+        let resolved = resolve_browser_preview_url("hub:zstudio/cat.glb", &ctx);
+        assert!(resolved.starts_with("http://127.0.0.1:"));
+        assert!(resolved.contains("zenko_preview=fullscreen"));
+        assert!(resolved.contains("kind=model3d"));
+        assert!(resolved.contains("path=hub%3Azstudio%2Fcat.glb"));
+        assert!(resolved.contains("ext=glb"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     fn test_ctx(tmp: &std::path::Path) -> ToolContext {
         ToolContext {

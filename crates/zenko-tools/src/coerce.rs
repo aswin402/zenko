@@ -277,6 +277,36 @@ fn clamp_optional_read_only_number(val: Value, prop_schema: &Value) -> Value {
     }
 }
 
+const OPTIONAL_NULL_SENTINELS: &[&str] = &["", "none", "null", "nil", "undefined", "n/a"];
+
+fn is_optional_null_sentinel_for_schema(raw: &str, prop_schema: &Value) -> bool {
+    let trimmed = raw.trim();
+    if !OPTIONAL_NULL_SENTINELS
+        .iter()
+        .any(|s| trimmed.eq_ignore_ascii_case(s))
+    {
+        return false;
+    }
+    match schema_primary_type(prop_schema) {
+        // Non-string optional fields (`integer`, `number`, `boolean`, `array`, `object`)
+        // cannot hold `"none"`/`"null"`/`""` — strip so defaults apply instead of failing schema validation.
+        Some("integer" | "number" | "boolean" | "array" | "object") => true,
+        // Enum string fields (e.g. `pty_action: [exec, send, close, list]`) strip null sentinels
+        // strictly when the sentinel is not itself a valid enum variant.
+        Some("string") => prop_schema
+            .get("enum")
+            .and_then(Value::as_array)
+            .is_some_and(|variants| {
+                !variants.is_empty()
+                    && !variants
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|v| v.eq_ignore_ascii_case(trimmed))
+            }),
+        _ => false,
+    }
+}
+
 fn coerce_object(val: Value, schema: &Value, depth: usize, is_read_only: bool) -> Value {
     let map = match val {
         Value::Object(m) => m,
@@ -302,15 +332,19 @@ fn coerce_object(val: Value, schema: &Value, depth: usize, is_read_only: bool) -
     for (raw_key, raw_val) in map {
         let canonical_key = resolve_schema_property_key(&raw_key, props, &existing_keys);
         let is_req = required.contains(canonical_key.as_str());
-        // Strip explicit JSON `null` for optional non-nullable schema fields (common across
-        // models that serialize untouched schema slots as `null`).
-        if raw_val.is_null()
-            && !is_req
-            && props
-                .get(&canonical_key)
-                .is_some_and(|ps| !schema_allows_null(ps))
+        // Strip explicit JSON `null` or string null-sentinels (`"none"`, `"null"`, `""`) for
+        // optional non-nullable schema fields (common across open-weight models).
+        if !is_req
+            && let Some(ps) = props.get(&canonical_key)
         {
-            continue;
+            if raw_val.is_null() && !schema_allows_null(ps) {
+                continue;
+            }
+            if let Some(s) = raw_val.as_str()
+                && is_optional_null_sentinel_for_schema(s, ps)
+            {
+                continue;
+            }
         }
         let coerced = match props.get(&canonical_key) {
             Some(prop_schema) => {
@@ -1643,5 +1677,37 @@ mod tests {
             "array-of-object hint should surface item keys: {err}"
         );
         assert!(err.contains("Example:"), "plan_update example should be included: {err}");
+    }
+
+    #[test]
+    fn optional_null_sentinels_are_stripped_for_non_string_and_enum_params() {
+        let spec = ToolSpec {
+            name: "shell_exec".into(),
+            description: "Run shell command".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "command": { "type": "string" },
+                    "auto_background_after_secs": { "type": "integer" },
+                    "wait_ms": { "type": "integer" },
+                    "pty_action": { "type": "string", "enum": ["exec", "send", "close", "list"] },
+                    "session": { "type": "string" }
+                },
+                "required": ["command"]
+            }),
+            risk: RiskLevel::Safe,
+        };
+        let raw = json!({
+            "command": "echo ok",
+            "auto_background_after_secs": "none",
+            "wait_ms": "null",
+            "pty_action": "none"
+        });
+        let (coerced, changed) = coerce_and_repair_args_tracked(raw, &spec.parameters);
+        assert!(changed);
+        assert!(coerced.get("auto_background_after_secs").is_none());
+        assert!(coerced.get("wait_ms").is_none());
+        assert!(coerced.get("pty_action").is_none());
+        assert!(validate_tool_arguments(&spec, &coerced).is_ok());
     }
 }

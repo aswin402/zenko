@@ -353,18 +353,34 @@ impl Tool for ShellExecTool {
         let os_sandbox_enabled = self.os_sandbox.load(Ordering::Relaxed);
 
         // Persistent PTY terminal routing when `session` or `pty_action` is specified.
+        // Ignore common LLM null-sentinel strings (`"none"`, `"null"`, `"nil"`, `"undefined"`)
+        // so stateless commands never accidentally spawn a persistent PTY named `"none"`.
         let pty_session = args
             .get("session")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|s| !s.is_empty());
+            .filter(|s| {
+                !s.is_empty()
+                    && !matches!(
+                        s.to_ascii_lowercase().as_str(),
+                        "none" | "null" | "nil" | "undefined" | "n/a"
+                    )
+            });
         let pty_action = match args.get("pty_action").and_then(Value::as_str) {
-            Some(raw) => Some(PtyAction::parse(raw).ok_or_else(|| {
-                ZenkoError::Tool(format!(
-                    "Invalid `pty_action` `{raw}`. Valid actions: {}.",
-                    PTY_ACTIONS.join(", ")
-                ))
-            })?),
+            Some(raw) => {
+                let parsed = PtyAction::parse(raw).ok_or_else(|| {
+                    ZenkoError::Tool(format!(
+                        "Invalid `pty_action` `{raw}`. Valid actions: {}.",
+                        PTY_ACTIONS.join(", ")
+                    ))
+                })?;
+                // If an LLM passed `pty_action: "exec"` with `session: "none"` (no real PTY session),
+                // fall through cleanly to stateless command execution when `command` is present.
+                match (parsed, pty_session, args.get("command").and_then(Value::as_str)) {
+                    (PtyAction::Exec, None, Some(_)) => None,
+                    _ => Some(parsed),
+                }
+            }
             None => pty_session.map(|_| PtyAction::Exec),
         };
 

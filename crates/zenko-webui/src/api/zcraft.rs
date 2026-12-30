@@ -1445,6 +1445,300 @@ pub(crate) fn inspect_xlsx_streamed_json(
     }))
 }
 
+const BINARY_MAGIC_SIGNATURES: &[(&[u8], &str)] = &[
+    (b"BLENDER", "Blender Project (.blend)"),
+    (b"glTF", "glTF 2.0 Binary (.glb)"),
+    (b"\x89PNG\r\n\x1a\n", "PNG Image"),
+    (b"\xFF\xD8\xFF", "JPEG Image"),
+    (b"GIF87a", "GIF Image"),
+    (b"GIF89a", "GIF Image"),
+    (b"PK\x03\x04", "ZIP / OPC Archive"),
+    (b"SQLite format 3\0", "SQLite Database"),
+    (b"\x00asm", "WebAssembly Binary"),
+    (b"\x7fELF", "ELF Executable / Library"),
+    (b"\x1f\x8b", "Gzip Compressed Binary"),
+    (b"\x28\xb5\x2f\xfd", "Zstandard Compressed Binary"),
+    (b"%PDF-", "PDF Document"),
+];
+
+/// Deterministic zero-regex binary payload detector (checks magic header table + NUL/control ratio).
+pub(crate) fn detect_binary_payload(bytes: &[u8], ext: &str) -> Option<&'static str> {
+    if bytes.is_empty() {
+        return None;
+    }
+    if ext.starts_with("blend") {
+        if bytes.starts_with(b"BLENDER") {
+            return Some("Blender Project (.blend)");
+        }
+        if bytes.starts_with(b"\x1f\x8b") {
+            return Some("Blender Project (Gzip Compressed .blend)");
+        }
+        if bytes.starts_with(b"\x28\xb5\x2f\xfd") {
+            return Some("Blender Project (Zstd Compressed .blend)");
+        }
+    }
+    for &(magic, label) in BINARY_MAGIC_SIGNATURES {
+        if bytes.starts_with(magic) {
+            return Some(label);
+        }
+    }
+    let sample = &bytes[..bytes.len().min(8192)];
+    let mut ctrl_count = 0usize;
+    for &b in sample {
+        if b == 0 {
+            return Some("Binary File");
+        }
+        if b < 0x20 && !matches!(b, b'\n' | b'\r' | b'\t' | 0x0c) {
+            ctrl_count += 1;
+        }
+    }
+    match ctrl_count * 100 > sample.len() * 15 {
+        true => Some("Binary File"),
+        false => None,
+    }
+}
+
+/// Pure-Rust zero-dependency Blender `.blend` header & DNA block metadata inspector.
+/// Supports Blender 2.x/3.x/4.x (12-byte header) and Blender 5.0 (17-byte header), plus detects
+/// gzip/zstd compressed `.blend` archives cleanly with bounded block traversal and zero panics.
+fn inspect_blend_bytes(bytes: &[u8], companion_3d_path: Option<String>) -> Value {
+    if bytes.starts_with(b"\x1f\x8b") || bytes.starts_with(b"\x28\xb5\x2f\xfd") {
+        let compression = match bytes.starts_with(b"\x1f\x8b") {
+            true => "gzip",
+            false => "zstd",
+        };
+        return json!({
+            "version": Value::Null,
+            "pointer_bits": Value::Null,
+            "endian": Value::Null,
+            "compressed": compression,
+            "total_blocks": 0,
+            "counts": {},
+            "scenes": [],
+            "objects": [],
+            "meshes": [],
+            "materials": [],
+            "images": [],
+            "actions": [],
+            "companion_3d_path": companion_3d_path,
+        });
+    }
+
+    if bytes.len() < 12 || !bytes.starts_with(b"BLENDER") {
+        return json!({
+            "version": Value::Null,
+            "pointer_bits": Value::Null,
+            "endian": Value::Null,
+            "compressed": Value::Null,
+            "total_blocks": 0,
+            "counts": {},
+            "scenes": [],
+            "objects": [],
+            "meshes": [],
+            "materials": [],
+            "images": [],
+            "actions": [],
+            "companion_3d_path": companion_3d_path,
+        });
+    }
+
+    // Standard 12-byte header: `BLENDER` + (`_` 32-bit | `-` 64-bit) + (`v` LE | `V` BE) + `405`
+    // Blender 5.0 17-byte header: `BLENDER17-01v0500`
+    let (ptr_bits, little_endian, version_str, mut pos, bhead_ver5) =
+        if bytes.len() >= 17 && bytes[7].is_ascii_digit() && bytes[8].is_ascii_digit() {
+            let le = bytes[12] == b'v';
+            let ver_raw = std::str::from_utf8(&bytes[13..17]).unwrap_or("5000");
+            let formatted = match ver_raw.len() == 4 {
+                true => format!(
+                    "{}.{}",
+                    ver_raw[..2].trim_start_matches('0'),
+                    &ver_raw[2..4]
+                ),
+                false => ver_raw.to_string(),
+            };
+            (64u8, le, formatted, 17usize, true)
+        } else {
+            let bits = match bytes[7] {
+                b'-' => 64u8,
+                _ => 32u8,
+            };
+            let le = bytes[8] != b'V';
+            let ver_raw = std::str::from_utf8(&bytes[9..12]).unwrap_or("000");
+            let formatted = match ver_raw.len() == 3 {
+                true => format!("{}.{}", &ver_raw[..1], &ver_raw[1..3]),
+                false => ver_raw.to_string(),
+            };
+            (bits, le, formatted, 12usize, false)
+        };
+
+    let read_u32 = |slice: &[u8]| -> u32 {
+        let arr: [u8; 4] = [slice[0], slice[1], slice[2], slice[3]];
+        match little_endian {
+            true => u32::from_le_bytes(arr),
+            false => u32::from_be_bytes(arr),
+        }
+    };
+    let read_u64 = |slice: &[u8]| -> u64 {
+        let arr: [u8; 8] = [
+            slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
+        ];
+        match little_endian {
+            true => u64::from_le_bytes(arr),
+            false => u64::from_be_bytes(arr),
+        }
+    };
+
+    let header_len: usize = match (bhead_ver5, ptr_bits) {
+        (true, _) => 32,
+        (false, 64) => 24,
+        (false, _) => 20,
+    };
+
+    const MAX_BLEND_BLOCKS: usize = 250_000;
+    const MAX_NAMES_PER_GROUP: usize = 64;
+
+    let mut total_blocks = 0usize;
+    let mut scenes: Vec<String> = Vec::new();
+    let mut objects: Vec<String> = Vec::new();
+    let mut meshes: Vec<String> = Vec::new();
+    let mut materials: Vec<String> = Vec::new();
+    let mut images: Vec<String> = Vec::new();
+    let mut actions: Vec<String> = Vec::new();
+    let mut cameras = 0usize;
+    let mut lights = 0usize;
+    let mut collections = 0usize;
+    let mut count_ob = 0usize;
+    let mut count_me = 0usize;
+    let mut count_ma = 0usize;
+    let mut count_sc = 0usize;
+    let mut count_im = 0usize;
+    let mut count_ac = 0usize;
+
+    let extract_id_name = |payload: &[u8], code2: [u8; 2]| -> Option<String> {
+        let window = &payload[..payload.len().min(160)];
+        let start = window.windows(2).position(|w| w == code2)?;
+        let rest = &window[start + 2..];
+        let nul = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
+        let raw_name = std::str::from_utf8(&rest[..nul]).ok()?.trim();
+        if raw_name.is_empty() || raw_name.chars().any(|c| c.is_control()) {
+            return None;
+        }
+        Some(raw_name.to_string())
+    };
+
+    while pos + header_len <= bytes.len() && total_blocks < MAX_BLEND_BLOCKS {
+        let code_raw = &bytes[pos..pos + 4];
+        let size: usize = match bhead_ver5 {
+            true => read_u64(&bytes[pos + 16..pos + 24]) as usize,
+            false => read_u32(&bytes[pos + 4..pos + 8]) as usize,
+        };
+        let payload_start = pos + header_len;
+        let Some(payload_end) = payload_start.checked_add(size) else {
+            break;
+        };
+        if payload_end > bytes.len() {
+            break;
+        }
+        total_blocks += 1;
+        if code_raw == b"ENDB" {
+            break;
+        }
+        let payload = &bytes[payload_start..payload_end];
+        let push_name = |dst: &mut Vec<String>, code2: [u8; 2]| {
+            if dst.len() < MAX_NAMES_PER_GROUP
+                && let Some(name) = extract_id_name(payload, code2)
+                && !dst.contains(&name)
+            {
+                dst.push(name);
+            }
+        };
+        match (code_raw[0], code_raw[1]) {
+            (b'S', b'C') => {
+                count_sc += 1;
+                push_name(&mut scenes, [b'S', b'C']);
+            }
+            (b'O', b'B') => {
+                count_ob += 1;
+                push_name(&mut objects, [b'O', b'B']);
+            }
+            (b'M', b'E') => {
+                count_me += 1;
+                push_name(&mut meshes, [b'M', b'E']);
+            }
+            (b'M', b'A') => {
+                count_ma += 1;
+                push_name(&mut materials, [b'M', b'A']);
+            }
+            (b'I', b'M') => {
+                count_im += 1;
+                push_name(&mut images, [b'I', b'M']);
+            }
+            (b'A', b'C') => {
+                count_ac += 1;
+                push_name(&mut actions, [b'A', b'C']);
+            }
+            (b'C', b'A') => cameras += 1,
+            (b'L', b'A') => lights += 1,
+            (b'G', b'R') => collections += 1,
+            _ => {}
+        }
+        pos = payload_end;
+    }
+
+    json!({
+        "version": version_str,
+        "pointer_bits": ptr_bits,
+        "endian": match little_endian { true => "little", false => "big" },
+        "compressed": Value::Null,
+        "total_blocks": total_blocks,
+        "counts": {
+            "scenes": count_sc,
+            "objects": count_ob,
+            "meshes": count_me,
+            "materials": count_ma,
+            "images": count_im,
+            "actions": count_ac,
+            "cameras": cameras,
+            "lights": lights,
+            "collections": collections,
+        },
+        "scenes": scenes,
+        "objects": objects,
+        "meshes": meshes,
+        "materials": materials,
+        "images": images,
+        "actions": actions,
+        "companion_3d_path": companion_3d_path,
+    })
+}
+
+/// Checks if a `.blend` file has a renderable sibling 3D mesh (`.glb`, `.gltf`, `.obj`, `.stl`, `.3mf`)
+/// right next to it in the same directory so preview tabs can render interactive 3D immediately.
+fn find_companion_3d_preview_path(
+    resolved_path: &std::path::Path,
+    raw_query_path: &str,
+) -> Option<String> {
+    let stem = resolved_path.file_stem()?.to_str()?;
+    let parent = resolved_path.parent()?;
+    const COMPANION_EXTS: &[&str] = &["glb", "gltf", "obj", "stl", "3mf"];
+    let clean_query = raw_query_path.trim().trim_end_matches('/');
+    let query_prefix = match clean_query.rfind('/') {
+        Some(idx) => &clean_query[..=idx],
+        None => match clean_query.rfind(':') {
+            Some(idx) => &clean_query[..=idx],
+            None => "",
+        },
+    };
+    for ext in COMPANION_EXTS {
+        let candidate_name = format!("{stem}.{ext}");
+        let candidate = parent.join(&candidate_name);
+        if candidate.is_file() {
+            return Some(format!("{query_prefix}{candidate_name}"));
+        }
+    }
+    None
+}
+
 /// `GET /api/zcraft/inspect?path=<path>&sheet=<optional>&range=<optional>`
 /// Returns rich document metadata, page/sheet/slide count, live extracted Markdown snippet,
 /// and targeted formatted Excel ranges for the WebUI ZCraft Document Workbench.
@@ -1463,6 +1757,10 @@ pub async fn api_zcraft_inspect(
     let byte_len = raw_bytes.len();
     let bytes = Arc::new(raw_bytes);
     let ext = ext_lower(&path);
+    let companion_3d_path = match ext.starts_with("blend") {
+        true => find_companion_3d_preview_path(&path, &q.path),
+        false => None,
+    };
     let requested_sheet = q.sheet.clone();
     let requested_range = q.range.clone();
     let range_only = q.range_only.unwrap_or(false);
@@ -1508,6 +1806,26 @@ pub async fn api_zcraft_inspect(
                 "format": "xlsx",
                 "active_sheet": active_sheet,
                 "range_slice": range_slice,
+            }));
+        }
+
+        if ext.starts_with("blend") {
+            let blend_info = inspect_blend_bytes(&bytes, companion_3d_path);
+            let bin_label = detect_binary_payload(&bytes, &ext).unwrap_or("Blender Project (.blend)");
+            return Ok(json!({
+                "format": "blend",
+                "file_name": file_name,
+                "bytes": byte_len,
+                "page_count": 1,
+                "can_preview": false,
+                "is_binary": true,
+                "binary_label": bin_label,
+                "blend_info": blend_info,
+                "title": file_name,
+                "author": Value::Null,
+                "markdown": "",
+                "markdown_truncated": false,
+                "details": {},
             }));
         }
 
@@ -1622,6 +1940,24 @@ pub async fn api_zcraft_inspect(
                 }))
             }
             other => {
+                if markdown.is_empty()
+                    && let Some(binary_label) = detect_binary_payload(&bytes, other)
+                {
+                    return Ok(json!({
+                        "format": other,
+                        "file_name": file_name,
+                        "bytes": byte_len,
+                        "page_count": 1,
+                        "can_preview": false,
+                        "is_binary": true,
+                        "binary_label": binary_label,
+                        "title": file_name,
+                        "author": Value::Null,
+                        "markdown": "",
+                        "markdown_truncated": false,
+                        "details": {},
+                    }));
+                }
                 let text_body = if !markdown.is_empty() {
                     markdown
                 } else {
@@ -1636,6 +1972,7 @@ pub async fn api_zcraft_inspect(
                     "bytes": byte_len,
                     "page_count": 1,
                     "can_preview": false,
+                    "is_binary": false,
                     "title": md_res.as_ref().and_then(|m| m.title.clone()),
                     "author": Value::Null,
                     "markdown": text_body,
@@ -2825,5 +3162,48 @@ mod range_tests {
         assert!(stream.next().await.is_none(), "2nd poll past EOF must be None");
 
         let _ = tokio::fs::remove_file(&tmp).await;
+    }
+
+    #[test]
+    fn blend_inspector_parses_header_and_id_blocks_without_binary_garbage() {
+        use serde_json::json;
+        // Synthetic Blender 4.05 64-bit little-endian file with SC, OB, ME, MA, ENDB blocks
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"BLENDER-v405");
+        let push_block = |buf: &mut Vec<u8>, code: &[u8; 4], id_prefix: Option<&[u8; 2]>, name: &str| {
+            let mut payload = vec![0u8; 64];
+            if let Some(pref) = id_prefix {
+                payload[32..34].copy_from_slice(pref);
+                let nb = name.as_bytes();
+                payload[34..34 + nb.len()].copy_from_slice(nb);
+            }
+            buf.extend_from_slice(code);
+            buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            buf.extend_from_slice(&0u64.to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(&1u32.to_le_bytes());
+            buf.extend_from_slice(&payload);
+        };
+        push_block(&mut raw, b"SC\0\0", Some(b"SC"), "Scene");
+        push_block(&mut raw, b"OB\0\0", Some(b"OB"), "TabbyHead");
+        push_block(&mut raw, b"ME\0\0", Some(b"ME"), "TabbyHeadMesh");
+        push_block(&mut raw, b"MA\0\0", Some(b"MA"), "AshTabbyCoat");
+        push_block(&mut raw, b"ENDB", None, "");
+
+        assert_eq!(
+            super::detect_binary_payload(&raw, "blend"),
+            Some("Blender Project (.blend)")
+        );
+        let info = super::inspect_blend_bytes(&raw, Some("hub:zstudio/cat.glb".into()));
+        assert_eq!(info["version"], json!("4.05"));
+        assert_eq!(info["pointer_bits"], json!(64));
+        assert_eq!(info["endian"], json!("little"));
+        assert_eq!(info["counts"]["objects"], json!(1));
+        assert_eq!(info["counts"]["meshes"], json!(1));
+        assert_eq!(info["counts"]["materials"], json!(1));
+        assert_eq!(info["objects"], json!(["TabbyHead"]));
+        assert_eq!(info["meshes"], json!(["TabbyHeadMesh"]));
+        assert_eq!(info["materials"], json!(["AshTabbyCoat"]));
+        assert_eq!(info["companion_3d_path"], json!("hub:zstudio/cat.glb"));
     }
 }

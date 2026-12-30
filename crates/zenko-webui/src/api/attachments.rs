@@ -587,6 +587,10 @@ pub struct ClipboardReadReq {
     pub max_items: Option<usize>,
     #[serde(default)]
     pub uri_hints: Vec<String>,
+    #[serde(default)]
+    pub path_hints: Vec<String>,
+    #[serde(default)]
+    pub allow_text_fallback: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -608,7 +612,16 @@ pub struct ClipboardAttachmentPayload {
 struct ClipboardReadOutcome {
     items: Vec<ClipboardAttachmentPayload>,
     rejected: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fallback_text: Option<String>,
 }
+
+const CLIPBOARD_TEXT_MIMES: &[&str] = &[
+    "text/plain;charset=utf-8",
+    "UTF8_STRING",
+    "text/plain",
+];
+const CLIPBOARD_TEXT_FALLBACK_MAX_BYTES: usize = 64 * 1024;
 
 struct ClipboardBackend {
     program: &'static str,
@@ -696,6 +709,35 @@ fn decode_percent_uri_path(raw: &str) -> Option<PathBuf> {
     }
 }
 
+fn decode_local_path_hint(raw: &str) -> Option<PathBuf> {
+    let mut trimmed = raw.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('\'') && trimmed.ends_with('\''))
+            || (trimmed.starts_with('"') && trimmed.ends_with('"')))
+    {
+        trimmed = trimmed[1..trimmed.len() - 1].trim();
+    }
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(uri_path) = decode_percent_uri_path(trimmed) {
+        return Some(uri_path);
+    }
+    if let Some(rel) = trimmed.strip_prefix("~/") {
+        let home = std::env::var_os("HOME").map(PathBuf::from)?;
+        let candidate = home.join(rel);
+        return match candidate.is_absolute() {
+            true => Some(candidate),
+            false => None,
+        };
+    }
+    let path = PathBuf::from(trimmed);
+    match path.is_absolute() {
+        true => Some(path),
+        false => None,
+    }
+}
+
 fn parse_clipboard_uri_payload(raw_bytes: &[u8]) -> Vec<PathBuf> {
     let text = String::from_utf8_lossy(raw_bytes);
     let mut out = Vec::new();
@@ -707,7 +749,7 @@ fn parse_clipboard_uri_payload(raw_bytes: &[u8]) -> Vec<PathBuf> {
         {
             continue;
         }
-        if let Some(path) = decode_percent_uri_path(trimmed)
+        if let Some(path) = decode_local_path_hint(trimmed)
             && !out.contains(&path)
         {
             out.push(path);
@@ -822,7 +864,10 @@ async fn run_clipboard_cmd(program: &str, args: &[&str]) -> Option<Vec<u8>> {
     }
 }
 
-async fn read_native_clipboard_attachments(max_items: usize) -> ClipboardReadOutcome {
+async fn read_native_clipboard_attachments(
+    max_items: usize,
+    allow_text_fallback: bool,
+) -> ClipboardReadOutcome {
     let backends: [&ClipboardBackend; 2] = match std::env::var_os("WAYLAND_DISPLAY").is_some() {
         true => [&WAYLAND_CLIPBOARD_BACKEND, &X11_CLIPBOARD_BACKEND],
         false => [&X11_CLIPBOARD_BACKEND, &WAYLAND_CLIPBOARD_BACKEND],
@@ -872,6 +917,7 @@ async fn read_native_clipboard_attachments(max_items: usize) -> ClipboardReadOut
                                 "Pasted image exceeds {} MB limit.",
                                 COMPOSER_MAX_FILE_BYTES / (1024 * 1024)
                             )],
+                            fallback_text: None,
                         };
                     }
                     let data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
@@ -889,7 +935,42 @@ async fn read_native_clipboard_attachments(max_items: usize) -> ClipboardReadOut
                             source: "paste",
                         }],
                         rejected: Vec::new(),
+                        fallback_text: None,
                     };
+                }
+            }
+        }
+
+        // 3. When WebKitGTK reports empty `clipboardData` on a plain-text copy, check whether
+        //    the clipboard's text target is actually local file path(s) (attach them!) or normal text.
+        if allow_text_fallback {
+            for text_mime in CLIPBOARD_TEXT_MIMES {
+                if targets.iter().any(|t| t.eq_ignore_ascii_case(text_mime)) {
+                    let mut args: Vec<&str> = backend.read_prefix.to_vec();
+                    args.push(text_mime);
+                    if let Some(raw) = run_clipboard_cmd(backend.program, &args).await {
+                        let paths = parse_clipboard_uri_payload(&raw);
+                        if !paths.is_empty() {
+                            let outcome = tokio::task::spawn_blocking(move || {
+                                read_local_files_to_clipboard_payloads(&paths, max_items)
+                            })
+                            .await
+                            .unwrap_or_default();
+                            if !outcome.items.is_empty() || !outcome.rejected.is_empty() {
+                                return outcome;
+                            }
+                        }
+                        let capped = &raw[..raw.len().min(CLIPBOARD_TEXT_FALLBACK_MAX_BYTES)];
+                        if let Ok(text) = std::str::from_utf8(capped)
+                            && !text.is_empty()
+                        {
+                            return ClipboardReadOutcome {
+                                items: Vec::new(),
+                                rejected: Vec::new(),
+                                fallback_text: Some(text.to_string()),
+                            };
+                        }
+                    }
                 }
             }
         }
@@ -917,12 +998,15 @@ pub async fn api_read_clipboard_attachments(
         .unwrap_or(COMPOSER_MAX_ATTACHMENTS)
         .clamp(1, COMPOSER_MAX_ATTACHMENTS);
 
-    // Priority 1: If the WebView already supplied `file://` URI hints from `text/uri-list`, read them directly.
-    let hinted_paths: Vec<PathBuf> = req
-        .uri_hints
-        .iter()
-        .filter_map(|u| decode_percent_uri_path(u))
-        .collect();
+    // Priority 1: If the WebView supplied `file://` URI or local path hints, resolve existing files directly.
+    let mut hinted_paths: Vec<PathBuf> = Vec::new();
+    for raw in req.uri_hints.iter().chain(req.path_hints.iter()) {
+        if let Some(p) = decode_local_path_hint(raw)
+            && !hinted_paths.contains(&p)
+        {
+            hinted_paths.push(p);
+        }
+    }
     if !hinted_paths.is_empty() {
         let outcome = tokio::task::spawn_blocking(move || {
             read_local_files_to_clipboard_payloads(&hinted_paths, max_items)
@@ -935,7 +1019,7 @@ pub async fn api_read_clipboard_attachments(
     }
 
     // Priority 2: Read native OS clipboard (Wayland `wl-paste` / X11 `xclip`) for copied files or screenshots.
-    let outcome = read_native_clipboard_attachments(max_items).await;
+    let outcome = read_native_clipboard_attachments(max_items, req.allow_text_fallback).await;
     Json(outcome).into_response()
 }
 
@@ -1038,6 +1122,14 @@ mod tests {
         let parsed = parse_clipboard_uri_payload(gnome_payload.as_bytes());
         assert_eq!(parsed, vec![pdf.clone(), png.clone(), rs.clone()]);
         assert!(decode_percent_uri_path("https://example.com/a.pdf").is_none());
+        assert_eq!(
+            decode_local_path_hint(&format!("'{}'", pdf.display())),
+            Some(pdf.clone())
+        );
+        assert_eq!(
+            decode_local_path_hint(&format!("\"{}\"", png.display())),
+            Some(png.clone())
+        );
 
         let outcome = read_local_files_to_clipboard_payloads(&parsed, 8);
         assert!(outcome.rejected.is_empty());

@@ -130,15 +130,71 @@ interface InspectSlideSummary {
   notes?: string | null
 }
 
+interface BlendInspectCounts {
+  scenes?: number
+  objects?: number
+  meshes?: number
+  materials?: number
+  images?: number
+  actions?: number
+  cameras?: number
+  lights?: number
+  collections?: number
+}
+
+interface BlendInspectInfo {
+  version?: string | null
+  pointer_bits?: number | null
+  endian?: string | null
+  compressed?: string | null
+  total_blocks?: number
+  counts?: BlendInspectCounts
+  scenes?: string[]
+  objects?: string[]
+  meshes?: string[]
+  materials?: string[]
+  images?: string[]
+  actions?: string[]
+  companion_3d_path?: string | null
+}
+
 interface InspectSnapshot {
+  format?: string
+  file_name?: string
+  bytes?: number
   page_count?: number
   markdown?: string
   markdown_truncated?: boolean
   can_preview?: boolean
+  is_binary?: boolean
+  binary_label?: string
+  blend_info?: BlendInspectInfo | null
   sheets?: InspectSheetSummary[]
   active_sheet?: string | null
   range_slice?: InspectRangeSlice | null
   slides?: InspectSlideSummary[]
+}
+
+/** Deterministic zero-regex check detecting leaked binary control bytes or replacement characters. */
+function looksLikeBinaryText(raw: string): boolean {
+  if (!raw) return false
+  const sampleLen = Math.min(raw.length, 4096)
+  let bad = 0
+  for (let i = 0; i < sampleLen; i++) {
+    const code = raw.charCodeAt(i)
+    if (code === 0) return true
+    if (code === 0xfffd || (code < 0x20 && code !== 9 && code !== 10 && code !== 13 && code !== 12)) {
+      bad++
+    }
+  }
+  return bad * 100 > sampleLen * 8
+}
+
+function formatHumanBytes(bytes?: number | null): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '—'
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${bytes} B`
 }
 
 interface QuickOpenFileEntry {
@@ -688,6 +744,7 @@ export function GlobalPreviewSidebar({
   const [websiteDraftUrl, setWebsiteDraftUrl] = useState('')
   const [iframeReloadKey, setIframeReloadKey] = useState(0)
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null)
+  const [blendViewMode, setBlendViewMode] = useState<'3d' | 'scene'>('3d')
 
   const menuRef = useRef<HTMLDivElement>(null)
   const newTabRef = useRef<HTMLDivElement>(null)
@@ -756,6 +813,7 @@ export function GlobalPreviewSidebar({
   useEffect(() => {
     if (!target) return
     setViewMode('preview')
+    setBlendViewMode('3d')
     setSheetPrintMode(false)
     setShowSlideNotes(false)
     setActiveSheet(null)
@@ -1173,7 +1231,9 @@ export function GlobalPreviewSidebar({
     target.kind !== 'video' &&
     target.kind !== 'audio' &&
     target.kind !== 'model3d' &&
-    target.kind !== 'launcher'
+    target.kind !== 'launcher' &&
+    !inspectData?.is_binary &&
+    !target.ext.startsWith('blend')
   const desktopWidth = expanded ? '100%' : PREVIEW_WIDTH_DESKTOP[previewConfig.widthPreset]
   const effectiveAnimStyle: PreviewAnimationStyle = reducedMotion
     ? 'instant'
@@ -1594,6 +1654,41 @@ export function GlobalPreviewSidebar({
           />
         )
       }
+      if (!contentLoading && textPayload && looksLikeBinaryText(textPayload)) {
+        return (
+          <div className="mx-auto flex w-full max-w-lg flex-col items-center gap-4 px-6 py-12 text-center">
+            <ZCraftFileIcon ext={target.ext} iconStyle={iconStyle} size="md" />
+            <div>
+              <div className="text-sm font-medium text-[var(--fg)]">{target.title}</div>
+              <div className="mt-1 font-mono text-[11px] text-[var(--muted)]">
+                Binary file · {formatHumanBytes(fileMeta?.bytes ?? target.bytes)} · cannot be rendered as plain text
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {canOpenLocal ? (
+                <button
+                  type="button"
+                  onClick={(e) => void handleLocalOpen('file', e)}
+                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-medium text-[var(--primary-fg)] transition-opacity hover:opacity-90"
+                >
+                  <ExternalLink className="size-3.5" />
+                  <span>Open Locally</span>
+                </button>
+              ) : null}
+              {downloadUrl ? (
+                <a
+                  href={downloadUrl}
+                  download={target.title}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 text-xs font-medium text-[var(--fg)] transition-colors hover:border-[var(--accent)]/60"
+                >
+                  <Download className="size-3.5 text-[var(--muted)]" />
+                  <span>Download</span>
+                </a>
+              ) : null}
+            </div>
+          </div>
+        )
+      }
       return (
         <div className="mx-auto w-full max-w-3xl px-5 py-5">
           {contentLoading && !textPayload ? (
@@ -1606,6 +1701,236 @@ export function GlobalPreviewSidebar({
               {textPayload || 'Empty file.'}
             </pre>
           )}
+        </div>
+      )
+    }
+
+    // Pure-Rust Blender `.blend` Inspector + Companion Live WebGL2 3D Preview (zero raw binary dump!)
+    if (inspectData?.blend_info) {
+      const bi = inspectData.blend_info
+      const counts = bi.counts ?? {}
+      const companionPath = bi.companion_3d_path || null
+      const companionExt = companionPath ? extFromPath(companionPath) : 'glb'
+      const companionUrl = companionPath ? buildZCraftInlineMediaUrl(companionPath) : null
+      const showLive3d = Boolean(companionUrl && blendViewMode === '3d')
+      const versionLabel = bi.version
+        ? `Blender ${bi.version}`
+        : bi.compressed
+          ? `Blender (${bi.compressed})`
+          : 'Blender Project'
+      const statCards: Array<{ label: string; value: number }> = [
+        { label: 'Objects', value: counts.objects ?? 0 },
+        { label: 'Meshes', value: counts.meshes ?? 0 },
+        { label: 'Materials', value: counts.materials ?? 0 },
+        { label: 'Textures', value: counts.images ?? 0 },
+        { label: 'Actions', value: counts.actions ?? 0 },
+        { label: 'Cameras', value: counts.cameras ?? 0 },
+      ]
+      const inventorySections: Array<{ label: string; items: string[] }> = [
+        { label: 'Meshes', items: bi.meshes ?? [] },
+        { label: 'Materials', items: bi.materials ?? [] },
+        { label: 'Packed Textures', items: bi.images ?? [] },
+        { label: 'Objects', items: bi.objects ?? [] },
+        { label: 'Actions', items: bi.actions ?? [] },
+      ].filter((sec) => sec.items.length > 0)
+
+      if (showLive3d && companionUrl) {
+        return (
+          <div className="flex h-full flex-col">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--surface)]/75 px-3 py-1.5 text-[11px]">
+              <div className="flex min-w-0 items-center gap-2 truncate text-[var(--muted)]">
+                <span className="rounded border border-[var(--accent)]/40 bg-[var(--accent)]/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--accent)]">
+                  {versionLabel}
+                </span>
+                <span className="truncate font-mono">
+                  {counts.meshes ?? 0} meshes · {counts.materials ?? 0} mats · {formatHumanBytes(inspectData.bytes ?? fileMeta?.bytes ?? target.bytes)}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setBlendViewMode('scene')}
+                  className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 font-mono text-[10.5px] text-[var(--fg)] transition-colors hover:border-[var(--accent)]/60"
+                >
+                  <Layers className="size-3 text-[var(--muted)]" />
+                  <span>Scene Data</span>
+                </button>
+              </div>
+            </div>
+            <div className="min-h-0 flex-1">
+              <ZenkoModel3DViewer
+                key={companionUrl}
+                src={companionUrl}
+                ext={companionExt}
+                title={target.title}
+                onOpenResultPath={
+                  !inlinePreview ? (hubPath) => ctx.openItem(createFilePreviewItem(hubPath)) : undefined
+                }
+                onOpenFullscreenBrowser={
+                  !inlinePreview && companionPath
+                    ? () =>
+                        void handleOpenFullscreenInZenkoBrowser(
+                          buildFullscreenPreviewUrl({
+                            kind: 'model3d',
+                            path: companionPath,
+                            title: target.title,
+                            ext: companionExt,
+                          }) ?? undefined,
+                        )
+                    : undefined
+                }
+              />
+            </div>
+          </div>
+        )
+      }
+
+      return (
+        <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 px-5 py-5">
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)]/75 p-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <ZCraftFileIcon ext={target.ext} iconStyle={iconStyle} size="md" />
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-semibold text-[var(--fg)]">{target.title}</span>
+                    <span className="rounded border border-[var(--accent)]/40 bg-[var(--accent)]/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--accent)]">
+                      {versionLabel}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] text-[var(--muted)]">
+                    {formatHumanBytes(inspectData.bytes ?? fileMeta?.bytes ?? target.bytes)}
+                    {bi.pointer_bits ? ` · ${bi.pointer_bits}-bit ${bi.endian === 'big' ? 'BE' : 'LE'}` : ''}
+                    {bi.total_blocks ? ` · ${bi.total_blocks.toLocaleString()} DNA blocks` : ''}
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {companionPath ? (
+                  <button
+                    type="button"
+                    onClick={() => setBlendViewMode('3d')}
+                    className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent)] px-2.5 text-[11.5px] font-medium text-[var(--primary-fg)] transition-opacity hover:opacity-90"
+                  >
+                    <Box className="size-3.5" />
+                    <span>3D Preview</span>
+                  </button>
+                ) : null}
+                {canOpenLocal ? (
+                  <button
+                    type="button"
+                    onClick={(e) => void handleLocalOpen('file', e)}
+                    className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 text-[11.5px] font-medium text-[var(--fg)] transition-colors hover:border-[var(--accent)]/60"
+                  >
+                    <ExternalLink className="size-3.5 text-[var(--muted)]" />
+                    <span>Open in Blender</span>
+                  </button>
+                ) : null}
+                {downloadUrl ? (
+                  <a
+                    href={downloadUrl}
+                    download={target.title}
+                    className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 text-[11.5px] font-medium text-[var(--fg)] transition-colors hover:border-[var(--accent)]/60"
+                  >
+                    <Download className="size-3.5 text-[var(--muted)]" />
+                    <span>Download</span>
+                  </a>
+                ) : null}
+              </div>
+            </div>
+
+            {bi.total_blocks ? (
+              <div className="mt-4 grid grid-cols-3 gap-2 sm:grid-cols-6">
+                {statCards.map((st) => (
+                  <div
+                    key={st.label}
+                    className="rounded-lg border border-[var(--border)]/70 bg-[var(--bg)]/60 px-2.5 py-2 text-center"
+                  >
+                    <div className="font-mono text-sm font-semibold tabular-nums text-[var(--fg)]">
+                      {st.value}
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-[var(--muted)]">{st.label}</div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="mt-3 rounded-lg border border-[var(--border)]/60 bg-[var(--bg)]/50 px-3 py-2 text-xs text-[var(--muted)]">
+                Compressed Blender project file — open in Blender locally or download to edit.
+              </div>
+            )}
+          </div>
+
+          {inventorySections.map((sec) => (
+            <div
+              key={sec.label}
+              className="rounded-xl border border-[var(--border)] bg-[var(--surface)]/55 p-3.5"
+            >
+              <div className="mb-2 flex items-center justify-between">
+                <span className="font-mono text-[11px] font-medium uppercase tracking-wider text-[var(--muted)]">
+                  {sec.label}
+                </span>
+                <span className="font-mono text-[10.5px] text-[var(--muted)]">
+                  {sec.items.length}
+                </span>
+              </div>
+              <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">
+                {sec.items.map((name) => (
+                  <span
+                    key={name}
+                    className="rounded-md border border-[var(--border)]/75 bg-[var(--bg)]/75 px-2 py-0.5 font-mono text-[11px] text-[var(--fg)]"
+                  >
+                    {name}
+                  </span>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )
+    }
+
+    // Generic Binary Asset Card (never dump garbled binary bytes!)
+    if (inspectData?.is_binary) {
+      return (
+        <div className="mx-auto flex w-full max-w-lg flex-col items-center gap-4 px-6 py-12 text-center">
+          <ZCraftFileIcon ext={target.ext} iconStyle={iconStyle} size="md" />
+          <div>
+            <div className="text-sm font-semibold text-[var(--fg)]">{target.title}</div>
+            <div className="mt-1 font-mono text-[11px] text-[var(--muted)]">
+              {inspectData.binary_label || 'Binary File'} · {formatHumanBytes(inspectData.bytes ?? fileMeta?.bytes ?? target.bytes)}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {canOpenLocal ? (
+              <button
+                type="button"
+                onClick={(e) => void handleLocalOpen('file', e)}
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-medium text-[var(--primary-fg)] transition-opacity hover:opacity-90"
+              >
+                <ExternalLink className="size-3.5" />
+                <span>Open Locally</span>
+              </button>
+            ) : null}
+            {downloadUrl ? (
+              <a
+                href={downloadUrl}
+                download={target.title}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 text-xs font-medium text-[var(--fg)] transition-colors hover:border-[var(--accent)]/60"
+              >
+                <Download className="size-3.5 text-[var(--muted)]" />
+                <span>Download</span>
+              </a>
+            ) : null}
+          </div>
+        </div>
+      )
+    }
+
+    if (contentLoading && target.kind === 'document' && !canRasterPreview) {
+      return (
+        <div className="flex items-center justify-center gap-2 py-12 text-xs text-[var(--muted)]">
+          <Loader2 className="size-4 animate-spin text-[var(--accent)]" />
+          <span>Inspecting {target.title}…</span>
         </div>
       )
     }

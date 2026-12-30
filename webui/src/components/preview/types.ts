@@ -177,11 +177,26 @@ const DOCUMENT_EXTS: ReadonlySet<string> = new Set([
   'rtf',
   'epub',
   'zip',
+  'blend',
+  'blend1',
+  'blend2',
+  'wasm',
+  'bin',
+  'tar',
+  'gz',
+  'zst',
+  'db',
+  'sqlite',
+  'sqlite3',
 ])
 const IMAGE_EXTS: ReadonlySet<string> = new Set(['png', 'jpg', 'jpeg', 'webp', 'svg', 'gif', 'apng'])
 const VIDEO_EXTS: ReadonlySet<string> = new Set(['mp4', 'm4v', 'webm', 'mov', 'mkv'])
 const AUDIO_EXTS: ReadonlySet<string> = new Set(['wav', 'mp3', 'ogg', 'opus', 'flac', 'm4a', 'aac'])
 const MODEL3D_EXTS: ReadonlySet<string> = new Set(['glb', 'gltf', 'obj', 'stl', '3mf'])
+const MODEL3D_LAUNCHER_EXTS: ReadonlySet<string> = new Set([
+  ...MODEL3D_EXTS,
+  'blend',
+])
 const MEDIA_EXTS: ReadonlySet<string> = new Set([...IMAGE_EXTS, ...VIDEO_EXTS, ...AUDIO_EXTS])
 const CODE_AND_MD_EXTS: ReadonlySet<string> = new Set([
   'md',
@@ -216,10 +231,10 @@ export const PREVIEW_CATEGORY_REGISTRY: readonly PreviewCategoryDescriptor[] = [
     id: 'model3d',
     label: '3D Preview',
     shortLabel: '3D',
-    description: 'Inspect interactive .glb, .gltf, .obj, .stl & .3mf meshes with WebGL2 GGX PBR, PMREM IBL & topology views.',
+    description: 'Inspect interactive .glb, .gltf, .obj, .stl, .3mf meshes & Blender .blend scenes with WebGL2 GGX PBR.',
     placeholder: 'Filter 3D meshes or enter path (hub:zstudio/model.glb)…',
     iconKey: 'box',
-    exts: MODEL3D_EXTS,
+    exts: MODEL3D_LAUNCHER_EXTS,
   },
   {
     id: 'website',

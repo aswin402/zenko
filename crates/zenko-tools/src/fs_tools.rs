@@ -652,6 +652,45 @@ impl Tool for ReadFileTool {
             }
         }
 
+        // Prevent raw binary/image byte dumps from polluting LLM context; attach raster images
+        // cleanly via `image_path` metadata and summarize other binary assets deterministically.
+        if !raw_bypass {
+            use tokio::io::AsyncReadExt;
+            let file = open_jailed_async(ctx, &path).await?;
+            let meta_len = file.metadata().await?.len();
+            let mut probe = Vec::with_capacity((meta_len as usize).min(4096));
+            let mut limited = file.take(4096);
+            limited.read_to_end(&mut probe).await?;
+            if let Some((is_image, format_label, dims)) = sniff_binary_or_image_probe(&probe, &path)
+            {
+                let dim_str = match dims {
+                    Some((w, h)) => format!(", {w}x{h}"),
+                    None => String::new(),
+                };
+                if is_image {
+                    let mut out = ToolOutput::ok(format!(
+                        "Image file: {req_path} [{format_label}{dim_str}, {meta_len} bytes] — attached for visual inspection."
+                    ));
+                    out.metadata = Some(json!({
+                        "mode": "image_attachment",
+                        "format": format_label,
+                        "bytes": meta_len,
+                        "image_path": path.display().to_string(),
+                    }));
+                    return Ok(out);
+                }
+                let mut out = ToolOutput::ok(format!(
+                    "Binary file: {req_path} [{format_label}, {meta_len} bytes] — skipped raw text dump to avoid garbled binary output (pass `raw: true` only if raw lossy bytes are explicitly needed)."
+                ));
+                out.metadata = Some(json!({
+                    "mode": "binary_summary",
+                    "format": format_label,
+                    "bytes": meta_len,
+                }));
+                return Ok(out);
+            }
+        }
+
         match classify_read_file_mode(&args) {
             ReadFileRequestMode::ContextTier(tier) => {
                 let raw = read_jailed_string_async(ctx, &path, OUTLINE_MAX_FILE_BYTES, req_path)
@@ -2705,9 +2744,103 @@ impl Tool for ListDirTool {
     }
 }
 
+/// Deterministic zero-regex binary/image probe for `read_file` preventing raw binary dumps
+/// into LLM context. Returns `(is_image, format_label, optional_pixel_dims)`.
+fn sniff_binary_or_image_probe(
+    probe: &[u8],
+    path: &std::path::Path,
+) -> Option<(bool, &'static str, Option<(u32, u32)>)> {
+    if probe.is_empty() {
+        return None;
+    }
+    if probe.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let dims = (probe.len() >= 24 && &probe[12..16] == b"IHDR").then(|| {
+            let w = u32::from_be_bytes([probe[16], probe[17], probe[18], probe[19]]);
+            let h = u32::from_be_bytes([probe[20], probe[21], probe[22], probe[23]]);
+            (w, h)
+        });
+        return Some((true, "PNG Image", dims));
+    }
+    if probe.starts_with(b"\xFF\xD8\xFF") {
+        return Some((true, "JPEG Image", None));
+    }
+    if probe.starts_with(b"GIF87a") || probe.starts_with(b"GIF89a") {
+        let dims = (probe.len() >= 10).then(|| {
+            let w = u32::from(u16::from_le_bytes([probe[6], probe[7]]));
+            let h = u32::from(u16::from_le_bytes([probe[8], probe[9]]));
+            (w, h)
+        });
+        return Some((true, "GIF Image", dims));
+    }
+    if probe.len() >= 12 && &probe[0..4] == b"RIFF" && &probe[8..12] == b"WEBP" {
+        return Some((true, "WebP Image", None));
+    }
+    if probe.starts_with(b"BM")
+        && path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("bmp"))
+    {
+        return Some((true, "BMP Image", None));
+    }
+    const NON_IMAGE_MAGIC: &[(&[u8], &str)] = &[
+        (b"BLENDER", "Blender Project (.blend)"),
+        (b"glTF", "glTF 2.0 Binary (.glb)"),
+        (b"SQLite format 3\0", "SQLite Database"),
+        (b"\x00asm", "WebAssembly Binary"),
+        (b"\x7fELF", "ELF Binary"),
+        (b"\x1f\x8b", "Gzip Archive"),
+        (b"\x28\xb5\x2f\xfd", "Zstandard Archive"),
+        (b"PK\x03\x04", "ZIP / OPC Archive"),
+    ];
+    for &(magic, label) in NON_IMAGE_MAGIC {
+        if probe.starts_with(magic) {
+            return Some((false, label, None));
+        }
+    }
+    let mut ctrl = 0usize;
+    for &b in probe {
+        if b == 0 {
+            return Some((false, "Binary File", None));
+        }
+        if b < 0x20 && !matches!(b, b'\n' | b'\r' | b'\t' | 0x0c) {
+            ctrl += 1;
+        }
+    }
+    match ctrl * 100 > probe.len() * 15 {
+        true => Some((false, "Binary File", None)),
+        false => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sniff_binary_or_image_probe_identifies_png_blend_and_plain_text() {
+        let mut png = vec![0u8; 24];
+        png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        png[12..16].copy_from_slice(b"IHDR");
+        png[16..20].copy_from_slice(&640u32.to_be_bytes());
+        png[20..24].copy_from_slice(&480u32.to_be_bytes());
+        let p = std::path::Path::new("cat.png");
+        assert_eq!(
+            sniff_binary_or_image_probe(&png, p),
+            Some((true, "PNG Image", Some((640, 480))))
+        );
+
+        let blend = b"BLENDER-v405REND\x00\x00\x00\x00";
+        assert_eq!(
+            sniff_binary_or_image_probe(blend, std::path::Path::new("cat.blend")),
+            Some((false, "Blender Project (.blend)", None))
+        );
+
+        assert_eq!(
+            sniff_binary_or_image_probe(b"fn main() { println!(\"hi\"); }\n", std::path::Path::new("main.rs")),
+            None
+        );
+    }
 
     fn test_ctx(dir: &std::path::Path) -> ToolContext {
         ToolContext {

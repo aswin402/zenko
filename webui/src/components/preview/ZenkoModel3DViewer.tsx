@@ -303,6 +303,18 @@ export function ZenkoModel3DViewer({
         if (parsed.subMeshes.length === 0) throw new Error('Model contains zero renderable triangles')
         baseAssetModelRef.current = parsed
         setMatState((prev) => (prev.active ? { ...prev, active: false } : prev))
+        // Pick the longest meaningful clip when multi-action Blender exports place a 1-frame stub first.
+        let initialClipIdx = 0
+        if (parsed.animations.length > 1 && parsed.animations[0].duration < 0.1) {
+          let bestDur = parsed.animations[0].duration
+          for (let i = 1; i < parsed.animations.length; i++) {
+            if (parsed.animations[i].duration > bestDur) {
+              bestDur = parsed.animations[i].duration
+              initialClipIdx = i
+            }
+          }
+        }
+        setActiveClipIdx(initialClipIdx)
         setModel(parsed)
         setAnimPlaying(parsed.animations.length > 0)
         setAutoSpin(parsed.animations.length === 0)

@@ -122,6 +122,9 @@ export const LOCAL_DOWNLOADABLE_FILE_EXTS: ReadonlySet<string> = new Set([
   'mtlx',
   'stl',
   '3mf',
+  'blend',
+  'blend1',
+  'blend2',
 ])
 
 /** File extensions recognized by the `+` quick-open bar so root filenames like `report.pdf` or `main.rs` open as files instead of `https://...`. */

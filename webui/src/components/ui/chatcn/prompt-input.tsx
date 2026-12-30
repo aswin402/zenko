@@ -43,6 +43,8 @@ interface PromptInputContextValue {
   /** False when no `onFiles` handler is set. */
   acceptsFiles: boolean
   handlePaste: (event: React.ClipboardEvent<HTMLTextAreaElement>) => void
+  shouldSuppressLeakedPasteChange: (nextValue: string) => boolean
+  clearPasteLeakGuard: () => void
 }
 
 const PromptInputContext = React.createContext<PromptInputContextValue | null>(null)
@@ -79,7 +81,12 @@ interface PromptInputProps
   /** Files from paste, drop or the attach button, already filtered by `accept` and limits. */
   onFiles?: (files: File[], source: FileSource) => void
   /** Native desktop clipboard fallback when WebKitGTK omits copied file/image blobs from `clipboardData.files`. */
-  onClipboardFallback?: (hints: { uriList: string[]; plainText: string }) => void | Promise<void>
+  onClipboardFallback?: (hints: {
+    uriList: string[]
+    pathHints: string[]
+    plainText: string
+    allowTextFallback?: boolean
+  }) => void | Promise<void>
   /** Files refused by `accept`, `maxFileSize` or `maxFiles`, with the reason. */
   onFilesRejected?: (rejections: FileRejection[]) => void
   /** Same syntax as `<input accept>`. */
@@ -123,55 +130,80 @@ const focusRing =
  * sends, Escape stops a streaming response. Images pasted or dropped become files, never a lost
  * paste.
  */
-/** Extracts `file://` URIs from `text/uri-list` or file-manager `text/plain` payloads without regex. */
-function extractClipboardFileUris(uriListRaw: string, plainText: string): string[] {
-  const out: string[] = []
+function stripSurroundingQuotes(raw: string): string {
+  const t = raw.trim()
+  if (
+    t.length >= 2 &&
+    ((t.startsWith("'") && t.endsWith("'")) || (t.startsWith('"') && t.endsWith('"')))
+  ) {
+    return t.slice(1, -1).trim()
+  }
+  return t
+}
+
+function splitNonEmptyLines(raw: string): string[] {
+  return raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !l.startsWith("#"))
+}
+
+function isLocalPathLine(raw: string): boolean {
+  const line = stripSurroundingQuotes(raw)
+  if (line.length < 2 || line.includes("\t")) return false
+  if (line.startsWith("/") && !line.startsWith("//")) return true
+  if (line.startsWith("~/") && line.length >= 3) return true
+  return false
+}
+
+function isFileUriLine(raw: string): boolean {
+  const line = stripSurroundingQuotes(raw)
+  return line.startsWith("file:///") || line.startsWith("file://localhost/")
+}
+
+/**
+ * Extracts copied desktop file `file://` URIs and local POSIX path lines emitted by Linux/macOS
+ * file managers (`text/uri-list`, `x-special/gnome-copied-files`, or `text/plain`) without regex.
+ */
+export function extractClipboardFileHints(
+  uriListRaw: string,
+  plainText: string,
+): { uriHints: string[]; pathHints: string[] } {
+  const uriHints: string[] = []
+  const pathHints: string[] = []
   const seen = new Set<string>()
-  const pushUri = (line: string) => {
-    const t = line.trim()
-    if (!t || t.startsWith("#")) return
-    if (t.startsWith("file:///") || t.startsWith("file://localhost/")) {
-      if (!seen.has(t)) {
-        seen.add(t)
-        out.push(t)
+  const pushUri = (raw: string) => {
+    const clean = stripSurroundingQuotes(raw)
+    if (!isFileUriLine(clean) || seen.has(clean)) return
+    seen.add(clean)
+    uriHints.push(clean)
+  }
+  const pushPath = (raw: string) => {
+    const clean = stripSurroundingQuotes(raw)
+    if (!isLocalPathLine(clean) || seen.has(clean)) return
+    seen.add(clean)
+    pathHints.push(clean)
+  }
+
+  for (const line of splitNonEmptyLines(uriListRaw)) {
+    if (line === "copy" || line === "cut") continue
+    if (isFileUriLine(line)) pushUri(line)
+    else if (isLocalPathLine(line)) pushPath(line)
+  }
+
+  const trimmedPlain = plainText.trim()
+  if (trimmedPlain.length > 0 && trimmedPlain.length <= 4096) {
+    const lines = splitNonEmptyLines(trimmedPlain).filter((l) => l !== "copy" && l !== "cut")
+    if (lines.length > 0 && lines.length <= 16) {
+      if (lines.every((l) => isFileUriLine(l))) {
+        for (const l of lines) pushUri(l)
+      } else if (lines.every((l) => isLocalPathLine(l))) {
+        for (const l of lines) pushPath(l)
       }
     }
   }
-  for (const line of uriListRaw.split(/\r?\n/)) {
-    pushUri(line)
-  }
-  if (out.length === 0 && plainText.trim().length > 0) {
-    const lines = plainText
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l.length > 0 && !l.startsWith("#"))
-    const filtered = lines.filter((l) => l !== "copy" && l !== "cut")
-    if (
-      filtered.length > 0 &&
-      filtered.every((l) => l.startsWith("file:///") || l.startsWith("file://localhost/"))
-    ) {
-      for (const l of filtered) pushUri(l)
-    }
-  }
-  return out
-}
 
-/** True when `text/plain` looks like local path lines emitted by Linux file managers (e.g. Nautilus). */
-function looksLikeLocalPathList(plainText: string): boolean {
-  const trimmed = plainText.trim()
-  if (!trimmed || trimmed.length > 4096) return false
-  const lines = trimmed
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0)
-  if (lines.length === 0 || lines.length > 16) return false
-  return lines.every(
-    (line) =>
-      line.startsWith("/") &&
-      !line.startsWith("//") &&
-      !line.includes("\t") &&
-      line.length >= 2,
-  )
+  return { uriHints, pathHints }
 }
 
 async function readAsyncClipboardImageFiles(): Promise<File[]> {
@@ -232,6 +264,63 @@ function PromptInput({
   const value = controlled ? valueProp : valueState
   const textareaRef = React.useRef<HTMLTextAreaElement>(null)
   const fileInputRef = React.useRef<HTMLInputElement>(null)
+  // Defense-in-depth guard: if WebKitGTK's native paste signal leaks a copied file path into the
+  // `<textarea>` despite `event.preventDefault()`, revert the leaked path within the same paste window.
+  const pasteLeakGuardRef = React.useRef<{
+    beforeValue: string
+    selStart: number
+    selEnd: number
+    expiresAt: number
+  } | null>(null)
+
+  const armPasteLeakGuard = React.useCallback(() => {
+    const ta = textareaRef.current
+    pasteLeakGuardRef.current = {
+      beforeValue: ta ? ta.value : value,
+      selStart: ta?.selectionStart ?? value.length,
+      selEnd: ta?.selectionEnd ?? value.length,
+      expiresAt: performance.now() + 260,
+    }
+  }, [value])
+
+  const clearPasteLeakGuard = React.useCallback(() => {
+    pasteLeakGuardRef.current = null
+  }, [])
+
+  const shouldSuppressLeakedPasteChange = React.useCallback((nextValue: string): boolean => {
+    const guard = pasteLeakGuardRef.current
+    if (!guard) return false
+    if (performance.now() > guard.expiresAt) {
+      pasteLeakGuardRef.current = null
+      return false
+    }
+    if (nextValue === guard.beforeValue) return false
+    // Extract the inserted delta around the saved caret range and suppress it if it looks like a
+    // file path / URI leaked by a WebView ignoring `preventDefault()` on an attachment paste.
+    const prefix = guard.beforeValue.slice(0, guard.selStart)
+    const suffix = guard.beforeValue.slice(guard.selEnd)
+    const inserted =
+      nextValue.startsWith(prefix) && nextValue.endsWith(suffix)
+        ? nextValue.slice(prefix.length, nextValue.length - suffix.length)
+        : nextValue
+    const { uriHints, pathHints } = extractClipboardFileHints("", inserted)
+    if (uriHints.length > 0 || pathHints.length > 0) {
+      pasteLeakGuardRef.current = null
+      const ta = textareaRef.current
+      if (ta) {
+        ta.value = guard.beforeValue
+        requestAnimationFrame(() => {
+          try {
+            ta.setSelectionRange(guard.selStart, guard.selEnd)
+          } catch {
+            // ignore
+          }
+        })
+      }
+      return true
+    }
+    return false
+  }, [])
 
   const setValue = React.useCallback(
     (next: string) => {
@@ -287,30 +376,47 @@ function PromptInput({
     const text = data.getData("text/plain")
     const uriListRaw =
       data.getData("text/uri-list") || data.getData("x-special/gnome-copied-files") || ""
-    const uriHints = extractClipboardFileUris(uriListRaw, text)
+    const { uriHints, pathHints } = extractClipboardFileHints(uriListRaw, text)
 
     // 1. Direct browser File / Image paste (screenshots, copied files in Chromium/Firefox).
     if (collected.length > 0) {
+      armPasteLeakGuard()
       event.preventDefault()
       deliver(collected, "paste")
       return
     }
 
     // 2. Copied desktop files exposing `file://` URIs or Linux file-manager path lines (Nautilus / Dolphin / Thunar).
-    if ((uriHints.length > 0 || looksLikeLocalPathList(text)) && onClipboardFallback) {
+    if ((uriHints.length > 0 || pathHints.length > 0) && onClipboardFallback) {
+      armPasteLeakGuard()
       event.preventDefault()
-      void onClipboardFallback({ uriList: uriHints, plainText: text })
+      void onClipboardFallback({
+        uriList: uriHints,
+        pathHints,
+        plainText: uriHints.length > 0 ? "" : text,
+        allowTextFallback: false,
+      })
       return
     }
 
-    // 3. Empty text payload on paste (e.g. WebKitGTK screenshot or copied PDF where clipboardData.files is empty).
+    // 3. Empty text payload on paste (e.g. WebKitGTK screenshot or copied file where `clipboardData`
+    //    omits `files` AND hides `text/plain` while native GTK still attempts to paste a file path).
     if (text.length === 0) {
+      if (onClipboardFallback) {
+        armPasteLeakGuard()
+        event.preventDefault()
+      }
       void (async () => {
         const asyncImages = await readAsyncClipboardImageFiles()
         if (asyncImages.length > 0) {
           deliver(asyncImages, "paste")
         } else if (onClipboardFallback) {
-          await onClipboardFallback({ uriList: [], plainText: "" })
+          await onClipboardFallback({
+            uriList: [],
+            pathHints: [],
+            plainText: "",
+            allowTextFallback: true,
+          })
         }
       })()
       return
@@ -336,6 +442,8 @@ function PromptInput({
     openFilePicker: () => fileInputRef.current?.click(),
     acceptsFiles: Boolean(onFiles),
     handlePaste,
+    shouldSuppressLeakedPasteChange,
+    clearPasteLeakGuard,
   }
 
   // Announce the switch to Stop once, not every token.
@@ -501,6 +609,8 @@ function PromptInputTextarea({
     submitOn,
     textareaRef,
     handlePaste,
+    shouldSuppressLeakedPasteChange,
+    clearPasteLeakGuard,
   } = usePromptInput()
   useChatcnAutoResize(textareaRef, { value })
   const edges = useScrollEdges(textareaRef, value)
@@ -546,10 +656,14 @@ function PromptInputTextarea({
       onAcceptGhostWord={onAcceptGhostWord}
       onDismissGhost={onDismissGhost}
       onChange={(event) => {
+        if (shouldSuppressLeakedPasteChange(event.target.value)) return
         onChange?.(event)
         setValue(event.target.value)
       }}
       onKeyDown={(event) => {
+        if (!event.ctrlKey && !event.metaKey && event.key.length === 1) {
+          clearPasteLeakGuard()
+        }
         onKeyDown?.(event)
         ime.onKeyDown(event)
       }}
