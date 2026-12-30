@@ -15,11 +15,14 @@
 
 use super::cad_ops::{DeformKind3D, MeshOp3D, SemanticSelector3D};
 use super::constants::{
+    DEFAULT_PARAMETRIC_U_STEPS, DEFAULT_PARAMETRIC_V_STEPS, DEFAULT_UV_PAINT_DIM,
     MAX_DSL_AST_DEPTH, MAX_DSL_EVAL_STEPS, MAX_DSL_LOOP_ITEMS, MAX_DSL_MACRO_DEPTH,
-    MAX_DSL_SOURCE_BYTES, MAX_DSL_TOKENS,
+    MAX_DSL_SOURCE_BYTES, MAX_DSL_TOKENS, MAX_PARAMETRIC_SURFACE_STEPS,
+    MIN_PARAMETRIC_SURFACE_STEPS,
 };
 use super::environment::{Environment3DSpec, EnvironmentPreset3D};
 use super::math::Vec3;
+use super::organic::{UvPaintLayer, UvPaintSpec, build_parametric_grid_mesh};
 use super::rigging::{
     AnimationClip3D, Bone3D, IkChain3D, KeyframeInterpolation3D, MixerAction3D, MorphTarget3D,
     Skeleton3D,
@@ -32,9 +35,9 @@ use super::texture_stack::{
 };
 use super::{
     Axis3D, Camera3DSpec, Easing3D, Export3DFormat, Fog3DSpec, Keyframe3D, Light3D,
-    LinearPattern3D, LoopMode3D, Material3D, Object3D, PartAnimation3D, PartMatchMode3D, PostFx3D,
-    Primitive3D, ProceduralTexture3D, RadialPattern3D, Scene3DSpec, ShadingMode3D, ToneMapping3D,
-    UvTransform2D, ViewPreset3D, flatten_object_aabb_t0,
+    LinearPattern3D, LoopMode3D, Material3D, Object3D, PartAnimation3D, PartGroup3D,
+    PartMatchMode3D, PostFx3D, Primitive3D, ProceduralTexture3D, RadialPattern3D, Scene3DSpec,
+    ShadingMode3D, ToneMapping3D, UvTransform2D, ViewPreset3D, flatten_object_aabb_t0,
 };
 use crate::error::{ZStudioError, ZStudioResult};
 use std::collections::BTreeMap;
@@ -803,6 +806,7 @@ pub struct CompiledDsl3D {
     pub named_parts: BTreeMap<String, Object3D>,
     pub anonymous_parts: Vec<Object3D>,
     pub part_animations: Vec<PartAnimation3D>,
+    pub part_groups: Vec<PartGroup3D>,
     pub skeletons: Vec<Skeleton3D>,
     pub clips: Vec<AnimationClip3D>,
     pub mixer_actions: Vec<MixerAction3D>,
@@ -831,6 +835,7 @@ impl CompiledDsl3D {
         }
         base.objects.extend(self.anonymous_parts);
         base.part_animations.extend(self.part_animations);
+        base.part_groups.extend(self.part_groups);
         base.skeletons.extend(self.skeletons);
         base.clips.extend(self.clips);
         base.mixer_actions.extend(self.mixer_actions);
@@ -879,6 +884,7 @@ struct EvalCtx {
     named_parts: BTreeMap<String, Object3D>,
     anonymous_parts: Vec<Object3D>,
     part_animations: Vec<PartAnimation3D>,
+    part_groups: Vec<PartGroup3D>,
     skeletons: Vec<Skeleton3D>,
     clips: Vec<AnimationClip3D>,
     mixer_actions: Vec<MixerAction3D>,
@@ -913,6 +919,7 @@ impl EvalCtx {
             named_parts: BTreeMap::new(),
             anonymous_parts: Vec::new(),
             part_animations: Vec::new(),
+            part_groups: Vec::new(),
             skeletons: Vec::new(),
             clips: Vec::new(),
             mixer_actions: Vec::new(),
@@ -1205,11 +1212,30 @@ impl EvalCtx {
                 let hi = arg_f64(pos, kw, 2, "hi", 1.0);
                 return Ok(DslVal::Num(x.clamp(lo, hi)));
             }
-            "lerp" => {
+            "lerp" | "mix" => {
                 let a = arg_f64(pos, kw, 0, "a", 0.0);
                 let b = arg_f64(pos, kw, 1, "b", 1.0);
                 let t = arg_f64(pos, kw, 2, "t", 0.5);
                 return Ok(DslVal::Num(a + (b - a) * t));
+            }
+            "exp" => return Ok(DslVal::Num(arg_f64(pos, kw, 0, "x", 0.0).clamp(-40.0, 40.0).exp())),
+            "ln" | "log" => return Ok(DslVal::Num(arg_f64(pos, kw, 0, "x", 1.0).max(1e-12).ln())),
+            "atan2" => {
+                return Ok(DslVal::Num(
+                    arg_f64(pos, kw, 0, "y", 0.0).atan2(arg_f64(pos, kw, 1, "x", 1.0)),
+                ));
+            }
+            "smoothstep" | "sm" => {
+                let e0 = arg_f64(pos, kw, 0, "e0", 0.0);
+                let e1 = arg_f64(pos, kw, 1, "e1", 1.0);
+                let x = arg_f64(pos, kw, 2, "x", 0.5);
+                let span = e1 - e0;
+                let t = if span.abs() < 1e-12 {
+                    if x >= e0 { 1.0 } else { 0.0 }
+                } else {
+                    ((x - e0) / span).clamp(0.0, 1.0)
+                };
+                return Ok(DslVal::Num(t * t * (3.0 - 2.0 * t)));
             }
             _ => {}
         }
@@ -1533,6 +1559,146 @@ impl EvalCtx {
                 };
                 self.part_animations.push(pa);
                 return Ok(DslVal::Unit);
+            }
+            "part_group" | "anim_group" => {
+                let gname = arg_str(pos, kw, 0, "name").unwrap_or("group").to_string();
+                let mut members = Vec::new();
+                if let Some(mval) = kw.get("members").or_else(|| pos.get(1)) {
+                    match mval {
+                        DslVal::Str(s) => {
+                            if !s.trim().is_empty() {
+                                members.push(s.clone());
+                            }
+                        }
+                        DslVal::List(items) => {
+                            for it in items {
+                                if let Some(s) = it.as_str()
+                                    && !s.trim().is_empty()
+                                {
+                                    members.push(s.to_string());
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let mode = parse_part_match_mode(
+                    kw.get("mode")
+                        .or_else(|| kw.get("match_mode"))
+                        .and_then(DslVal::as_str)
+                        .unwrap_or("contains"),
+                );
+                let pg = PartGroup3D {
+                    name: gname,
+                    parent: kw.get("parent").and_then(DslVal::as_str).map(ToOwned::to_owned),
+                    members,
+                    match_mode: mode,
+                    pivot: kw.get("pivot").and_then(DslVal::as_vec3),
+                    position: kw.get("pos").or_else(|| kw.get("position")).and_then(DslVal::as_vec3).unwrap_or([0.0; 3]),
+                    rotation_deg: kw.get("rot").or_else(|| kw.get("rotation_deg")).and_then(DslVal::as_vec3).unwrap_or([0.0; 3]),
+                    scale: kw.get("scale").and_then(DslVal::as_vec3).unwrap_or([1.0; 3]),
+                    spin_deg_per_sec: kw.get("spin").and_then(DslVal::as_vec3).unwrap_or([0.0; 3]),
+                    bob_amp: kw.get("bob").or_else(|| kw.get("bob_amp")).and_then(DslVal::as_f32).unwrap_or(0.0),
+                    bob_freq: kw.get("bob_freq").or_else(|| kw.get("freq")).and_then(DslVal::as_f32).unwrap_or(1.0),
+                    bob_phase: kw.get("phase").and_then(DslVal::as_f32).unwrap_or(0.0),
+                    sway_deg: kw.get("sway").or_else(|| kw.get("sway_deg")).and_then(DslVal::as_vec3).unwrap_or([0.0; 3]),
+                    sway_freq: kw.get("sway_freq").or_else(|| kw.get("freq")).and_then(DslVal::as_f32).unwrap_or(1.0),
+                    keyframes: Vec::new(),
+                    loop_mode: parse_loop_mode(kw.get("loop_mode").and_then(DslVal::as_str).unwrap_or("loop")),
+                };
+                self.part_groups.push(pg);
+                return Ok(DslVal::Unit);
+            }
+            "kf_group" => {
+                let gname = arg_str(pos, kw, 0, "name").unwrap_or("");
+                let t = arg_f32(pos, kw, 1, "t", 0.0);
+                let kf = build_dsl_keyframe(t, kw);
+                if let Some(grp) = self
+                    .part_groups
+                    .iter_mut()
+                    .rev()
+                    .find(|g| g.name.eq_ignore_ascii_case(gname))
+                {
+                    grp.keyframes.push(kf);
+                }
+                return Ok(DslVal::Unit);
+            }
+            "kf_part" => {
+                let target = arg_str(pos, kw, 0, "target").unwrap_or("");
+                let t = arg_f32(pos, kw, 1, "t", 0.0);
+                let kf = build_dsl_keyframe(t, kw);
+                if let Some(pa) = self
+                    .part_animations
+                    .iter_mut()
+                    .rev()
+                    .find(|p| p.target.eq_ignore_ascii_case(target))
+                {
+                    pa.keyframes.push(kf);
+                }
+                return Ok(DslVal::Unit);
+            }
+            "surface_fn" => {
+                let fn_name = arg_str(pos, kw, 0, "fn").unwrap_or("").to_string();
+                if !self.macros.contains_key(&fn_name) {
+                    return Err(ZStudioError::invalid_arg(
+                        format!("`surface_fn` macro `{fn_name}` is not defined"),
+                        "Define `def my_shape(u, v): [x, y, z]` before calling `surface_fn(\"my_shape\")`.",
+                    ));
+                }
+                let u_steps = arg_f32(pos, kw, 1, "u", 32.0).clamp(4.0, 48.0) as u16;
+                let v_steps = arg_f32(pos, kw, 2, "v", 24.0).clamp(4.0, 48.0) as u16;
+                let u_range = kw.get("u_range").and_then(DslVal::as_vec2).unwrap_or([0.0, 1.0]);
+                let v_range = kw.get("v_range").and_then(DslVal::as_vec2).unwrap_or([0.0, 1.0]);
+                let closed_u = kw.get("closed_u").and_then(DslVal::as_bool).unwrap_or(true);
+                let closed_v = kw.get("closed_v").and_then(DslVal::as_bool).unwrap_or(false);
+                let cap_poles = kw.get("cap_poles").and_then(DslVal::as_bool).unwrap_or(false);
+                let empty_kw = BTreeMap::new();
+                let mut eval_err: Option<ZStudioError> = None;
+                let raw = build_parametric_grid_mesh(
+                    u_range,
+                    v_range,
+                    u_steps,
+                    v_steps,
+                    closed_u,
+                    closed_v,
+                    cap_poles,
+                    |u_val, v_val| {
+                        if eval_err.is_some() {
+                            return [0.0, 0.0, 0.0];
+                        }
+                        match self.eval_call(
+                            &fn_name,
+                            None,
+                            &[DslVal::Num(u_val), DslVal::Num(v_val)],
+                            &empty_kw,
+                        ) {
+                            Ok(val) => val.as_vec3().unwrap_or([0.0, 0.0, 0.0]),
+                            Err(e) => {
+                                eval_err = Some(e);
+                                [0.0, 0.0, 0.0]
+                            }
+                        }
+                    },
+                );
+                if let Some(err) = eval_err {
+                    return Err(err);
+                }
+                let positions: Vec<[f32; 3]> = raw.vertices.iter().map(|v| v.pos.to_array()).collect();
+                let normals: Vec<[f32; 3]> = raw.vertices.iter().map(|v| v.normal.to_array()).collect();
+                let uvs: Vec<[f32; 2]> = raw.vertices.iter().map(|v| [v.uv.x, v.uv.y]).collect();
+                let mut indices = Vec::with_capacity(raw.indices.len() * 3);
+                for tri in raw.indices {
+                    indices.extend_from_slice(&tri);
+                }
+                return Ok(DslVal::Obj(Box::new(Object3D {
+                    geometry: Some(Primitive3D::CustomMesh {
+                        positions,
+                        indices,
+                        normals: Some(normals),
+                        uvs: Some(uvs),
+                    }),
+                    ..Default::default()
+                })));
             }
             _ => {}
         }
@@ -1999,6 +2165,49 @@ fn eval_geometry_constructor(
                 ..Default::default()
             })
         }
+        "surface_uv" | "parametric" => {
+            let x_expr = arg_str(pos, kw, 0, "x").unwrap_or("0").to_string();
+            let y_expr = arg_str(pos, kw, 1, "y").unwrap_or("0").to_string();
+            let z_expr = arg_str(pos, kw, 2, "z").unwrap_or("0").to_string();
+            let u_steps = kw
+                .get("u")
+                .or_else(|| kw.get("u_steps"))
+                .or_else(|| pos.get(3))
+                .and_then(DslVal::as_f32)
+                .map(|n| {
+                    (n as u16).clamp(MIN_PARAMETRIC_SURFACE_STEPS, MAX_PARAMETRIC_SURFACE_STEPS)
+                })
+                .unwrap_or(DEFAULT_PARAMETRIC_U_STEPS);
+            let v_steps = kw
+                .get("v")
+                .or_else(|| kw.get("v_steps"))
+                .or_else(|| pos.get(4))
+                .and_then(DslVal::as_f32)
+                .map(|n| {
+                    (n as u16).clamp(MIN_PARAMETRIC_SURFACE_STEPS, MAX_PARAMETRIC_SURFACE_STEPS)
+                })
+                .unwrap_or(DEFAULT_PARAMETRIC_V_STEPS);
+            let u_range = kw.get("u_range").and_then(DslVal::as_vec2).unwrap_or([0.0, 1.0]);
+            let v_range = kw.get("v_range").and_then(DslVal::as_vec2).unwrap_or([0.0, 1.0]);
+            let closed_u = kw.get("closed_u").and_then(DslVal::as_bool).unwrap_or(true);
+            let closed_v = kw.get("closed_v").and_then(DslVal::as_bool).unwrap_or(false);
+            let cap_poles = kw.get("cap_poles").and_then(DslVal::as_bool).unwrap_or(false);
+            Ok(Object3D {
+                geometry: Some(Primitive3D::ParametricSurface {
+                    x_expr,
+                    y_expr,
+                    z_expr,
+                    u_range,
+                    v_range,
+                    u_steps,
+                    v_steps,
+                    closed_u,
+                    closed_v,
+                    cap_poles,
+                }),
+                ..Default::default()
+            })
+        }
         "group" => {
             let mut children = Vec::new();
             for item in pos {
@@ -2011,7 +2220,7 @@ fn eval_geometry_constructor(
         }
         other => Err(ZStudioError::invalid_arg(
             format!("unknown 3D DSL constructor `{other}`"),
-            "Use `box`, `sphere`, `ico`, `cyl`, `cone`, `capsule`, `torus`, `torus_knot`, `plane`, `heightfield`, `extrude`, `lathe`, `tube`, `gear`, `text3d`, `loft`, `sweep`, `nurbs`, `thread`, `points`, `line2`, `sdf`, `import`, or `group`.",
+            "Use `box`, `sphere`, `ico`, `cyl`, `cone`, `capsule`, `torus`, `torus_knot`, `plane`, `heightfield`, `extrude`, `lathe`, `tube`, `gear`, `text3d`, `loft`, `sweep`, `nurbs`, `thread`, `surface_uv`, `surface_fn`, `points`, `line2`, `sdf`, `import`, or `group`.",
         )),
     }
 }
@@ -2658,15 +2867,191 @@ fn eval_pipe_stage(
                 },
             });
         }
+        "paint_uv" => {
+            let paint = ensure_uv_paint(&mut obj);
+            if let Some(base) = arg_str(pos, kw, 0, "base").or_else(|| kw.get("color").and_then(DslVal::as_str)) {
+                paint.base_color = base.to_string();
+            }
+            if let Some(sz) = kw.get("size").or_else(|| pos.get(1)).and_then(DslVal::as_f32) {
+                paint.size = sz.clamp(32.0, 1024.0) as u32;
+            }
+            if let Some(r) = kw.get("rough").or_else(|| kw.get("roughness")).and_then(DslVal::as_f32) {
+                paint.base_roughness = Some(r);
+            }
+        }
+        "paint_ellipse" => {
+            let paint = ensure_uv_paint(&mut obj);
+            let center = kw.get("center").and_then(DslVal::as_vec2).unwrap_or([
+                arg_f32(pos, kw, 0, "u", 0.5),
+                arg_f32(pos, kw, 1, "v", 0.5),
+            ]);
+            let radii = kw.get("radii").and_then(DslVal::as_vec2).unwrap_or([
+                arg_f32(pos, kw, 2, "rx", 0.1),
+                arg_f32(pos, kw, 3, "ry", 0.1),
+            ]);
+            paint.layers.push(UvPaintLayer::Ellipse {
+                center,
+                radii,
+                rotation_deg: kw.get("rot").or_else(|| kw.get("rotation_deg")).and_then(DslVal::as_f32).unwrap_or(0.0),
+                color: arg_str(pos, kw, 4, "color").unwrap_or("#f28a9a").to_string(),
+                feather: kw.get("feather").and_then(DslVal::as_f32).unwrap_or(0.04),
+                opacity: kw.get("opacity").and_then(DslVal::as_f32).unwrap_or(1.0),
+                mirror_u: kw.get("mirror_u").or_else(|| kw.get("mirror")).and_then(DslVal::as_bool).unwrap_or(false),
+                roughness: kw.get("rough").or_else(|| kw.get("roughness")).and_then(DslVal::as_f32),
+            });
+        }
+        "paint_iris" => {
+            let paint = ensure_uv_paint(&mut obj);
+            let center = kw.get("center").and_then(DslVal::as_vec2).unwrap_or([
+                arg_f32(pos, kw, 0, "u", 0.38),
+                arg_f32(pos, kw, 1, "v", 0.52),
+            ]);
+            paint.layers.push(UvPaintLayer::RadialIris {
+                center,
+                radius: arg_f32(pos, kw, 2, "r", 0.08),
+                iris_color: arg_str(pos, kw, 3, "color").or_else(|| kw.get("iris_color").and_then(DslVal::as_str)).unwrap_or("#3ca868").to_string(),
+                outer_color: kw.get("outer").or_else(|| kw.get("outer_color")).and_then(DslVal::as_str).unwrap_or("#18242e").to_string(),
+                pupil_color: kw.get("pupil").or_else(|| kw.get("pupil_color")).and_then(DslVal::as_str).unwrap_or("#08090c").to_string(),
+                pupil_ratio: kw.get("pupil_ratio").and_then(DslVal::as_f32).unwrap_or(0.42),
+                catchlight_offset: kw.get("catchlight_offset").and_then(DslVal::as_vec2).unwrap_or([-0.28, -0.28]),
+                catchlight_radius: kw.get("catchlight_radius").and_then(DslVal::as_f32).unwrap_or(0.22),
+                mirror_u: kw.get("mirror_u").or_else(|| kw.get("mirror")).and_then(DslVal::as_bool).unwrap_or(false),
+                opacity: kw.get("opacity").and_then(DslVal::as_f32).unwrap_or(1.0),
+                roughness: kw.get("rough").or_else(|| kw.get("roughness")).and_then(DslVal::as_f32),
+            });
+        }
+        "paint_stripes" => {
+            let paint = ensure_uv_paint(&mut obj);
+            paint.layers.push(UvPaintLayer::StripeBand {
+                axis: kw.get("axis").and_then(DslVal::as_str).unwrap_or("u").to_string(),
+                frequency: kw.get("freq").or_else(|| kw.get("frequency")).and_then(DslVal::as_f32).unwrap_or(6.0),
+                duty: kw.get("duty").and_then(DslVal::as_f32).unwrap_or(0.34),
+                phase: kw.get("phase").and_then(DslVal::as_f32).unwrap_or(0.0),
+                wave_amp: kw.get("wave").or_else(|| kw.get("wave_amp")).and_then(DslVal::as_f32).unwrap_or(0.0),
+                wave_freq: kw.get("wave_freq").and_then(DslVal::as_f32).unwrap_or(2.0),
+                u_bounds: kw.get("u_bounds").and_then(DslVal::as_vec2).unwrap_or([0.0, 1.0]),
+                v_bounds: kw.get("v_bounds").and_then(DslVal::as_vec2).unwrap_or([0.0, 1.0]),
+                color: arg_str(pos, kw, 0, "color").unwrap_or("#6b4423").to_string(),
+                feather: kw.get("feather").and_then(DslVal::as_f32).unwrap_or(0.04),
+                opacity: kw.get("opacity").and_then(DslVal::as_f32).unwrap_or(0.85),
+                mirror_u: kw.get("mirror_u").or_else(|| kw.get("mirror")).and_then(DslVal::as_bool).unwrap_or(false),
+                roughness: kw.get("rough").or_else(|| kw.get("roughness")).and_then(DslVal::as_f32),
+            });
+        }
+        "paint_chevron" => {
+            let paint = ensure_uv_paint(&mut obj);
+            let center = kw.get("center").and_then(DslVal::as_vec2).unwrap_or([
+                arg_f32(pos, kw, 0, "u", 0.5),
+                arg_f32(pos, kw, 1, "v", 0.25),
+            ]);
+            paint.layers.push(UvPaintLayer::Chevron {
+                center,
+                width: arg_f32(pos, kw, 2, "w", 0.24),
+                height: arg_f32(pos, kw, 3, "h", 0.14),
+                thickness: kw.get("thickness").and_then(DslVal::as_f32).unwrap_or(0.018),
+                count: kw.get("count").and_then(DslVal::as_f32).unwrap_or(3.0).clamp(1.0, 7.0) as u8,
+                color: arg_str(pos, kw, 4, "color").unwrap_or("#5c381c").to_string(),
+                feather: kw.get("feather").and_then(DslVal::as_f32).unwrap_or(0.015),
+                opacity: kw.get("opacity").and_then(DslVal::as_f32).unwrap_or(0.9),
+                mirror_u: kw.get("mirror_u").or_else(|| kw.get("mirror")).and_then(DslVal::as_bool).unwrap_or(false),
+                roughness: kw.get("rough").or_else(|| kw.get("roughness")).and_then(DslVal::as_f32),
+            });
+        }
+        "paint_gradient" => {
+            let paint = ensure_uv_paint(&mut obj);
+            paint.layers.push(UvPaintLayer::Gradient {
+                start: kw.get("start").and_then(DslVal::as_vec2).unwrap_or([0.0, 0.0]),
+                end: kw.get("end").and_then(DslVal::as_vec2).unwrap_or([0.0, 1.0]),
+                color_start: arg_str(pos, kw, 0, "color_start").unwrap_or("#ffffff").to_string(),
+                color_end: arg_str(pos, kw, 1, "color_end").unwrap_or("#d4a472").to_string(),
+                opacity: kw.get("opacity").and_then(DslVal::as_f32).unwrap_or(1.0),
+                roughness: kw.get("rough").or_else(|| kw.get("roughness")).and_then(DslVal::as_f32),
+            });
+        }
+        "paint_fur" => {
+            let paint = ensure_uv_paint(&mut obj);
+            paint.layers.push(UvPaintLayer::NoiseFur {
+                color: arg_str(pos, kw, 0, "color").unwrap_or("#b87a42").to_string(),
+                scale_u: kw.get("scale_u").and_then(DslVal::as_f32).unwrap_or(48.0),
+                scale_v: kw.get("scale_v").and_then(DslVal::as_f32).unwrap_or(12.0),
+                seed: kw.get("seed").and_then(DslVal::as_f32).unwrap_or(17.0).max(0.0) as u32,
+                opacity: kw.get("opacity").and_then(DslVal::as_f32).unwrap_or(0.22),
+                u_bounds: kw.get("u_bounds").and_then(DslVal::as_vec2).unwrap_or([0.0, 1.0]),
+                v_bounds: kw.get("v_bounds").and_then(DslVal::as_vec2).unwrap_or([0.0, 1.0]),
+                roughness: kw.get("rough").or_else(|| kw.get("roughness")).and_then(DslVal::as_f32),
+            });
+        }
+        "paint_stroke" => {
+            let paint = ensure_uv_paint(&mut obj);
+            let mut pts = Vec::new();
+            if let Some(DslVal::List(arr)) = pos.first().or_else(|| kw.get("points")) {
+                for item in arr {
+                    if let Some(p) = item.as_vec2() {
+                        pts.push(p);
+                    }
+                }
+            }
+            paint.layers.push(UvPaintLayer::StrokePath {
+                points: pts,
+                width: kw.get("w").or_else(|| kw.get("width")).and_then(DslVal::as_f32).unwrap_or(0.016),
+                color: arg_str(pos, kw, 1, "color").unwrap_or("#1a1216").to_string(),
+                feather: kw.get("feather").and_then(DslVal::as_f32).unwrap_or(0.008),
+                opacity: kw.get("opacity").and_then(DslVal::as_f32).unwrap_or(1.0),
+                mirror_u: kw.get("mirror_u").or_else(|| kw.get("mirror")).and_then(DslVal::as_bool).unwrap_or(false),
+                roughness: kw.get("rough").or_else(|| kw.get("roughness")).and_then(DslVal::as_f32),
+            });
+        }
         other => {
             return Err(ZStudioError::invalid_arg(
                 format!("unknown 3D DSL pipe stage `{other}`"),
-                "Valid stages: `at`, `move`, `rot`, `scale`, `pivot`, `mirror`, `on`, `align`, `array_linear`, `array_radial`, `scatter`, `morph`, `lod`, `rig`, `union`, `cut`, `intersect`, `bevel`, `shell`, `solidify`, `subsurf`, `extrude_faces`, `inset`, `deform`, `decimate`, `simplify`, `unwrap_uv`, `mat`, `paint_layer`, `wear`, `dirt`, `dust`, `moss`, `rust`, `stamp`, `spin`, `bob`, `sway`, `kf`, `loop_mode`.",
+                "Valid stages: `at`, `move`, `rot`, `scale`, `pivot`, `mirror`, `on`, `align`, `array_linear`, `array_radial`, `scatter`, `morph`, `lod`, `rig`, `union`, `cut`, `intersect`, `bevel`, `shell`, `solidify`, `subsurf`, `extrude_faces`, `inset`, `deform`, `decimate`, `simplify`, `unwrap_uv`, `mat`, `paint_uv`, `paint_ellipse`, `paint_iris`, `paint_stripes`, `paint_chevron`, `paint_gradient`, `paint_fur`, `paint_stroke`, `paint_layer`, `wear`, `dirt`, `dust`, `moss`, `rust`, `stamp`, `spin`, `bob`, `sway`, `kf`, `loop_mode`.",
             ));
         }
     }
 
     Ok(DslVal::Obj(Box::new(obj)))
+}
+
+fn ensure_uv_paint(obj: &mut Object3D) -> &mut UvPaintSpec {
+    obj.material.paint_uv.get_or_insert_with(|| {
+        Box::new(UvPaintSpec {
+            base_color: obj.material.color.clone(),
+            size: DEFAULT_UV_PAINT_DIM,
+            base_roughness: None,
+            layers: Vec::new(),
+        })
+    })
+}
+
+fn build_dsl_keyframe(t: f32, kw: &BTreeMap<String, DslVal>) -> Keyframe3D {
+    let interpolation = match kw
+        .get("interp")
+        .or_else(|| kw.get("interpolation"))
+        .and_then(DslVal::as_str)
+        .unwrap_or("linear")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "step" => KeyframeInterpolation3D::Step,
+        "cubic" | "cubic_spline" | "cubicspline" => KeyframeInterpolation3D::CubicSpline,
+        _ => KeyframeInterpolation3D::Linear,
+    };
+    Keyframe3D {
+        time_sec: t,
+        position: kw.get("pos").or_else(|| kw.get("position")).and_then(DslVal::as_vec3),
+        rotation_deg: kw.get("rot").or_else(|| kw.get("rotation_deg")).and_then(DslVal::as_vec3),
+        rotation_quat: None,
+        scale: kw.get("scale").and_then(DslVal::as_vec3),
+        easing: parse_easing_3d(
+            kw.get("ease")
+                .or_else(|| kw.get("easing"))
+                .and_then(DslVal::as_str)
+                .unwrap_or("ease_in_out"),
+        ),
+        interpolation,
+        in_tangent: kw.get("in_tan").and_then(DslVal::as_vec3),
+        out_tangent: kw.get("out_tan").and_then(DslVal::as_vec3),
+    }
 }
 
 fn ensure_texture_stack<'a>(
@@ -3039,6 +3424,7 @@ fn parse_part_match_mode(s: &str) -> PartMatchMode3D {
         "exact" => PartMatchMode3D::Exact,
         "prefix" => PartMatchMode3D::Prefix,
         "suffix" => PartMatchMode3D::Suffix,
+        "glob" | "wildcard" => PartMatchMode3D::Glob,
         _ => PartMatchMode3D::Contains,
     }
 }
@@ -3096,6 +3482,7 @@ pub fn compile_zstudio_dsl(
         named_parts: ctx.named_parts,
         anonymous_parts: ctx.anonymous_parts,
         part_animations: ctx.part_animations,
+        part_groups: ctx.part_groups,
         skeletons: ctx.skeletons,
         clips: ctx.clips,
         mixer_actions: ctx.mixer_actions,

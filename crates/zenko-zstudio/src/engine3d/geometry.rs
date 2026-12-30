@@ -15,6 +15,7 @@ use super::cad_ops::{
 use super::csg_exact::boolean_csg_exact;
 use super::io::{decode_base64_bytes, import_glb_bytes, import_obj_str, import_stl_bytes};
 use super::math::{Vec2, Vec3, rotate_around_axis};
+use super::organic::build_parametric_surface_mesh;
 use super::scene_extras::{
     build_fat_line2_mesh, build_heightfield_mesh, build_points_cloud_mesh, build_torus_knot_mesh,
 };
@@ -362,6 +363,21 @@ pub fn build_primitive_mesh(prim: &Primitive3D) -> RawMesh {
             subdivisions,
             folds,
         } => build_cloth_drape_mesh(*width, *depth, *subdivisions, *folds),
+        Primitive3D::ParametricSurface {
+            x_expr,
+            y_expr,
+            z_expr,
+            u_range,
+            v_range,
+            u_steps,
+            v_steps,
+            closed_u,
+            closed_v,
+            cap_poles,
+        } => build_parametric_surface_mesh(
+            x_expr, y_expr, z_expr, *u_range, *v_range, *u_steps, *v_steps, *closed_u, *closed_v,
+            *cap_poles,
+        ),
     }
 }
 

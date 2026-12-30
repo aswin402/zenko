@@ -13,8 +13,8 @@ use super::invariants::{AssemblyLintReport, MeshInvariants, lint_assembly};
 use super::rigging::{AnimationClip3D, MixerAction3D, Skeleton3D};
 use super::scene_extras::{ClippingPlane3D, Decal3D};
 use super::{
-    Camera3DSpec, Fog3DSpec, Light3D, Object3D, PartAnimation3D, PostFx3D, Scene3DSpec,
-    ShadingMode3D, ViewPreset3D, flatten_scene3d,
+    Camera3DSpec, Fog3DSpec, Light3D, Object3D, PartAnimation3D, PartGroup3D, PostFx3D,
+    Scene3DSpec, ShadingMode3D, ViewPreset3D, flatten_scene3d,
 };
 use crate::error::{ZStudioError, ZStudioResult};
 use serde::{Deserialize, Serialize};
@@ -54,6 +54,7 @@ impl Scene3DTxOp {
 struct Scene3DSnapshot {
     parts: BTreeMap<String, Arc<Object3D>>,
     part_animations: Arc<Vec<PartAnimation3D>>,
+    part_groups: Arc<Vec<PartGroup3D>>,
     skeletons: Vec<Skeleton3D>,
     clips: Vec<AnimationClip3D>,
     mixer_actions: Vec<MixerAction3D>,
@@ -78,6 +79,7 @@ impl Default for Scene3DSnapshot {
         Self {
             parts: BTreeMap::new(),
             part_animations: Arc::new(Vec::new()),
+            part_groups: Arc::new(Vec::new()),
             skeletons: Vec::new(),
             clips: Vec::new(),
             mixer_actions: Vec::new(),
@@ -161,6 +163,7 @@ impl TransactionalScene3D {
         Scene3DSpec {
             objects: self.state.parts.values().map(|v| (**v).clone()).collect(),
             part_animations: (*self.state.part_animations).clone(),
+            part_groups: (*self.state.part_groups).clone(),
             skeletons: self.state.skeletons.clone(),
             clips: self.state.clips.clone(),
             mixer_actions: self.state.mixer_actions.clone(),
@@ -268,6 +271,17 @@ impl TransactionalScene3D {
                 anims.extend(compiled.part_animations);
                 self.state.part_animations = Arc::new(anims);
             }
+            if !compiled.part_groups.is_empty() {
+                let mut groups = (*self.state.part_groups).clone();
+                for g in compiled.part_groups {
+                    if let Some(existing) = groups.iter_mut().find(|x| x.name.eq_ignore_ascii_case(&g.name)) {
+                        *existing = g;
+                    } else {
+                        groups.push(g);
+                    }
+                }
+                self.state.part_groups = Arc::new(groups);
+            }
             if let Some(c) = compiled.camera {
                 self.state.camera = c;
             }
@@ -330,6 +344,9 @@ impl TransactionalScene3D {
             }
             if !ov.part_animations.is_empty() {
                 self.state.part_animations = Arc::new(ov.part_animations.clone());
+            }
+            if !ov.part_groups.is_empty() {
+                self.state.part_groups = Arc::new(ov.part_groups.clone());
             }
             if !ov.skeletons.is_empty() {
                 self.state.skeletons = ov.skeletons.clone();

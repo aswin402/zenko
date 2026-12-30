@@ -363,6 +363,7 @@ pub fn build_projected_decal_mesh(
         } else {
             decal.name.clone()
         },
+        source_object_id: None,
         vertices,
         indices,
         material,

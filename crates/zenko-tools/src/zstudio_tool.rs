@@ -164,8 +164,8 @@ impl Tool for ZStudioTool {
             ("normal_strength", json!({ "type": "number", "description": "Height-to-normal Scharr intensity (`0.5..=16.0`, default `4.5`) for `create_material` Photo-to-PBR." })),
             ("render_preview", json!({ "type": "boolean", "description": "Render and attach a studio 3D PBR preview sphere of the cooked material in `create_material` (default `true`)." })),
             ("scene_3d", json!({ "type": "object", "description": "Pure-Rust multi-core tiled 3D PBR + SAH-BVH hybrid raytracing engine spec for `create_3d` (`objects`, `camera` [incl. `spline` Catmull-Rom flythrough], `view`: `iso|front|back|left|right|top|quad|custom`, `shading`: `pbr|path_trace|cel_toon|clay|normal|wireframe`, `environment`: `{preset: studio|daylight|sunset|overcast|night_neon|clean_white|void, intensity, rotation_deg, rotation_xyz_deg, sun_elevation_deg, visible_background, background_blurriness, background_intensity}`, `fog`, `lights` [incl. analytical LTC `rect_area`, `directional`, `point`, `spot`, `hemisphere`, `ambient`], `ground_grid`, `shadow_catcher_ground`, `transparent_bg`, `post`: `{ssaa, shadows, pcss_shadows, raytraced_shadows, raytraced_reflections, raytraced_ao, path_trace_spp, denoise, ssao, bloom_strength, outline_width, tone_mapping: aces_filmic|agx|pbr_neutral|reinhard|linear, chromatic_aberration, film_grain, fxaa, color_grade, dof}`). Physical materials support Fdez-Agüera multi-scattering GGX, `metallic`, `roughness`, `clearcoat`+`clearcoat_roughness`, `anisotropy`, `dispersion`, `specular_intensity`/`specular_color`, `transmission`/`ior`/`thickness`/`attenuation_color`, `sheen`, `iridescence`, `subsurface`, `alpha_cutoff`, `shadow_catcher`, `unlit`, `bump_strength`, `triplanar`, and procedural `fbm_noise`/`voronoi`/`brick`/`fabric`." })),
-            ("objects", json!({ "type": "array", "items": { "type": "object" }, "description": "Top-level 3D `Object3D` array shorthand for `create_3d` (`geometry`, `material`, `position`, `pivot`, `rotation_deg`, `scale`, `spin_deg_per_sec`, `bob_amp`, `sway_deg`, `keyframes`, `loop_mode`, `pattern_linear`, `pattern_radial`, `children`)." })),
-            ("script", json!({ "type": "string", "description": "Compact `ZStudio-Pipe` parametric 3D DSL for `create_3d` (5x-15x fewer tokens than JSON! Supports `def` macros, `[expr for i in range(n)]`, `loft`/`sweep`/`nurbs`/`thread`, `mirror(\"x\")`, relational `on(base)`/`align(axis,min|center|max,val)`, BVH4 exact CSG `union`/`cut`/`intersect`, CAD ops `bevel`/`shell`/`solidify`/`subsurf`/`extrude_faces`/`inset`/`deform`/`decimate`/`simplify`/`unwrap_uv`, `mat(...)`, `pivot`/`sway`/`kf`/`anim_part`, `env(...)`, `camera(...)`)." })),
+            ("objects", json!({ "type": "array", "items": { "type": "object" }, "description": "Top-level 3D `Object3D` array shorthand for `create_3d` (`geometry` [incl. `parametric_surface`/`surface_uv`, `sdf_tree`, `boolean_csg`, `import_mesh`, `loft`, `sweep`, `nurbs`, `mesh_ops`], `material` [incl. `paint_uv` declarative UV texture painter], `position`, `pivot`, `rotation_deg`, `scale`, `spin_deg_per_sec`, `bob_amp`, `sway_deg`, `keyframes`, `loop_mode`, `skeleton`, `morph_targets`, `pattern_linear`, `pattern_radial`, `children`)." })),
+            ("script", json!({ "type": "string", "description": "Compact `ZStudio-Pipe` parametric 3D DSL for `create_3d` (5x-15x fewer tokens than JSON! Supports `def` macros, `[expr for i in range(n)]`, organic `surface_uv(x,y,z)` & `surface_fn(\"macro\")`, declarative `paint_uv`/`paint_iris`/`paint_stripes`/`paint_chevron`/`paint_ellipse`/`paint_fur`/`paint_stroke`, `loft`/`sweep`/`nurbs`/`thread`, `mirror(\"x\")`, relational `on(base)`/`align(axis,min|center|max,val)`, BVH4 exact CSG `union`/`cut`/`intersect`, CAD ops `bevel`/`shell`/`solidify`/`subsurf`/`extrude_faces`/`inset`/`deform`/`decimate`/`simplify`/`unwrap_uv`, `mat(...)`, `pivot`/`sway`/`kf`/`anim_part`/`part_group`/`kf_group`/`kf_part`/`ik_rig`, `env(...)`, `camera(...)`)." })),
             ("scene_id", json!({ "type": "string", "description": "Optional persistent CoW transactional 3D scene ID for stateful incremental `create_3d` editing (`tx: eval|observe|checkpoint|rollback|undo|reset|inspect`)." })),
             ("tx", json!({ "type": "string", "enum": ["eval", "observe", "checkpoint", "rollback", "undo", "reset", "inspect"], "description": "Transactional CoW 3D scene verb (`eval` merges script/objects, `observe` returns delta-first invariants+contact lint, `checkpoint`/`rollback`/`undo`/`reset` manage O(1) snapshots, `inspect` returns wall-thickness `features`, pairwise `clearance`, plane `section`, and optional 9-check 3D-print `dfm`)." })),
             ("checkpoint", json!({ "type": "string", "description": "Named CoW 3D checkpoint key for `tx: checkpoint|rollback`." })),
@@ -178,10 +178,13 @@ impl Tool for ZStudioTool {
             ("other", json!({ "type": "string", "description": "Second part name for exact BVH pairwise `clearance` in `create_3d` `tx: inspect`." })),
             ("section_axis", json!({ "type": "string", "enum": ["x", "y", "z"], "description": "Cross-section plane axis (`x`, `y`, or `z`) for `create_3d` `tx: inspect`." })),
             ("section_at", json!({ "type": "number", "description": "Coordinate along `section_axis` for `create_3d` `tx: inspect` cross-section slicing." })),
-            ("part_animations", json!({ "type": "array", "items": { "type": "object" }, "description": "Named 3D part/node animation tracks for `create_3d` (animates imported `.glb` sub-meshes or named parts hierarchically with `target`, `match_mode`: `contains|exact|prefix|suffix`, `pivot`, `position`, `rotation_deg`, `sway_deg`, `sway_freq`, `bob_amp`, `spin_deg_per_sec`, `keyframes`, `loop_mode`; auto-exported to glTF `animations[]` and MP4/WebM/GIF)." })),
+            ("part_animations", json!({ "type": "array", "items": { "type": "object" }, "description": "Named 3D part/node animation tracks for `create_3d` (animates imported `.glb` sub-meshes or named parts with `target` [supports `|` alternation e.g. `\"Head|Ear|Eye\"`], `match_mode`: `contains|exact|prefix|suffix|glob`, `pivot`, `position`, `rotation_deg`, `sway_deg`, `sway_freq`, `bob_amp`, `spin_deg_per_sec`, `keyframes`, `loop_mode`; auto-exported to glTF `animations[]` and MP4/WebM/GIF)." })),
+            ("part_groups", json!({ "type": "array", "items": { "type": "object" }, "description": "Hierarchical 3D rig pivot groups (`PartGroup3D`) for `create_3d`: groups multiple named parts/imported `.glb` sub-meshes (`members`, `match_mode`: `contains|exact|prefix|suffix|glob` with `|` alternation) under an optional `parent` group with explicit or auto-centroid `pivot`, keyframes/sway/bob/spin, and exports true nested glTF 2.0 parent-child Empty pivot nodes (`nodes[].children`) + `animations[]`!" })),
+            ("skeletons", json!({ "type": "array", "items": { "type": "object" }, "description": "Hierarchical 3D `Skeleton3D` rigs (`name`, `bones`, `ik_chains` FABRIK IK) bound to procedural objects (`Object3D.skeleton`) OR imported `.glb`s (`import_skeleton`), performing automatic 4-bone Linear Blend Skinning and exporting glTF 2.0 `skins[]` + `JOINTS_0`/`WEIGHTS_0` + joint `animations[]`." })),
+            ("import_skeleton", json!({ "type": "string", "description": "Optional `Skeleton3D.name` bound onto `import_mesh_path` so imported `.glb` meshes receive automatic 4-bone Linear Blend Skinning, FABRIK IK, and glTF `skins[]` export." })),
             ("environment", json!({ "type": "object", "description": "Procedural HDRI / PMREM sky & studio lighting for `create_3d` (`preset`: `studio|daylight|sunset|overcast|night_neon|clean_white|void`, `intensity`, `rotation_deg`, `sun_elevation_deg`, `sun_azimuth_deg`, `turbidity`, `visible_background`)." })),
             ("fog", json!({ "type": "object", "description": "Atmospheric distance/height fog for `create_3d` (`density`, `start`, `height_falloff`, `base_height`, `color`)." })),
-            ("import_mesh_path", json!({ "type": "string", "description": "Optional local workspace or `hub:` `.glb`, `.obj`, or `.stl` file path imported directly as an `Object3D` in `create_3d` (including embedded `.glb` PBR image textures & normal maps)." })),
+            ("import_mesh_path", json!({ "type": "string", "description": "Optional local workspace or `hub:` `.glb`, `.obj`, or `.stl` file path imported directly as an `Object3D` in `create_3d` (preserves sub-parts & embedded PBR textures, returns full per-part `stats.parts` bounds/centers, and animates natively via `part_groups`, `part_animations`, or `import_skeleton`)." })),
             ("hdr_path", json!({ "type": "string", "description": "Optional local workspace or `hub:` Radiance `.hdr` (RGBE) equirectangular HDRI file baked into Zenko's 64x64 GGX PMREM cubemap for `create_3d`." })),
             ("camera", json!({ "type": "object", "description": "2D virtual camera (`pan_x`, `pan_y`, `zoom`, `rotation_deg`, `shake_amp`, `shake_freq`) for scenes/videos, or 3D camera (`projection`, `fov_deg`, `position`, `target`, `orbit_yaw_deg`, `orbit_pitch_deg`, `dolly`, `turntable_deg_per_sec`, `spline`) for `create_3d`." })),
             ("view", json!({ "type": "string", "enum": ["iso", "front", "back", "left", "right", "top", "quad", "custom"], "description": "Camera view preset for `create_3d` (`quad` renders a Sculta-style 4-view studio contact sheet)." })),
@@ -7021,11 +7024,13 @@ async fn handle_create_3d(
                 let section = sec_axis.map(|ax| section_slice_mesh(mesh_a, ax, sec_at));
                 let lint = lint_assembly(&flat.meshes);
                 let dfm_report = want_dfm.then(|| audit_3d_print_dfm(&flat, unit_scale_mm));
+                let stats = flat.stats();
                 return Ok(ToolOutput::ok(
                     json!({
                         "success": true,
                         "action": "create_3d",
                         "tx": "inspect",
+                        "stats": stats,
                         "features": features,
                         "clearance": clearance,
                         "section": section,
@@ -7046,6 +7051,10 @@ async fn handle_create_3d(
         for key in [
             "objects",
             "part_animations",
+            "part_groups",
+            "skeletons",
+            "clips",
+            "mixer_actions",
             "camera",
             "view",
             "shading",
@@ -7132,6 +7141,12 @@ async fn handle_create_3d(
             _ => Export3DFormat::Glb,
         };
         let encoded = encode_base64_minimal(&raw_bytes);
+        let import_skeleton = args
+            .get("import_skeleton")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
         spec.objects.push(zenko_zstudio::Object3D {
             id: Some("imported_mesh".into()),
             geometry: Some(zenko_zstudio::Primitive3D::ImportMesh {
@@ -7139,6 +7154,7 @@ async fn handle_create_3d(
                 data_base64: Some(encoded),
                 text_data: None,
             }),
+            skeleton: import_skeleton,
             ..Default::default()
         });
     }
@@ -7165,6 +7181,9 @@ async fn handle_create_3d(
             || tx_op == Some(Scene3DTxOp::Eval)
             || script_opt.is_some()
             || !spec.objects.is_empty()
+            || !spec.part_animations.is_empty()
+            || !spec.part_groups.is_empty()
+            || !spec.skeletons.is_empty()
             || !delete_parts.is_empty();
         let (merged_spec, lint) = scenes_3d.with_scene(&session_scene_key, |sc| {
             let lint = if should_eval {
@@ -7175,7 +7194,11 @@ async fn handle_create_3d(
                 if let Some(ref mut comp) = compiled {
                     jail_compiled_dsl_paths(ctx, comp)?;
                 }
-                let override_ref = if !spec.objects.is_empty() || !spec.part_animations.is_empty() {
+                let override_ref = if !spec.objects.is_empty()
+                    || !spec.part_animations.is_empty()
+                    || !spec.part_groups.is_empty()
+                    || !spec.skeletons.is_empty()
+                {
                     Some(&spec)
                 } else {
                     None

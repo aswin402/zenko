@@ -816,9 +816,9 @@ pub fn eval_keyframe_quat_slerp(
     prev.map(|(_, q)| q).unwrap_or(fallback_quat)
 }
 
-/// Evaluates animated skeleton skin matrices (`pose_world[i] * inv_bind[i]`), applying
+/// Evaluates animated skeleton world matrices (`pose_world[i]`) at `time_sec`, applying
 /// multi-clip `AnimationMixer` bone overrides and solving all `IkChain3D` constraints via FABRIK!
-pub fn evaluate_skeleton_skin_matrices(
+pub fn evaluate_skeleton_world_matrices(
     skel: &Skeleton3D,
     mixer: &MixerFrameState,
     time_sec: f32,
@@ -827,7 +827,6 @@ pub fn evaluate_skeleton_skin_matrices(
     if count == 0 {
         return Vec::new();
     }
-    let (_rest_world, inv_bind) = compute_skeleton_bind_matrices(skel);
     let mut pose_world = vec![Mat4::IDENTITY; count];
 
     for i in 0..count {
@@ -928,8 +927,50 @@ pub fn evaluate_skeleton_skin_matrices(
         }
     }
 
+    pose_world
+}
+
+/// Evaluates animated skeleton skin matrices (`pose_world[i] * inv_bind[i]`), applying
+/// multi-clip `AnimationMixer` bone overrides and solving all `IkChain3D` constraints via FABRIK!
+pub fn evaluate_skeleton_skin_matrices(
+    skel: &Skeleton3D,
+    mixer: &MixerFrameState,
+    time_sec: f32,
+) -> Vec<Mat4> {
+    let count = skel.bones.len().min(MAX_3D_BONES);
+    if count == 0 {
+        return Vec::new();
+    }
+    let (_rest_world, inv_bind) = compute_skeleton_bind_matrices(skel);
+    let pose_world = evaluate_skeleton_world_matrices(skel, mixer, time_sec);
     (0..count)
         .map(|i| pose_world[i].mul(inv_bind[i]))
+        .collect()
+}
+
+/// Evaluates parent-relative local `(translation, rotation_quat, scale)` per bone at `time_sec`
+/// (including FABRIK IK solutions) for direct export to glTF 2.0 joint `animations[]` tracks!
+pub fn evaluate_skeleton_local_poses(
+    skel: &Skeleton3D,
+    mixer: &MixerFrameState,
+    time_sec: f32,
+) -> Vec<(Vec3, [f32; 4], Vec3)> {
+    let count = skel.bones.len().min(MAX_3D_BONES);
+    if count == 0 {
+        return Vec::new();
+    }
+    let pose_world = evaluate_skeleton_world_matrices(skel, mixer, time_sec);
+    (0..count)
+        .map(|i| {
+            let local_m = match skel.bones[i].parent {
+                Some(p) if p < count => pose_world[p]
+                    .inverse()
+                    .map(|inv_p| inv_p.mul(pose_world[i]))
+                    .unwrap_or(pose_world[i]),
+                _ => pose_world[i],
+            };
+            local_m.decompose_trs()
+        })
         .collect()
 }
 

@@ -32,15 +32,35 @@ use std::sync::Arc;
 // Exporters (.glb, .obj, .stl)
 // ============================================================================
 
+/// Typed glTF 2.0 animation channel target resolved safely inside `write_full_scene_to_glb`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GlbTrackTarget {
+    Mesh(usize),
+    RigGroup(usize),
+    SkeletonJoint {
+        skeleton_index: usize,
+        bone_index: usize,
+    },
+}
+
 /// Per-node TRS & optional morph-weight animation track exported into glTF 2.0 `animations[]`.
 #[derive(Debug, Clone)]
 pub(crate) struct GlbNodeTrack {
-    pub node_index: usize,
+    pub target: GlbTrackTarget,
     pub translations: Vec<[f32; 3]>,
     pub rotations: Vec<[f32; 4]>,
     pub scales: Vec<[f32; 3]>,
     pub emit_scale: bool,
     pub morph_weights: Vec<Vec<f32>>,
+}
+
+/// Hierarchical glTF 2.0 Empty pivot node emitted for `PartGroup3D` parent-child rigging.
+#[derive(Debug, Clone)]
+pub(crate) struct GlbExportRigGroup {
+    pub name: String,
+    pub parent_group: Option<usize>,
+    pub member_mesh_indices: Vec<usize>,
+    pub rest_trs: GlbNodeRestTrs,
 }
 
 /// Optional per-mesh morph targets and skinning attributes exported into glTF 2.0.
@@ -76,6 +96,7 @@ pub(crate) fn write_full_scene_to_glb(
     flattened: &FlattenedScene3D,
     rest_trs: &[Option<GlbNodeRestTrs>],
     mesh_extras: &[GlbMeshExtras],
+    rig_groups: &[GlbExportRigGroup],
     skeletons: &[Skeleton3D],
     clips: &[GlbExportClip],
 ) -> ZStudioResult<(Vec<u8>, Scene3DStats)> {
@@ -143,6 +164,16 @@ pub(crate) fn write_full_scene_to_glb(
         tex_dedup.insert(key, tex_idx);
         Some(tex_idx)
     };
+
+    let mut grouped_mesh_flags = vec![false; flattened.meshes.len()];
+    for grp in rig_groups {
+        for &mi in &grp.member_mesh_indices {
+            if let Some(flag) = grouped_mesh_flags.get_mut(mi) {
+                *flag = true;
+            }
+        }
+    }
+    let mut mesh_node_ids: Vec<Option<usize>> = vec![None; flattened.meshes.len()];
 
     for (mi, mesh) in flattened.meshes.iter().enumerate() {
         if mesh.vertices.is_empty() || mesh.indices.is_empty() {
@@ -687,14 +718,56 @@ pub(crate) fn write_full_scene_to_glb(
             }
         }
         nodes.push(node_obj);
-        scene_nodes.push(node_idx);
+        mesh_node_ids[mi] = Some(node_idx);
+        if !grouped_mesh_flags.get(mi).copied().unwrap_or(false) {
+            scene_nodes.push(node_idx);
+        }
+    }
+
+    // Optional hierarchical `PartGroup3D` glTF 2.0 Empty pivot nodes (`children` -> child groups & member meshes)
+    let rig_group_base = nodes.len();
+    let mut rig_group_node_ids = Vec::with_capacity(rig_groups.len());
+    for (gi, grp) in rig_groups.iter().enumerate() {
+        let mut children = Vec::<usize>::new();
+        for (cj, child_grp) in rig_groups.iter().enumerate() {
+            if child_grp.parent_group == Some(gi) {
+                children.push(rig_group_base + cj);
+            }
+        }
+        for &mi in &grp.member_mesh_indices {
+            if let Some(Some(m_node)) = mesh_node_ids.get(mi) {
+                children.push(*m_node);
+            }
+        }
+        let mut g_node = json!({
+            "name": grp.name,
+            "translation": grp.rest_trs.translation,
+            "rotation": grp.rest_trs.rotation
+        });
+        if (grp.rest_trs.scale[0] - 1.0).abs() > 1e-4
+            || (grp.rest_trs.scale[1] - 1.0).abs() > 1e-4
+            || (grp.rest_trs.scale[2] - 1.0).abs() > 1e-4
+        {
+            g_node["scale"] = json!(grp.rest_trs.scale);
+        }
+        if !children.is_empty() {
+            g_node["children"] = json!(children);
+        }
+        let g_node_idx = nodes.len();
+        nodes.push(g_node);
+        rig_group_node_ids.push(g_node_idx);
+        if grp.parent_group.is_none() {
+            scene_nodes.push(g_node_idx);
+        }
     }
 
     // Optional glTF 2.0 `skins[]` + hierarchical joint `nodes[]`
     let mut skins = Vec::<Value>::new();
+    let mut skel_joint_node_ids: Vec<Vec<usize>> = Vec::with_capacity(skeletons.len());
     for skel in skeletons {
         let count = skel.bones.len().min(MAX_3D_BONES);
         if count == 0 {
+            skel_joint_node_ids.push(Vec::new());
             continue;
         }
         let base_joint_node = nodes.len();
@@ -720,6 +793,7 @@ pub(crate) fn write_full_scene_to_glb(
                 scene_nodes.push(base_joint_node + bi);
             }
         }
+        skel_joint_node_ids.push(joint_indices.clone());
 
         let (_, inv_binds) = compute_skeleton_bind_matrices(skel);
         while !bin.len().is_multiple_of(4) {
@@ -788,7 +862,21 @@ pub(crate) fn write_full_scene_to_glb(
         let mut samplers = Vec::<Value>::new();
 
         for tr in &clip.tracks {
-            if tr.node_index >= nodes.len() {
+            let target_node_idx = match tr.target {
+                GlbTrackTarget::Mesh(mi) => mesh_node_ids.get(mi).copied().flatten(),
+                GlbTrackTarget::RigGroup(gi) => rig_group_node_ids.get(gi).copied(),
+                GlbTrackTarget::SkeletonJoint {
+                    skeleton_index,
+                    bone_index,
+                } => skel_joint_node_ids
+                    .get(skeleton_index)
+                    .and_then(|js| js.get(bone_index))
+                    .copied(),
+            };
+            let Some(node_idx) = target_node_idx else {
+                continue;
+            };
+            if node_idx >= nodes.len() {
                 continue;
             }
             if tr.translations.len() == sample_times.len() {
@@ -819,7 +907,7 @@ pub(crate) fn write_full_scene_to_glb(
                 }));
                 channels.push(json!({
                     "sampler": trans_sampler,
-                    "target": { "node": tr.node_index, "path": "translation" }
+                    "target": { "node": node_idx, "path": "translation" }
                 }));
             }
 
@@ -851,7 +939,7 @@ pub(crate) fn write_full_scene_to_glb(
                 }));
                 channels.push(json!({
                     "sampler": rot_sampler,
-                    "target": { "node": tr.node_index, "path": "rotation" }
+                    "target": { "node": node_idx, "path": "rotation" }
                 }));
             }
 
@@ -883,7 +971,7 @@ pub(crate) fn write_full_scene_to_glb(
                 }));
                 channels.push(json!({
                     "sampler": sc_sampler,
-                    "target": { "node": tr.node_index, "path": "scale" }
+                    "target": { "node": node_idx, "path": "scale" }
                 }));
             }
 
@@ -919,7 +1007,7 @@ pub(crate) fn write_full_scene_to_glb(
                 }));
                 channels.push(json!({
                     "sampler": w_sampler,
-                    "target": { "node": tr.node_index, "path": "weights" }
+                    "target": { "node": node_idx, "path": "weights" }
                 }));
             }
         }

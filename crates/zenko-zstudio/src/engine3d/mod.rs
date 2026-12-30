@@ -25,6 +25,7 @@ pub(crate) mod io;
 pub mod material_graph;
 pub mod math;
 pub mod mesh_baker;
+pub mod organic;
 pub mod pbr_extra;
 pub(crate) mod postfx;
 pub(crate) mod raster;
@@ -77,13 +78,18 @@ pub use mesh_baker::{
     compute_welded_vertex_curvature, detect_uv_seams, displace_mesh_by_height_map,
     displace_mesh_by_plane, pull_push_pad_plane,
 };
+pub use organic::{
+    MathExpr, UvPaintLayer, UvPaintSpec, bake_uv_paint_textures, build_parametric_grid_mesh,
+    build_parametric_surface_mesh,
+};
 pub use pbr_extra::{Texture2D, TextureWrapMode};
 pub use rigging::{
     AnimationClip3D, AnimationTargetProperty3D, AnimationTrack3D, Bone3D, IkChain3D,
     KeyframeInterpolation3D, MixerAction3D, MixerFrameState, MorphTarget3D, Skeleton3D,
     SkinVertexInfluence, TrackKeyframe3D, apply_linear_blend_skinning, apply_morph_targets,
-    compute_automatic_bone_weights, evaluate_animation_mixer, evaluate_skeleton_skin_matrices,
-    quat_from_unit_vectors, quat_mul, quat_normalize, quat_slerp,
+    compute_automatic_bone_weights, evaluate_animation_mixer, evaluate_skeleton_local_poses,
+    evaluate_skeleton_skin_matrices, evaluate_skeleton_world_matrices, quat_from_unit_vectors,
+    quat_mul, quat_normalize, quat_slerp,
 };
 pub use scene_extras::{
     ClippingPlane3D, Decal3D, InstanceTransform3D, LodLevel3D, PointShape3D, ScatterConfig3D,
@@ -108,16 +114,18 @@ use bvh::SceneBvh;
 use constants::{
     DEFAULT_BLOOM_STRENGTH, DEFAULT_BLOOM_THRESHOLD, DEFAULT_CLEARCOAT_ROUGHNESS,
     DEFAULT_EXPOSURE, DEFAULT_FOV_DEG, DEFAULT_IOR, DEFAULT_IRIDESCENCE_IOR,
-    DEFAULT_IRIDESCENCE_THICKNESS_NM, DEFAULT_PATH_TRACE_SPP, DEFAULT_RIM_STRENGTH,
-    DEFAULT_ROUGHNESS, DEFAULT_SHADOW_MAP_SIZE, DEFAULT_SPECULAR_INTENSITY, DEFAULT_SSAA,
-    DEFAULT_SSAO_STRENGTH, DEFAULT_TEX_SCALE, DEFAULT_VIGNETTE, MAX_3D_DEPTH,
-    MAX_3D_PATTERN_COPIES, MAX_3D_TRIANGLES,
+    DEFAULT_IRIDESCENCE_THICKNESS_NM, DEFAULT_PARAMETRIC_U_STEPS, DEFAULT_PARAMETRIC_V_STEPS,
+    DEFAULT_PATH_TRACE_SPP, DEFAULT_RIM_STRENGTH, DEFAULT_ROUGHNESS, DEFAULT_SHADOW_MAP_SIZE,
+    DEFAULT_SPECULAR_INTENSITY, DEFAULT_SSAA, DEFAULT_SSAO_STRENGTH, DEFAULT_TEX_SCALE,
+    DEFAULT_VIGNETTE, MAX_3D_DEPTH, MAX_3D_PART_GROUPS, MAX_3D_PATTERN_COPIES, MAX_3D_TRIANGLES,
+    MAX_STATS_PART_SUMMARIES,
 };
 use environment::PmremCubemap;
 use geometry::{Vertex3D, build_plane_mesh, build_primitive_mesh};
 use io::{
-    GlbExportClip, GlbMeshExtras, GlbNodeRestTrs, GlbNodeTrack, decode_base64_bytes,
-    import_glb_scene_parts, write_full_scene_to_glb, write_scene_to_obj, write_scene_to_stl,
+    GlbExportClip, GlbExportRigGroup, GlbMeshExtras, GlbNodeRestTrs, GlbNodeTrack, GlbTrackTarget,
+    decode_base64_bytes, import_glb_scene_parts, write_full_scene_to_glb, write_scene_to_obj,
+    write_scene_to_stl,
 };
 use rigging::{TargetTransformOverride, eval_keyframe_quat_slerp, eval_keyframe_vec3_sl};
 use math::{resolve_linear_rgb, rotate_around_axis};
@@ -432,6 +440,11 @@ pub struct Material3D {
     /// Optional inline procedural PBR material node graph (`MaterialGraphSpec`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material_graph: Option<Box<MaterialGraphSpec>>,
+    /// Optional declarative UV-space character texture painter (`UvPaintSpec`: irises, tabby stripes,
+    /// chevrons, blush ellipses, fur strands, capsule strokes) baked natively into linear `Texture2D`
+    /// and auto-embedded as PNG inside `.glb` exports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paint_uv: Option<Box<UvPaintSpec>>,
     #[serde(default)]
     pub material_seed: u32,
     #[serde(default)]
@@ -491,6 +504,7 @@ impl Default for Material3D {
             uv_transform: UvTransform2D::default(),
             material_preset: None,
             material_graph: None,
+            paint_uv: None,
             material_seed: 42,
             material_size: 256,
         }
@@ -1000,7 +1014,33 @@ pub enum Primitive3D {
         #[serde(default = "default_cloth_folds")]
         folds: u8,
     },
+    /// Pure-Rust parametric `(u, v) -> (x, y, z)` organic surface sculpted via compiled math
+    /// expressions (`u`, `v`, `pi`, `tau`, `sin`/`cos`/`exp`/`pow`/`smoothstep`/`mix`/`clamp`/`noise`/`fbm`).
+    #[serde(alias = "surface_uv", alias = "parametric")]
+    ParametricSurface {
+        x_expr: String,
+        y_expr: String,
+        z_expr: String,
+        #[serde(default = "default_param_uv_range")]
+        u_range: [f32; 2],
+        #[serde(default = "default_param_uv_range")]
+        v_range: [f32; 2],
+        #[serde(default = "default_param_u_steps")]
+        u_steps: u16,
+        #[serde(default = "default_param_v_steps")]
+        v_steps: u16,
+        #[serde(default)]
+        closed_u: bool,
+        #[serde(default)]
+        closed_v: bool,
+        #[serde(default)]
+        cap_poles: bool,
+    },
 }
+
+fn default_param_uv_range() -> [f32; 2] { [0.0, 1.0] }
+fn default_param_u_steps() -> u16 { DEFAULT_PARAMETRIC_U_STEPS }
+fn default_param_v_steps() -> u16 { DEFAULT_PARAMETRIC_V_STEPS }
 
 fn default_knot_p() -> u16 { 2 }
 fn default_knot_q() -> u16 { 3 }
@@ -1116,22 +1156,136 @@ pub enum PartMatchMode3D {
     Exact,
     Prefix,
     Suffix,
+    Glob,
+}
+
+/// Deterministic zero-regex two-pointer ASCII glob matcher (`*` = 0+ chars, `?` = 1 char).
+fn glob_match_ascii_bytes(pat: &[u8], text: &[u8]) -> bool {
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti: usize = 0;
+    while ti < text.len() {
+        if pi < pat.len() && (pat[pi] == b'?' || pat[pi] == text[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < pat.len() && pat[pi] == b'*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < pat.len() && pat[pi] == b'*' {
+        pi += 1;
+    }
+    pi == pat.len()
 }
 
 impl PartMatchMode3D {
+    /// Matches `name` against `pattern`, supporting `|` alternation (e.g. `"Head|Ear|Eye|Nose"`)
+    /// across all modes plus zero-regex `*`/`?` wildcards in `Glob` mode.
     pub fn matches(self, name: &str, pattern: &str) -> bool {
         let pat = pattern.trim();
         if pat.is_empty() {
             return true;
         }
         let n = name.to_ascii_lowercase();
-        let p = pat.to_ascii_lowercase();
-        match self {
-            Self::Contains => n.contains(&p),
-            Self::Exact => n == p,
-            Self::Prefix => n.starts_with(&p),
-            Self::Suffix => n.ends_with(&p),
+        let n_bytes = n.as_bytes();
+        pat.split('|').any(|branch| {
+            let trimmed = branch.trim();
+            if trimmed.is_empty() {
+                return false;
+            }
+            let p = trimmed.to_ascii_lowercase();
+            match self {
+                Self::Contains => n.contains(&p),
+                Self::Exact => n == p,
+                Self::Prefix => n.starts_with(&p),
+                Self::Suffix => n.ends_with(&p),
+                Self::Glob => glob_match_ascii_bytes(p.as_bytes(), n_bytes),
+            }
+        })
+    }
+}
+
+/// Hierarchical rig group (glTF 2.0 parent-child Empty pivot node) that groups named parts or
+/// imported `.glb` sub-meshes under an optional `parent` group, computes an automatic member
+/// bounding-box centroid when `pivot` is omitted, and exports true nested glTF `nodes[].children`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PartGroup3D {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub members: Vec<String>,
+    #[serde(default)]
+    pub match_mode: PartMatchMode3D,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pivot: Option<[f32; 3]>,
+    #[serde(default)]
+    pub position: [f32; 3],
+    #[serde(default)]
+    pub rotation_deg: [f32; 3],
+    #[serde(default = "default_scale_arr")]
+    pub scale: [f32; 3],
+    #[serde(default)]
+    pub spin_deg_per_sec: [f32; 3],
+    #[serde(default)]
+    pub bob_amp: f32,
+    #[serde(default = "default_one")]
+    pub bob_freq: f32,
+    #[serde(default)]
+    pub bob_phase: f32,
+    #[serde(default)]
+    pub sway_deg: [f32; 3],
+    #[serde(default = "default_one")]
+    pub sway_freq: f32,
+    #[serde(default)]
+    pub keyframes: Vec<Keyframe3D>,
+    #[serde(default)]
+    pub loop_mode: LoopMode3D,
+}
+
+impl Default for PartGroup3D {
+    fn default() -> Self {
+        Self {
+            name: "group".to_string(),
+            parent: None,
+            members: Vec::new(),
+            match_mode: PartMatchMode3D::Contains,
+            pivot: None,
+            position: [0.0; 3],
+            rotation_deg: [0.0; 3],
+            scale: default_scale_arr(),
+            spin_deg_per_sec: [0.0; 3],
+            bob_amp: 0.0,
+            bob_freq: 1.0,
+            bob_phase: 0.0,
+            sway_deg: [0.0; 3],
+            sway_freq: 1.0,
+            keyframes: Vec::new(),
+            loop_mode: LoopMode3D::Loop,
         }
+    }
+}
+
+impl PartGroup3D {
+    pub fn matches_part(&self, part_name: &str) -> bool {
+        self.members
+            .iter()
+            .any(|pat| self.match_mode.matches(part_name, pat))
+    }
+
+    pub fn is_animated(&self) -> bool {
+        !self.keyframes.is_empty()
+            || self.bob_amp.abs() > 1e-5
+            || self.spin_deg_per_sec.iter().any(|v| v.abs() > 1e-5)
+            || self.sway_deg.iter().any(|v| v.abs() > 1e-5)
     }
 }
 
@@ -1333,6 +1487,10 @@ pub struct Scene3DSpec {
     /// applied hierarchically in declaration order.
     #[serde(default)]
     pub part_animations: Vec<PartAnimation3D>,
+    /// Hierarchical rig pivot groups (`PartGroup3D`) that bind sets of named parts/sub-meshes
+    /// under parent-child Empty pivot nodes in both CPU renders and exported glTF 2.0 `.glb`s.
+    #[serde(default)]
+    pub part_groups: Vec<PartGroup3D>,
     /// Hierarchical bone skeletons & live FABRIK IK chains bound by name via `Object3D.skeleton`.
     #[serde(default)]
     pub skeletons: Vec<Skeleton3D>,
@@ -1379,6 +1537,7 @@ impl Scene3DSpec {
     pub fn has_animations(&self) -> bool {
         !self.clips.is_empty()
             || self.part_animations.iter().any(PartAnimation3D::is_animated)
+            || self.part_groups.iter().any(PartGroup3D::is_animated)
             || self.objects.iter().any(Object3D::has_animations_recursive)
             || self.skeletons.iter().any(|sk| {
                 sk.bones.iter().any(|b| !b.keyframes.is_empty())
@@ -1397,11 +1556,16 @@ impl Scene3DSpec {
             .iter()
             .flat_map(|p| p.keyframes.iter().map(|k| k.time_sec))
             .fold(max_obj, f32::max);
+        let max_group = self
+            .part_groups
+            .iter()
+            .flat_map(|g| g.keyframes.iter().map(|k| k.time_sec))
+            .fold(max_part, f32::max);
         let max_clip = self
             .clips
             .iter()
             .map(AnimationClip3D::effective_duration)
-            .fold(max_part, f32::max);
+            .fold(max_group, f32::max);
         let max_skel = self
             .skeletons
             .iter()
@@ -1420,6 +1584,18 @@ impl Scene3DSpec {
     }
 }
 
+/// Per-part geometry inventory surfaced inside `Scene3DStats` (names, counts, bounds, and center
+/// pivot hints for every mesh and imported `.glb` sub-part).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Scene3DPartSummary {
+    pub name: String,
+    pub vertex_count: usize,
+    pub triangle_count: usize,
+    pub bounds_min: [f32; 3],
+    pub bounds_max: [f32; 3],
+    pub center: [f32; 3],
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Scene3DStats {
     pub mesh_count: usize,
@@ -1427,6 +1603,8 @@ pub struct Scene3DStats {
     pub triangle_count: usize,
     pub bounds_min: [f32; 3],
     pub bounds_max: [f32; 3],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Scene3DPartSummary>,
 }
 
 // ============================================================================
@@ -1539,6 +1717,8 @@ pub struct ResolvedMaterial3D {
 #[derive(Debug, Clone)]
 pub struct WorldMesh {
     pub name: String,
+    /// Owning `Object3D.id` (preserved across imported `.glb` sub-meshes for skinning/morph export).
+    pub source_object_id: Option<String>,
     pub vertices: Vec<Vertex3D>,
     pub indices: Vec<[u32; 3]>,
     pub material: ResolvedMaterial3D,
@@ -1554,12 +1734,38 @@ pub struct FlattenedScene3D {
 
 impl FlattenedScene3D {
     pub fn stats(&self) -> Scene3DStats {
+        let mut parts = Vec::with_capacity(self.meshes.len().min(MAX_STATS_PART_SUMMARIES));
+        for mesh in &self.meshes {
+            if mesh.name == "studio_ground" || parts.len() >= MAX_STATS_PART_SUMMARIES {
+                continue;
+            }
+            let mut mn = Vec3::splat(f32::INFINITY);
+            let mut mx = Vec3::splat(f32::NEG_INFINITY);
+            for v in &mesh.vertices {
+                mn = mn.min(v.pos);
+                mx = mx.max(v.pos);
+            }
+            if !mn.x.is_finite() {
+                mn = Vec3::ZERO;
+                mx = Vec3::ZERO;
+            }
+            let center = mn.add(mx).scale(0.5);
+            parts.push(Scene3DPartSummary {
+                name: mesh.name.clone(),
+                vertex_count: mesh.vertices.len(),
+                triangle_count: mesh.indices.len(),
+                bounds_min: mn.to_array(),
+                bounds_max: mx.to_array(),
+                center: center.to_array(),
+            });
+        }
         Scene3DStats {
             mesh_count: self.meshes.len(),
             vertex_count: self.total_vertices,
             triangle_count: self.total_triangles,
             bounds_min: self.bounds_min.to_array(),
             bounds_max: self.bounds_max.to_array(),
+            parts,
         }
     }
 }
@@ -1731,6 +1937,19 @@ fn resolve_material(mat: &Material3D, theme: &DocumentTheme) -> ResolvedMaterial
         }
         metallic = 1.0;
         roughness = 1.0;
+    }
+
+    // 1b. Bake declarative UV-space character texture (`paint_uv`) when present
+    if let Some(ref paint) = mat.paint_uv {
+        let (albedo_tex, orm_opt) = bake_uv_paint_textures(paint, theme);
+        base_color_map = Some(albedo_tex);
+        if mat.color == default_mat_color() {
+            base = Vec3::ONE;
+        }
+        if let Some(orm_tex) = orm_opt {
+            metallic_roughness_map = Some(orm_tex);
+            roughness = 1.0;
+        }
     }
 
     // 2. Load any explicit external 2D image texture paths (overrides cooked maps per-slot)
@@ -1953,6 +2172,11 @@ fn flatten_scene3d(
         )?;
     }
 
+    // Apply hierarchical `PartGroup3D` parent-child rig pivots (with auto-centroid pivot resolution)
+    if !spec.part_groups.is_empty() {
+        apply_part_groups_to_meshes(&mut meshes, &spec.part_groups, &mixer, t, &mut bmin, &mut bmax);
+    }
+
     // Project `Decal3D` stickers onto the flattened meshes via OBB Sutherland-Hodgman clipping
     if !spec.decals.is_empty() {
         let mut projected_decals = Vec::new();
@@ -2001,6 +2225,7 @@ fn flatten_scene3d(
         floor_mat.texture_scale = 12.0;
         meshes.push(WorldMesh {
             name: "studio_ground".into(),
+            source_object_id: None,
             vertices: floor_raw.vertices,
             indices: floor_raw.indices,
             material: floor_mat,
@@ -2035,6 +2260,7 @@ fn flatten_scene3d(
         catcher_mat.rim_strength = 0.0;
         meshes.push(WorldMesh {
             name: "studio_ground".into(),
+            source_object_id: None,
             vertices: floor_raw.vertices,
             indices: floor_raw.indices,
             material: catcher_mat,
@@ -2056,11 +2282,10 @@ fn flatten_scene3d(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn eval_trs_matrix_at(
+fn eval_trs_components_at(
     base_pos: [f32; 3],
     base_rot: [f32; 3],
     base_scale: [f32; 3],
-    pivot: [f32; 3],
     spin_deg_per_sec: [f32; 3],
     bob_amp: f32,
     bob_freq: f32,
@@ -2071,7 +2296,7 @@ fn eval_trs_matrix_at(
     loop_mode: LoopMode3D,
     mixer_override: Option<&TargetTransformOverride>,
     t: f32,
-) -> Mat4 {
+) -> (Vec3, [f32; 4], Vec3) {
     let base_quat = Mat4::euler_deg_to_quat(Vec3::from_array(base_rot));
     let (mut kf_pos, mut kf_quat, mut kf_scale) = if keyframes.is_empty() {
         (
@@ -2120,7 +2345,320 @@ fn eval_trs_matrix_at(
     } else {
         kf_quat
     };
+    (pos, final_quat, kf_scale)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_trs_matrix_at(
+    base_pos: [f32; 3],
+    base_rot: [f32; 3],
+    base_scale: [f32; 3],
+    pivot: [f32; 3],
+    spin_deg_per_sec: [f32; 3],
+    bob_amp: f32,
+    bob_freq: f32,
+    bob_phase: f32,
+    sway_deg: [f32; 3],
+    sway_freq: f32,
+    keyframes: &[Keyframe3D],
+    loop_mode: LoopMode3D,
+    mixer_override: Option<&TargetTransformOverride>,
+    t: f32,
+) -> Mat4 {
+    let (pos, final_quat, kf_scale) = eval_trs_components_at(
+        base_pos,
+        base_rot,
+        base_scale,
+        spin_deg_per_sec,
+        bob_amp,
+        bob_freq,
+        bob_phase,
+        sway_deg,
+        sway_freq,
+        keyframes,
+        loop_mode,
+        mixer_override,
+        t,
+    );
     Mat4::from_trs_quat_pivot(pos, final_quat, kf_scale, Vec3::from_array(pivot))
+}
+
+struct ResolvedPartGroup<'a> {
+    group: &'a PartGroup3D,
+    parent_idx: Option<usize>,
+    pivot: Vec3,
+    local_rest_offset: Vec3,
+    member_mesh_indices: Vec<usize>,
+}
+
+/// Resolves cycle-free `PartGroup3D` parent-child hierarchy, topological evaluation order,
+/// single deepest-owner mesh assignment, and automatic member/descendant centroid pivots.
+fn resolve_part_groups<'a>(
+    groups: &'a [PartGroup3D],
+    mesh_bounds: &[(&str, Vec3, Vec3)],
+) -> (Vec<ResolvedPartGroup<'a>>, Vec<usize>, Vec<Option<usize>>) {
+    let n = groups.len().min(MAX_3D_PART_GROUPS);
+    if n == 0 {
+        return (Vec::new(), Vec::new(), vec![None; mesh_bounds.len()]);
+    }
+    let mut name_to_idx = std::collections::BTreeMap::<String, usize>::new();
+    for (i, g) in groups[..n].iter().enumerate() {
+        let key = g.name.trim().to_ascii_lowercase();
+        if !key.is_empty() {
+            name_to_idx.insert(key, i);
+        }
+    }
+
+    let mut parent_idx: Vec<Option<usize>> = groups[..n]
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            g.parent
+                .as_deref()
+                .map(|p| p.trim().to_ascii_lowercase())
+                .and_then(|k| name_to_idx.get(&k).copied())
+                .filter(|&p| p != i)
+        })
+        .collect();
+
+    // Break any parent cycles deterministically and compute exact tree depth
+    let mut depths = vec![0usize; n];
+    for i in 0..n {
+        let mut cur = parent_idx[i];
+        let mut depth = 0usize;
+        let mut visited = vec![false; n];
+        visited[i] = true;
+        while let Some(p) = cur {
+            if visited[p] || depth >= MAX_3D_DEPTH {
+                parent_idx[i] = None;
+                depth = 0;
+                break;
+            }
+            visited[p] = true;
+            depth += 1;
+            cur = parent_idx[p];
+        }
+        depths[i] = depth;
+    }
+
+    let mut topo: Vec<usize> = (0..n).collect();
+    topo.sort_by_key(|&i| (depths[i], i));
+
+    // Assign each mesh to its deepest matching group (ties broken by last declared group)
+    let mut member_lists: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut mesh_owners: Vec<Option<usize>> = vec![None; mesh_bounds.len()];
+    for (mi, &(mname, _, _)) in mesh_bounds.iter().enumerate() {
+        if mname == "studio_ground" {
+            continue;
+        }
+        let mut best: Option<(usize, usize)> = None;
+        for (gi, g) in groups[..n].iter().enumerate() {
+            if g.matches_part(mname) {
+                let cand = (depths[gi], gi);
+                if best.is_none_or(|b| cand >= b) {
+                    best = Some(cand);
+                }
+            }
+        }
+        if let Some((_, owner)) = best {
+            member_lists[owner].push(mi);
+            mesh_owners[mi] = Some(owner);
+        }
+    }
+
+    // Resolve pivots bottom-up so pure parent container groups inherit descendants' bounds
+    let mut pivots = vec![Vec3::ZERO; n];
+    let mut group_bmin = vec![Vec3::splat(f32::INFINITY); n];
+    let mut group_bmax = vec![Vec3::splat(f32::NEG_INFINITY); n];
+    for &gi in topo.iter().rev() {
+        let mut mn = Vec3::splat(f32::INFINITY);
+        let mut mx = Vec3::splat(f32::NEG_INFINITY);
+        for &mi in &member_lists[gi] {
+            let (_, b0, b1) = mesh_bounds[mi];
+            if b0.x.is_finite() && b1.x.is_finite() {
+                mn = mn.min(b0);
+                mx = mx.max(b1);
+            }
+        }
+        for (cj, &p) in parent_idx.iter().enumerate() {
+            if p == Some(gi) && group_bmin[cj].x.is_finite() && group_bmax[cj].x.is_finite() {
+                mn = mn.min(group_bmin[cj]);
+                mx = mx.max(group_bmax[cj]);
+            }
+        }
+        group_bmin[gi] = mn;
+        group_bmax[gi] = mx;
+        pivots[gi] = if let Some(explicit) = groups[gi].pivot {
+            Vec3::from_array(explicit)
+        } else if mn.x.is_finite() && mx.x.is_finite() {
+            mn.add(mx).scale(0.5)
+        } else {
+            Vec3::ZERO
+        };
+    }
+
+    let mut local_offsets = vec![Vec3::ZERO; n];
+    for &gi in &topo {
+        let p_piv = parent_idx[gi].map(|p| pivots[p]).unwrap_or(Vec3::ZERO);
+        local_offsets[gi] = pivots[gi].sub(p_piv);
+    }
+
+    let resolved = (0..n)
+        .map(|gi| ResolvedPartGroup {
+            group: &groups[gi],
+            parent_idx: parent_idx[gi],
+            pivot: pivots[gi],
+            local_rest_offset: local_offsets[gi],
+            member_mesh_indices: std::mem::take(&mut member_lists[gi]),
+        })
+        .collect();
+    (resolved, topo, mesh_owners)
+}
+
+/// Evaluates every `ResolvedPartGroup` at timestamp `t`, returning both:
+/// - `world_deltas[gi]`: rest-to-posed world matrix for member meshes (`W_gi * T(-pivot_gi)`)
+/// - `local_trs[gi]`: glTF 2.0 parent-relative `(translation, rotation_quat, scale)`
+fn eval_part_groups_at(
+    resolved: &[ResolvedPartGroup<'_>],
+    topo: &[usize],
+    mixer: &MixerFrameState,
+    t: f32,
+) -> (Vec<Mat4>, Vec<(Vec3, [f32; 4], Vec3)>) {
+    let n = resolved.len();
+    let mut world = vec![Mat4::IDENTITY; n];
+    let mut local_trs = vec![(Vec3::ZERO, [0.0, 0.0, 0.0, 1.0], Vec3::ONE); n];
+
+    for &gi in topo {
+        let rg = &resolved[gi];
+        let g = rg.group;
+        let (d_pos, q, s) = eval_trs_components_at(
+            g.position,
+            g.rotation_deg,
+            g.scale,
+            g.spin_deg_per_sec,
+            g.bob_amp,
+            g.bob_freq,
+            g.bob_phase,
+            g.sway_deg,
+            g.sway_freq,
+            &g.keyframes,
+            g.loop_mode,
+            mixer.transforms.get(&g.name),
+            t,
+        );
+        let node_pos = rg.local_rest_offset.add(d_pos);
+        local_trs[gi] = (node_pos, q, s);
+        let local_m = Mat4::from_trs_quat_pivot(node_pos, q, s, Vec3::ZERO);
+        world[gi] = match rg.parent_idx {
+            Some(p) => world[p].mul(local_m),
+            None => local_m,
+        };
+    }
+
+    let world_deltas = (0..n)
+        .map(|gi| world[gi].mul(Mat4::from_translation(resolved[gi].pivot.scale(-1.0))))
+        .collect();
+    (world_deltas, local_trs)
+}
+
+fn apply_part_groups_to_meshes(
+    meshes: &mut [WorldMesh],
+    groups: &[PartGroup3D],
+    mixer: &MixerFrameState,
+    t: f32,
+    bmin: &mut Vec3,
+    bmax: &mut Vec3,
+) {
+    let bounds_owned: Vec<(Vec3, Vec3)> = meshes
+        .iter()
+        .map(|m| {
+            let mut mn = Vec3::splat(f32::INFINITY);
+            let mut mx = Vec3::splat(f32::NEG_INFINITY);
+            for v in &m.vertices {
+                mn = mn.min(v.pos);
+                mx = mx.max(v.pos);
+            }
+            (mn, mx)
+        })
+        .collect();
+    let mesh_bounds: Vec<(&str, Vec3, Vec3)> = meshes
+        .iter()
+        .zip(bounds_owned.iter())
+        .map(|(m, &(mn, mx))| (m.name.as_str(), mn, mx))
+        .collect();
+
+    let (resolved, topo, owners) = resolve_part_groups(groups, &mesh_bounds);
+    if resolved.is_empty() {
+        return;
+    }
+    let (world_deltas, _) = eval_part_groups_at(&resolved, &topo, mixer, t);
+
+    let mut new_bmin = Vec3::splat(f32::INFINITY);
+    let mut new_bmax = Vec3::splat(f32::NEG_INFINITY);
+    for (mi, mesh) in meshes.iter_mut().enumerate() {
+        if let Some(gi) = owners.get(mi).copied().flatten() {
+            let delta_m = world_deltas[gi];
+            let flip = matrix_has_negative_det(delta_m);
+            for v in &mut mesh.vertices {
+                v.pos = delta_m.transform_point(v.pos);
+                v.normal = delta_m.transform_normal(v.normal);
+                new_bmin = new_bmin.min(v.pos);
+                new_bmax = new_bmax.max(v.pos);
+            }
+            if flip {
+                for tri in &mut mesh.indices {
+                    tri.swap(1, 2);
+                }
+            }
+        } else {
+            for v in &mesh.vertices {
+                new_bmin = new_bmin.min(v.pos);
+                new_bmax = new_bmax.max(v.pos);
+            }
+        }
+    }
+    if new_bmin.x.is_finite() {
+        *bmin = new_bmin;
+        *bmax = new_bmax;
+    }
+}
+
+/// Applies `Object3D` morph targets & skeletal Linear Blend Skinning (with automatic bone-weight
+/// binding when explicit `skin_weights` are omitted) — shared cleanly by both procedural primitives
+/// AND imported `.glb` sub-meshes!
+fn deform_mesh_with_object_rig(
+    built: &mut geometry::RawMesh,
+    obj: &Object3D,
+    node_name: &str,
+    mixer: &MixerFrameState,
+    skeletons: &std::collections::BTreeMap<&str, (&Skeleton3D, Vec<Mat4>)>,
+) {
+    if !obj.morph_targets.is_empty() {
+        let w_ov = mixer
+            .morph_weights
+            .get(node_name)
+            .map(Vec::as_slice)
+            .or_else(|| {
+                if obj.morph_weights.is_empty() {
+                    None
+                } else {
+                    Some(obj.morph_weights.as_slice())
+                }
+            });
+        apply_morph_targets(built, &obj.morph_targets, w_ov);
+    }
+    if let Some(ref skel_name) = obj.skeleton
+        && let Some(&(skel, ref skin_mats)) = skeletons.get(skel_name.as_str())
+    {
+        let auto_weights;
+        let weights = if obj.skin_weights.len() == built.vertices.len() {
+            obj.skin_weights.as_slice()
+        } else {
+            auto_weights = compute_automatic_bone_weights(built, skel);
+            auto_weights.as_slice()
+        };
+        apply_linear_blend_skinning(built, weights, skin_mats);
+    }
 }
 
 fn eval_part_animations_matrix(
@@ -2302,32 +2840,7 @@ fn flatten_object_recursive(
     } else {
         obj.geometry.as_ref().map(|geom| {
             let mut built = build_primitive_mesh(geom);
-            if !obj.morph_targets.is_empty() {
-                let w_ov = mixer
-                    .morph_weights
-                    .get(node_name)
-                    .map(Vec::as_slice)
-                    .or_else(|| {
-                        if obj.morph_weights.is_empty() {
-                            None
-                        } else {
-                            Some(obj.morph_weights.as_slice())
-                        }
-                    });
-                apply_morph_targets(&mut built, &obj.morph_targets, w_ov);
-            }
-            if let Some(ref skel_name) = obj.skeleton
-                && let Some(&(skel, ref skin_mats)) = skeletons.get(skel_name.as_str())
-            {
-                let auto_weights;
-                let weights = if obj.skin_weights.len() == built.vertices.len() {
-                    obj.skin_weights.as_slice()
-                } else {
-                    auto_weights = compute_automatic_bone_weights(&built, skel);
-                    auto_weights.as_slice()
-                };
-                apply_linear_blend_skinning(&mut built, weights, skin_mats);
-            }
+            deform_mesh_with_object_rig(&mut built, obj, node_name, mixer, skeletons);
             if !obj.lod_levels.is_empty()
                 && let Some((first_m, _)) = instances.first()
             {
@@ -2347,6 +2860,14 @@ fn flatten_object_recursive(
         })
     };
 
+    let needs_imported_deform = !obj.morph_targets.is_empty()
+        || obj.skeleton.is_some()
+        || (!skip_materials
+            && obj
+                .texture_stack
+                .as_ref()
+                .is_some_and(|st| !st.layers.is_empty()));
+
     for (inst_idx, (world_m, tint)) in instances.into_iter().enumerate() {
         let mut inst_mat = mat.clone();
         if let Some(c) = tint {
@@ -2364,11 +2885,29 @@ fn flatten_object_recursive(
                 } else {
                     format!("{}_{}_{}", part.name, inst_idx, p_idx)
                 };
+                let mut part_mat = part.material.clone().unwrap_or_else(|| inst_mat.clone());
+                let deformed_mesh_opt = if needs_imported_deform {
+                    let mut cloned = part.mesh.clone();
+                    deform_mesh_with_object_rig(&mut cloned, obj, &part_name, mixer, skeletons);
+                    if !skip_materials
+                        && let Some(ref stack) = obj.texture_stack
+                        && !stack.layers.is_empty()
+                        && let Ok((baked_set, eff_mesh)) =
+                            compose_texture_stack(&cloned, None, None, stack)
+                    {
+                        cloned = eff_mesh;
+                        apply_baked_material_set_to_resolved(&baked_set, &mut part_mat);
+                    }
+                    Some(cloned)
+                } else {
+                    None
+                };
+                let src_mesh = deformed_mesh_opt.as_ref().unwrap_or(&part.mesh);
                 let (part_anim_m, _) = eval_part_animations_matrix(&part_name, part_anims, t);
                 let final_m = world_m.mul(part_anim_m);
                 let flip_winding = matrix_has_negative_det(final_m);
-                let mut world_verts = Vec::with_capacity(part.mesh.vertices.len());
-                for v in &part.mesh.vertices {
+                let mut world_verts = Vec::with_capacity(src_mesh.vertices.len());
+                for v in &src_mesh.vertices {
                     let wp = final_m.transform_point(v.pos);
                     let wn = final_m.transform_normal(v.normal);
                     *bmin = bmin.min(wp);
@@ -2380,21 +2919,22 @@ fn flatten_object_recursive(
                     });
                 }
                 let indices = if flip_winding {
-                    part.mesh
+                    src_mesh
                         .indices
                         .iter()
                         .map(|&[a, b, c]| [a, c, b])
                         .collect()
                 } else {
-                    part.mesh.indices.clone()
+                    src_mesh.indices.clone()
                 };
                 *total_verts += world_verts.len();
                 *total_tris += indices.len();
                 out_meshes.push(WorldMesh {
                     name: part_name,
+                    source_object_id: Some(node_name.to_string()),
                     vertices: world_verts,
                     indices,
-                    material: part.material.clone().unwrap_or_else(|| inst_mat.clone()),
+                    material: part_mat,
                 });
             }
         } else if let Some(ref raw) = base_mesh {
@@ -2432,6 +2972,7 @@ fn flatten_object_recursive(
             *total_tris += indices.len();
             out_meshes.push(WorldMesh {
                 name: mesh_name,
+                source_object_id: Some(node_name.to_string()),
                 vertices: world_verts,
                 indices,
                 material: inst_mat,
@@ -2886,16 +3427,16 @@ pub fn render_scene3d_to_png(
     Ok((out, stats))
 }
 
-pub fn export_scene3d_to_glb(
-    spec: &Scene3DSpec,
-    time_sec: f64,
-    theme: &DocumentTheme,
-) -> ZStudioResult<(Vec<u8>, Scene3DStats)> {
-    let flattened = flatten_scene3d(spec, time_sec, theme)?;
+fn build_glb_mesh_extras(spec: &Scene3DSpec, flattened: &FlattenedScene3D) -> Vec<GlbMeshExtras> {
     let mut extras = Vec::with_capacity(flattened.meshes.len());
     for mesh in &flattened.meshes {
         let mut ex = GlbMeshExtras::default();
-        if let Some(obj) = find_object_by_id(&spec.objects, &mesh.name) {
+        let owner_obj = find_object_by_id(&spec.objects, &mesh.name).or_else(|| {
+            mesh.source_object_id
+                .as_deref()
+                .and_then(|sid| find_object_by_id(&spec.objects, sid))
+        });
+        if let Some(obj) = owner_obj {
             if !obj.morph_targets.is_empty() {
                 ex.morph_targets = obj.morph_targets.clone();
                 ex.morph_weights = obj.morph_weights.clone();
@@ -2917,7 +3458,17 @@ pub fn export_scene3d_to_glb(
         }
         extras.push(ex);
     }
-    write_full_scene_to_glb(&flattened, &[], &extras, &spec.skeletons, &[])
+    extras
+}
+
+pub fn export_scene3d_to_glb(
+    spec: &Scene3DSpec,
+    time_sec: f64,
+    theme: &DocumentTheme,
+) -> ZStudioResult<(Vec<u8>, Scene3DStats)> {
+    let flattened = flatten_scene3d(spec, time_sec, theme)?;
+    let extras = build_glb_mesh_extras(spec, &flattened);
+    write_full_scene_to_glb(&flattened, &[], &extras, &[], &spec.skeletons, &[])
 }
 
 /// Exports a cooked `BakedMaterialSet` directly onto a studio showcase primitive (`.glb` with
@@ -2976,6 +3527,7 @@ pub fn export_baked_material_showcase_glb(
     let flattened = FlattenedScene3D {
         meshes: vec![WorldMesh {
             name: mesh_name,
+            source_object_id: None,
             vertices: raw.vertices,
             indices: raw.indices,
             material: mat,
@@ -2985,7 +3537,7 @@ pub fn export_baked_material_showcase_glb(
         total_vertices,
         total_triangles,
     };
-    write_full_scene_to_glb(&flattened, &[], &[GlbMeshExtras::default()], &[], &[])
+    write_full_scene_to_glb(&flattened, &[], &[GlbMeshExtras::default()], &[], &[], &[])
 }
 
 fn find_object_by_id<'a>(objects: &'a [Object3D], id: &str) -> Option<&'a Object3D> {
@@ -3002,6 +3554,7 @@ fn find_object_by_id<'a>(objects: &'a [Object3D], id: &str) -> Option<&'a Object
 
 struct RestPartRecord {
     name: String,
+    source_object_id: Option<String>,
     raw: geometry::RawMesh,
     material: ResolvedMaterial3D,
     anchor_pivot: Vec3,
@@ -3089,6 +3642,7 @@ fn collect_rest_parts_recursive(
                 *total_tris += part.mesh.indices.len();
                 out_parts.push(RestPartRecord {
                     name: part_name,
+                    source_object_id: Some(node_name.to_string()),
                     raw: part.mesh.clone(),
                     material: part.material.clone().unwrap_or_else(|| mat.clone()),
                     anchor_pivot: anchor,
@@ -3114,6 +3668,7 @@ fn collect_rest_parts_recursive(
             *total_tris += raw.indices.len();
             out_parts.push(RestPartRecord {
                 name: mesh_name,
+                source_object_id: Some(node_name.to_string()),
                 raw: raw.clone(),
                 material: mat.clone(),
                 anchor_pivot: anchor,
@@ -3288,9 +3843,110 @@ pub fn export_animated_scene3d_to_glb(
         per_time_mats.push(mats);
     }
 
+    // Compute rest-pose bounds of each part (transformed by m0) for hierarchical `PartGroup3D` resolution
+    let rest_part_bounds: Vec<(Vec3, Vec3)> = rest_parts
+        .iter()
+        .enumerate()
+        .map(|(pi, part)| {
+            let m0 = per_time_mats
+                .first()
+                .and_then(|row| row.get(pi))
+                .copied()
+                .unwrap_or(Mat4::IDENTITY);
+            let mut mn = Vec3::splat(f32::INFINITY);
+            let mut mx = Vec3::splat(f32::NEG_INFINITY);
+            for v in &part.raw.vertices {
+                let wp = m0.transform_point(v.pos);
+                mn = mn.min(wp);
+                mx = mx.max(wp);
+            }
+            (mn, mx)
+        })
+        .collect();
+    let mesh_bounds_ref: Vec<(&str, Vec3, Vec3)> = rest_parts
+        .iter()
+        .zip(rest_part_bounds.iter())
+        .map(|(p, &(mn, mx))| (p.name.as_str(), mn, mx))
+        .collect();
+    let (resolved_groups, group_topo, mesh_owners) =
+        resolve_part_groups(&spec.part_groups, &mesh_bounds_ref);
+
+    // Sample hierarchical `PartGroup3D` local TRS across timeline and emit glTF Empty pivot nodes
+    let mut rig_groups: Vec<GlbExportRigGroup> = Vec::with_capacity(resolved_groups.len());
+    let mut tracks: Vec<GlbNodeTrack> = Vec::new();
+    let mut group_world_deltas_t0: Vec<Mat4> = Vec::new();
+    if !resolved_groups.is_empty() {
+        let mut group_trs_per_t: Vec<Vec<(Vec3, [f32; 4], Vec3)>> =
+            Vec::with_capacity(sample_times.len());
+        for (ti, &t) in sample_times.iter().enumerate() {
+            let mixer_t = evaluate_animation_mixer(&spec.clips, &spec.mixer_actions, t);
+            let (wd, ltrs) = eval_part_groups_at(&resolved_groups, &group_topo, &mixer_t, t);
+            if ti == 0 {
+                group_world_deltas_t0 = wd;
+            }
+            group_trs_per_t.push(ltrs);
+        }
+        for (gi, rg) in resolved_groups.iter().enumerate() {
+            let (t0, q0, s0) = group_trs_per_t[0][gi];
+            rig_groups.push(GlbExportRigGroup {
+                name: rg.group.name.clone(),
+                parent_group: rg.parent_idx,
+                member_mesh_indices: rg.member_mesh_indices.clone(),
+                rest_trs: GlbNodeRestTrs {
+                    translation: t0.to_array(),
+                    rotation: q0,
+                    scale: s0.to_array(),
+                },
+            });
+            let is_group_moving = group_trs_per_t.iter().skip(1).any(|row| {
+                let (tk, qk, sk) = row[gi];
+                tk.sub(t0).len_sq() > 1e-8
+                    || sk.sub(s0).len_sq() > 1e-8
+                    || (qk[0] - q0[0]).abs() > 1e-4
+                    || (qk[1] - q0[1]).abs() > 1e-4
+                    || (qk[2] - q0[2]).abs() > 1e-4
+                    || (qk[3] - q0[3]).abs() > 1e-4
+            });
+            if is_group_moving {
+                let mut translations = Vec::with_capacity(sample_times.len());
+                let mut rotations = Vec::with_capacity(sample_times.len());
+                let mut scales = Vec::with_capacity(sample_times.len());
+                let mut emit_scale = false;
+                let mut prev_q = q0;
+                for row in &group_trs_per_t {
+                    let (tk, mut qk, sk) = row[gi];
+                    let dot = qk[0] * prev_q[0]
+                        + qk[1] * prev_q[1]
+                        + qk[2] * prev_q[2]
+                        + qk[3] * prev_q[3];
+                    if dot < 0.0 {
+                        qk = [-qk[0], -qk[1], -qk[2], -qk[3]];
+                    }
+                    prev_q = qk;
+                    if (sk.x - 1.0).abs() > 1e-4
+                        || (sk.y - 1.0).abs() > 1e-4
+                        || (sk.z - 1.0).abs() > 1e-4
+                    {
+                        emit_scale = true;
+                    }
+                    translations.push(tk.to_array());
+                    rotations.push(qk);
+                    scales.push(sk.to_array());
+                }
+                tracks.push(GlbNodeTrack {
+                    target: GlbTrackTarget::RigGroup(gi),
+                    translations,
+                    rotations,
+                    scales,
+                    emit_scale,
+                    morph_weights: Vec::new(),
+                });
+            }
+        }
+    }
+
     let mut meshes = Vec::with_capacity(rest_parts.len());
     let mut rest_trs: Vec<Option<GlbNodeRestTrs>> = Vec::with_capacity(rest_parts.len());
-    let mut tracks: Vec<GlbNodeTrack> = Vec::new();
     let mut total_verts = 0usize;
     let mut total_mesh_tris = 0usize;
     let mut bmin = Vec3::splat(f32::INFINITY);
@@ -3307,13 +3963,21 @@ pub fn export_animated_scene3d_to_glb(
                 (0..4).any(|c| (0..4).any(|r| (mk.m[c][r] - m0.m[c][r]).abs() > 1e-4))
             })
         });
+        let owner_group = mesh_owners.get(pi).copied().flatten();
+        let group_pivot = owner_group.map(|gi| resolved_groups[gi].pivot);
+        let group_delta_0 = owner_group
+            .and_then(|gi| group_world_deltas_t0.get(gi).copied())
+            .unwrap_or(Mat4::IDENTITY);
 
         let mut out_verts = Vec::with_capacity(part.raw.vertices.len());
         if is_moving {
             let pivot = part.anchor_pivot;
             let pivot_t = Mat4::from_translation(pivot);
+            let inv_group_p = group_pivot
+                .map(|gp| Mat4::from_translation(gp.scale(-1.0)))
+                .unwrap_or(Mat4::IDENTITY);
             for v in &part.raw.vertices {
-                let wp0 = m0.transform_point(v.pos);
+                let wp0 = group_delta_0.transform_point(m0.transform_point(v.pos));
                 bmin = bmin.min(wp0);
                 bmax = bmax.max(wp0);
                 out_verts.push(Vertex3D {
@@ -3322,7 +3986,7 @@ pub fn export_animated_scene3d_to_glb(
                     uv: v.uv,
                 });
             }
-            let (t0, q0, s0) = m0.mul(pivot_t).decompose_trs();
+            let (t0, q0, s0) = inv_group_p.mul(m0).mul(pivot_t).decompose_trs();
             let node_idx = meshes.len();
             rest_trs.push(Some(GlbNodeRestTrs {
                 translation: t0.to_array(),
@@ -3337,7 +4001,7 @@ pub fn export_animated_scene3d_to_glb(
             let mut prev_q = q0;
             for row in &per_time_mats {
                 let mk = row.get(pi).copied().unwrap_or(m0);
-                let (tk, mut qk, sk) = mk.mul(pivot_t).decompose_trs();
+                let (tk, mut qk, sk) = inv_group_p.mul(mk).mul(pivot_t).decompose_trs();
                 // Hemisphere continuity keeps quaternion SLERP on the shortest arc.
                 let dot =
                     qk[0] * prev_q[0] + qk[1] * prev_q[1] + qk[2] * prev_q[2] + qk[3] * prev_q[3];
@@ -3356,7 +4020,7 @@ pub fn export_animated_scene3d_to_glb(
                 scales.push(sk.to_array());
             }
             tracks.push(GlbNodeTrack {
-                node_index: node_idx,
+                target: GlbTrackTarget::Mesh(node_idx),
                 translations,
                 rotations,
                 scales,
@@ -3365,13 +4029,15 @@ pub fn export_animated_scene3d_to_glb(
             });
         } else {
             let flip_winding = matrix_has_negative_det(m0);
+            let local_shift = group_pivot.unwrap_or(Vec3::ZERO);
             for v in &part.raw.vertices {
                 let wp = m0.transform_point(v.pos);
                 let wn = m0.transform_normal(v.normal);
-                bmin = bmin.min(wp);
-                bmax = bmax.max(wp);
+                let posed_wp = group_delta_0.transform_point(wp);
+                bmin = bmin.min(posed_wp);
+                bmax = bmax.max(posed_wp);
                 out_verts.push(Vertex3D {
-                    pos: wp,
+                    pos: wp.sub(local_shift),
                     normal: wn,
                     uv: v.uv,
                 });
@@ -3386,6 +4052,7 @@ pub fn export_animated_scene3d_to_glb(
             total_mesh_tris += indices.len();
             meshes.push(WorldMesh {
                 name: part.name,
+                source_object_id: part.source_object_id,
                 vertices: out_verts,
                 indices,
                 material: part.material,
@@ -3397,10 +4064,85 @@ pub fn export_animated_scene3d_to_glb(
         total_mesh_tris += part.raw.indices.len();
         meshes.push(WorldMesh {
             name: part.name,
+            source_object_id: part.source_object_id,
             vertices: out_verts,
             indices: part.raw.indices,
             material: part.material,
         });
+    }
+
+    // Export animated skeleton joint tracks (including solved FABRIK IK chains!) to glTF `animations[]`
+    for (sk_idx, skel) in spec.skeletons.iter().enumerate() {
+        let b_count = skel.bones.len().min(constants::MAX_3D_BONES);
+        if b_count == 0 {
+            continue;
+        }
+        let has_skel_anim = skel.bones.iter().any(|b| !b.keyframes.is_empty())
+            || skel.ik_chains.iter().any(|c| !c.target_keyframes.is_empty());
+        if !has_skel_anim {
+            continue;
+        }
+        let sampled_bones: Vec<Vec<(Vec3, [f32; 4], Vec3)>> = sample_times
+            .iter()
+            .map(|&t| {
+                let mixer_t = evaluate_animation_mixer(&spec.clips, &spec.mixer_actions, t);
+                evaluate_skeleton_local_poses(skel, &mixer_t, t)
+            })
+            .collect();
+        for bi in 0..b_count {
+            let (t0, q0, s0) = sampled_bones[0][bi];
+            let rest_p = Vec3::from_array(skel.bones[bi].rest_position);
+            let rest_q = Mat4::euler_deg_to_quat(Vec3::from_array(skel.bones[bi].rest_rotation_deg));
+            let bone_moves = sampled_bones.iter().any(|row| {
+                let (tk, qk, sk) = row[bi];
+                tk.sub(rest_p).len_sq() > 1e-8
+                    || sk.sub(Vec3::from_array(skel.bones[bi].rest_scale)).len_sq() > 1e-8
+                    || (qk[0] - rest_q[0]).abs() > 1e-4
+                    || (qk[1] - rest_q[1]).abs() > 1e-4
+                    || (qk[2] - rest_q[2]).abs() > 1e-4
+                    || (qk[3] - rest_q[3]).abs() > 1e-4
+            });
+            if !bone_moves {
+                continue;
+            }
+            let mut translations = Vec::with_capacity(sample_times.len());
+            let mut rotations = Vec::with_capacity(sample_times.len());
+            let mut scales = Vec::with_capacity(sample_times.len());
+            let mut emit_scale = false;
+            let mut prev_q = q0;
+            for row in &sampled_bones {
+                let (tk, mut qk, sk) = row[bi];
+                let dot = qk[0] * prev_q[0]
+                    + qk[1] * prev_q[1]
+                    + qk[2] * prev_q[2]
+                    + qk[3] * prev_q[3];
+                if dot < 0.0 {
+                    qk = [-qk[0], -qk[1], -qk[2], -qk[3]];
+                }
+                prev_q = qk;
+                if (sk.x - 1.0).abs() > 1e-4
+                    || (sk.y - 1.0).abs() > 1e-4
+                    || (sk.z - 1.0).abs() > 1e-4
+                {
+                    emit_scale = true;
+                }
+                translations.push(tk.to_array());
+                rotations.push(qk);
+                scales.push(sk.to_array());
+            }
+            let _ = (t0, s0);
+            tracks.push(GlbNodeTrack {
+                target: GlbTrackTarget::SkeletonJoint {
+                    skeleton_index: sk_idx,
+                    bone_index: bi,
+                },
+                translations,
+                rotations,
+                scales,
+                emit_scale,
+                morph_weights: Vec::new(),
+            });
+        }
     }
 
     if !bmin.x.is_finite() {
@@ -3440,8 +4182,22 @@ pub fn export_animated_scene3d_to_glb(
             enabled: true,
         }];
         let mut c_tracks = Vec::new();
-        for (mi, mesh) in flattened.meshes.iter().enumerate() {
-            let has_tr = clip.tracks.iter().any(|tr| tr.target == mesh.name);
+        // Match clip targets against both mesh nodes and `PartGroup3D` rig pivot nodes
+        let clip_targets: Vec<(String, GlbTrackTarget, Vec3)> = flattened
+            .meshes
+            .iter()
+            .enumerate()
+            .map(|(mi, m)| (m.name.clone(), GlbTrackTarget::Mesh(mi), Vec3::ZERO))
+            .chain(resolved_groups.iter().enumerate().map(|(gi, rg)| {
+                (
+                    rg.group.name.clone(),
+                    GlbTrackTarget::RigGroup(gi),
+                    rg.local_rest_offset,
+                )
+            }))
+            .collect();
+        for (target_name, glb_target, base_offset) in clip_targets {
+            let has_tr = clip.tracks.iter().any(|tr| tr.target == target_name);
             if !has_tr {
                 continue;
             }
@@ -3453,8 +4209,8 @@ pub fn export_animated_scene3d_to_glb(
             let mut any_mw = false;
             for &ct in &c_times {
                 let mf = evaluate_animation_mixer(std::slice::from_ref(clip), &single_act, ct);
-                let ov = mf.transforms.get(&mesh.name);
-                let p = ov.and_then(|o| o.translation).unwrap_or(Vec3::ZERO);
+                let ov = mf.transforms.get(&target_name);
+                let p = base_offset.add(ov.and_then(|o| o.translation).unwrap_or(Vec3::ZERO));
                 let q = ov.and_then(|o| o.rotation_quat).unwrap_or([0.0, 0.0, 0.0, 1.0]);
                 let s = ov.and_then(|o| o.scale).unwrap_or(Vec3::ONE);
                 if (s.x - 1.0).abs() > 1e-4 || (s.y - 1.0).abs() > 1e-4 || (s.z - 1.0).abs() > 1e-4 {
@@ -3463,7 +4219,7 @@ pub fn export_animated_scene3d_to_glb(
                 tr_pos.push(p.to_array());
                 tr_rot.push(q);
                 tr_scl.push(s.to_array());
-                if let Some(mw) = mf.morph_weights.get(&mesh.name) {
+                if let Some(mw) = mf.morph_weights.get(&target_name) {
                     any_mw = true;
                     tr_mw.push(mw.clone());
                 } else {
@@ -3471,7 +4227,7 @@ pub fn export_animated_scene3d_to_glb(
                 }
             }
             c_tracks.push(GlbNodeTrack {
-                node_index: mi,
+                target: glb_target,
                 translations: tr_pos,
                 rotations: tr_rot,
                 scales: tr_scl,
@@ -3487,32 +4243,15 @@ pub fn export_animated_scene3d_to_glb(
             });
         }
     }
-    let mut extras = Vec::with_capacity(flattened.meshes.len());
-    for mesh in &flattened.meshes {
-        let mut ex = GlbMeshExtras::default();
-        if let Some(obj) = find_object_by_id(&spec.objects, &mesh.name) {
-            if !obj.morph_targets.is_empty() {
-                ex.morph_targets = obj.morph_targets.clone();
-                ex.morph_weights = obj.morph_weights.clone();
-            }
-            if let Some(ref skel_name) = obj.skeleton
-                && let Some(sk_idx) = spec.skeletons.iter().position(|s| s.name == *skel_name)
-            {
-                ex.skin_index = Some(sk_idx);
-                let raw_ref = geometry::RawMesh {
-                    vertices: mesh.vertices.clone(),
-                    indices: mesh.indices.clone(),
-                };
-                ex.skin_influences = if obj.skin_weights.len() == mesh.vertices.len() {
-                    obj.skin_weights.clone()
-                } else {
-                    compute_automatic_bone_weights(&raw_ref, &spec.skeletons[sk_idx])
-                };
-            }
-        }
-        extras.push(ex);
-    }
-    write_full_scene_to_glb(&flattened, &rest_trs, &extras, &spec.skeletons, &export_clips)
+    let extras = build_glb_mesh_extras(spec, &flattened);
+    write_full_scene_to_glb(
+        &flattened,
+        &rest_trs,
+        &extras,
+        &rig_groups,
+        &spec.skeletons,
+        &export_clips,
+    )
 }
 
 pub fn export_scene3d_to_obj(
@@ -6188,5 +6927,396 @@ post(tone_mapping="pbr_neutral", pcss=true, ca=1.0, grain=0.04, fxaa=true, grade
                 && mat.metallic_roughness_map.is_some(),
             "DSL texture_stack should embed BaseColor + Normal + ORM PNG maps into GLB"
         );
+    }
+
+    fn parse_glb_json_chunk(glb: &[u8]) -> serde_json::Value {
+        assert!(glb.len() > 28 && &glb[0..4] == b"glTF", "invalid GLB header");
+        let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+        serde_json::from_slice(&glb[20..20 + json_len]).expect("valid glTF JSON chunk")
+    }
+
+    fn build_sample_character_glb(theme: &DocumentTheme) -> Vec<u8> {
+        let base_spec = Scene3DSpec {
+            objects: vec![
+                Object3D {
+                    id: Some("Cat_Body".into()),
+                    geometry: Some(Primitive3D::Sphere {
+                        radius: 0.45,
+                        segments: 16,
+                        rings: 12,
+                    }),
+                    position: [0.0, 0.35, 0.0],
+                    ..Default::default()
+                },
+                Object3D {
+                    id: Some("Cat_Head".into()),
+                    geometry: Some(Primitive3D::Sphere {
+                        radius: 0.30,
+                        segments: 16,
+                        rings: 12,
+                    }),
+                    position: [0.0, 0.92, 0.08],
+                    ..Default::default()
+                },
+                Object3D {
+                    id: Some("Cat_Eye_L".into()),
+                    geometry: Some(Primitive3D::Sphere {
+                        radius: 0.06,
+                        segments: 10,
+                        rings: 8,
+                    }),
+                    position: [-0.11, 0.96, 0.34],
+                    ..Default::default()
+                },
+                Object3D {
+                    id: Some("Cat_Ear_L".into()),
+                    geometry: Some(Primitive3D::Cone {
+                        radius: 0.11,
+                        height: 0.24,
+                        segments: 10,
+                    }),
+                    position: [-0.18, 1.24, 0.06],
+                    ..Default::default()
+                },
+                Object3D {
+                    id: Some("Cat_Tail".into()),
+                    geometry: Some(Primitive3D::Capsule {
+                        radius: 0.07,
+                        length: 0.55,
+                        segments: 10,
+                        rings: 6,
+                    }),
+                    position: [0.0, 0.42, -0.52],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let (glb, _) = export_scene3d_to_glb(&base_spec, 0.0, theme).expect("character GLB");
+        glb
+    }
+
+    #[test]
+    fn per_part_stats_inventory_and_glob_alternation_matching() {
+        let theme = zenko_zcraft::constants::resolve_theme(None);
+        let char_glb = build_sample_character_glb(theme);
+        let b64 = crate::render_svg::encode_base64(&char_glb);
+        let import_spec = Scene3DSpec {
+            objects: vec![Object3D {
+                id: Some("imported_mesh".into()),
+                geometry: Some(Primitive3D::ImportMesh {
+                    format: Export3DFormat::Glb,
+                    data_base64: Some(b64),
+                    text_data: None,
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let flat = flatten_scene3d(&import_spec, 0.0, theme).unwrap();
+        let stats = flat.stats();
+        assert_eq!(stats.parts.len(), 5, "all 5 imported GLB sub-parts must be inventoried");
+        let head = stats
+            .parts
+            .iter()
+            .find(|p| p.name == "Cat_Head")
+            .expect("Cat_Head summary missing");
+        assert!(head.triangle_count > 100);
+        assert!(
+            (head.center[1] - 0.92).abs() < 0.03,
+            "Cat_Head center Y should be ~0.92, got {:?}",
+            head.center
+        );
+
+        // Multi-pattern `|` alternation + zero-regex Glob matching
+        assert!(PartMatchMode3D::Contains.matches("Cat_Head", "Head|Ear|Eye"));
+        assert!(PartMatchMode3D::Contains.matches("Cat_Ear_L", "Head|Ear|Eye"));
+        assert!(!PartMatchMode3D::Contains.matches("Cat_Tail", "Head|Ear|Eye"));
+        assert!(PartMatchMode3D::Glob.matches("Cat_Ear_L", "cat_ear_?"));
+        assert!(!PartMatchMode3D::Glob.matches("Cat_Head", "cat_ear_?"));
+        assert!(PartMatchMode3D::Glob.matches("Cat_Tail", "*head*|*tail"));
+    }
+
+    #[test]
+    fn hierarchical_part_groups_nested_gltf_pivot_nodes_and_dsl() {
+        let theme = zenko_zcraft::constants::resolve_theme(None);
+        let char_glb = build_sample_character_glb(theme);
+        let b64 = crate::render_svg::encode_base64(&char_glb);
+
+        // Author hierarchical parent-child rig via ZStudio-Pipe DSL (`part_group` + `kf_group`)
+        let dsl_src = r##"
+part_group("BodyPivot", members=["Cat_Body|Cat_Tail"], bob=0.06, freq=1.0)
+part_group("HeadPivot", members=["Head|Eye"], parent="BodyPivot", pivot=[0.0, 0.78, 0.05])
+kf_group("HeadPivot", 0.0, rot=[0, 0, 0])
+kf_group("HeadPivot", 1.0, rot=[0, 28, 0])
+kf_group("HeadPivot", 2.0, rot=[0, 0, 0])
+part_group("EarLPivot", members=["*ear_l"], parent="HeadPivot", mode="glob", sway=[14, 0, 0], freq=2.0)
+"##;
+        let compiled = compile_zstudio_dsl(dsl_src, &std::collections::BTreeMap::new()).unwrap();
+        assert_eq!(compiled.part_groups.len(), 3);
+        let mut spec = compiled.into_scene_spec(Scene3DSpec {
+            objects: vec![Object3D {
+                id: Some("imported_mesh".into()),
+                geometry: Some(Primitive3D::ImportMesh {
+                    format: Export3DFormat::Glb,
+                    data_base64: Some(b64),
+                    text_data: None,
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        assert!(spec.has_animations());
+
+        // CPU flatten verifies parent-child propagation to Cat_Ear_L (check ear centroid at x=-0.18!)
+        let f0 = flatten_scene3d(&spec, 0.0, theme).unwrap();
+        let f1 = flatten_scene3d(&spec, 1.0, theme).unwrap();
+        let ear0 = f0.meshes.iter().find(|m| m.name == "Cat_Ear_L").unwrap();
+        let ear1 = f1.meshes.iter().find(|m| m.name == "Cat_Ear_L").unwrap();
+        let centroid = |m: &WorldMesh| -> Vec3 {
+            let sum = m.vertices.iter().fold(Vec3::ZERO, |acc, v| acc.add(v.pos));
+            sum.scale(1.0 / (m.vertices.len().max(1) as f32))
+        };
+        let ear_delta = centroid(ear1).sub(centroid(ear0)).length();
+        assert!(
+            ear_delta > 0.08,
+            "Cat_Ear_L centroid must inherit HeadPivot 28° rotation (~0.087), got delta={ear_delta}"
+        );
+
+        // Export animated GLB and verify true nested glTF 2.0 parent-child Empty pivot nodes!
+        let (anim_glb, anim_stats) = export_animated_scene3d_to_glb(&spec, 2.0, 12, theme).unwrap();
+        assert_eq!(anim_stats.parts.len(), 5);
+        let gltf = parse_glb_json_chunk(&anim_glb);
+        let nodes = gltf["nodes"].as_array().expect("nodes array");
+        let find_node = |name: &str| -> usize {
+            nodes
+                .iter()
+                .position(|n| n["name"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("node `{name}` missing from glTF"))
+        };
+        let body_piv = find_node("BodyPivot");
+        let head_piv = find_node("HeadPivot");
+        let ear_piv = find_node("EarLPivot");
+        let body_mesh = find_node("Cat_Body");
+        let head_mesh = find_node("Cat_Head");
+        let ear_mesh = find_node("Cat_Ear_L");
+
+        // All 3 pivot nodes must be true Empty nodes (no `mesh`) with nested `children`
+        assert!(nodes[body_piv].get("mesh").is_none());
+        assert!(nodes[head_piv].get("mesh").is_none());
+        assert!(nodes[ear_piv].get("mesh").is_none());
+        let children_of = |idx: usize| -> Vec<usize> {
+            nodes[idx]["children"]
+                .as_array()
+                .expect("pivot node missing children")
+                .iter()
+                .filter_map(|v| v.as_u64().map(|u| u as usize))
+                .collect()
+        };
+        assert!(children_of(body_piv).contains(&head_piv));
+        assert!(children_of(body_piv).contains(&body_mesh));
+        assert!(children_of(head_piv).contains(&ear_piv));
+        assert!(children_of(head_piv).contains(&head_mesh));
+        assert!(children_of(ear_piv).contains(&ear_mesh));
+
+        // Scene roots must contain BodyPivot, NOT nested child pivots or grouped meshes!
+        let scene_roots: Vec<usize> = gltf["scenes"][0]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_u64().map(|u| u as usize))
+            .collect();
+        assert!(scene_roots.contains(&body_piv));
+        assert!(!scene_roots.contains(&head_piv));
+        assert!(!scene_roots.contains(&ear_piv));
+        assert!(!scene_roots.contains(&ear_mesh));
+
+        // glTF animations[] must target the Empty rig pivot nodes
+        let anims = gltf["animations"].as_array().expect("animations[] missing");
+        assert!(!anims.is_empty());
+        let animated_targets: Vec<usize> = anims[0]["channels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|ch| ch["target"]["node"].as_u64().map(|u| u as usize))
+            .collect();
+        assert!(animated_targets.contains(&head_piv));
+        assert!(animated_targets.contains(&ear_piv));
+        let _ = &mut spec;
+    }
+
+    #[test]
+    fn imported_glb_skeletal_skinning_fabrik_ik_and_morph_targets_roundtrip() {
+        let theme = zenko_zcraft::constants::resolve_theme(None);
+        let char_glb = build_sample_character_glb(theme);
+        let b64 = crate::render_svg::encode_base64(&char_glb);
+
+        let skel = Skeleton3D {
+            name: "cat_rig".into(),
+            bones: vec![
+                Bone3D {
+                    name: "root_spine".into(),
+                    parent: None,
+                    rest_position: [0.0, 0.35, 0.0],
+                    ..Default::default()
+                },
+                Bone3D {
+                    name: "neck".into(),
+                    parent: Some(0),
+                    rest_position: [0.0, 0.55, 0.05],
+                    keyframes: vec![
+                        Keyframe3D {
+                            time_sec: 0.0,
+                            rotation_deg: Some([0.0, 0.0, 0.0]),
+                            ..Default::default()
+                        },
+                        Keyframe3D {
+                            time_sec: 1.0,
+                            rotation_deg: Some([0.0, 0.0, 22.0]),
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                },
+                Bone3D {
+                    name: "tail_tip".into(),
+                    parent: Some(0),
+                    rest_position: [0.0, 0.15, -0.55],
+                    ..Default::default()
+                },
+            ],
+            inverse_bind_matrices: Vec::new(),
+            ik_chains: vec![IkChain3D {
+                name: "tail_ik".into(),
+                bone_indices: vec![0, 2],
+                target: [0.22, 0.55, -0.52],
+                target_keyframes: vec![
+                    Keyframe3D {
+                        time_sec: 0.0,
+                        position: [-0.22, 0.55, -0.52].into(),
+                        ..Default::default()
+                    },
+                    Keyframe3D {
+                        time_sec: 1.0,
+                        position: [0.22, 0.55, -0.52].into(),
+                        ..Default::default()
+                    },
+                ],
+                pole_target: None,
+                iterations: 8,
+                tolerance: 0.002,
+            }],
+        };
+
+        let spec = Scene3DSpec {
+            objects: vec![Object3D {
+                id: Some("imported_mesh".into()),
+                geometry: Some(Primitive3D::ImportMesh {
+                    format: Export3DFormat::Glb,
+                    data_base64: Some(b64),
+                    text_data: None,
+                }),
+                skeleton: Some("cat_rig".into()),
+                morph_targets: vec![MorphTarget3D {
+                    name: "puff".into(),
+                    position_deltas: Vec::new(),
+                    normal_deltas: None,
+                    uniform_scale_delta: Some([0.15, 0.15, 0.15]),
+                    weight: 0.5,
+                }],
+                ..Default::default()
+            }],
+            skeletons: vec![skel],
+            ..Default::default()
+        };
+
+        // 1. Verify CPU LBS + FABRIK IK deforms imported GLB sub-parts cleanly (sample mid-cycle t=0.5 on 1.0s loop)
+        let f0 = flatten_scene3d(&spec, 0.0, theme).unwrap();
+        let f_mid = flatten_scene3d(&spec, 0.5, theme).unwrap();
+        let head0 = f0.meshes.iter().find(|m| m.name == "Cat_Head").unwrap();
+        let head1 = f_mid.meshes.iter().find(|m| m.name == "Cat_Head").unwrap();
+        let max_disp = head0
+            .vertices
+            .iter()
+            .zip(head1.vertices.iter())
+            .map(|(a, b)| b.pos.sub(a.pos).length())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_disp > 0.03,
+            "imported GLB sub-meshes must deform via LBS + FABRIK IK, max_disp={max_disp}"
+        );
+
+        // 2. Verify animated GLB exports skins[], JOINTS_0/WEIGHTS_0, morph targets & joint animations!
+        let (glb, _) = export_animated_scene3d_to_glb(&spec, 1.0, 12, theme).unwrap();
+        let gltf = parse_glb_json_chunk(&glb);
+        assert_eq!(gltf["skins"].as_array().map(Vec::len), Some(1));
+        let prim0 = &gltf["meshes"][0]["primitives"][0];
+        assert!(prim0["attributes"].get("JOINTS_0").is_some());
+        assert!(prim0["attributes"].get("WEIGHTS_0").is_some());
+        assert!(prim0.get("targets").is_some());
+        let anims = gltf["animations"].as_array().expect("joint animations missing");
+        assert!(!anims.is_empty());
+        assert!(!anims[0]["channels"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn organic_parametric_surface_uv_dsl_fn_and_uv_character_painting_glb() {
+        let theme = zenko_zcraft::constants::resolve_theme(None);
+
+        // 1. Compiled MathExpr accuracy check
+        let expr = MathExpr::compile("mix(0.5, 1.5, smoothstep(0.0, 1.0, u)) + sin(pi * v) * 0.25^2").unwrap();
+        let val = expr.eval(0.5, 0.5);
+        assert!((val - (1.0 + 0.0625)).abs() < 1e-6, "got {val}");
+
+        // 2. Organic sculpted `surface_uv` + `surface_fn` + full declarative UV character painting via DSL
+        let script = r##"
+def cheek_orb(u, v): [0.42 * sin(pi * v) * cos(tau * u), 0.36 * cos(pi * v), 0.40 * sin(pi * v) * sin(tau * u)]
+cat_head = surface_uv("(0.52 + 0.06*sin(pi*v)*cos(2*tau*u))*sin(pi*v)*cos(tau*u)", "0.46*cos(pi*v)", "0.48*sin(pi*v)*sin(tau*u)", u=32, v=24, closed_u=true) | paint_uv(base="#f2b872", size=128, rough=0.80) | paint_fur(color="#c47d3b", opacity=0.22) | paint_stripes(color="#6b3e1b", freq=5, duty=0.32, v_bounds=[0.0, 0.45], opacity=0.8) | paint_chevron(0.5, 0.24, 0.22, 0.12, color="#522c12", count=3) | paint_iris(0.36, 0.52, 0.09, color="#3ca868", mirror_u=true, rough=0.06) | paint_ellipse(0.30, 0.64, 0.05, 0.03, color="#f28898", opacity=0.6, mirror_u=true) | paint_stroke([[0.45, 0.68], [0.50, 0.71], [0.55, 0.68]], color="#221618", w=0.018)
+companion = surface_fn("cheek_orb", u=20, v=14, closed_u=true) | at(1.2, 0.0, 0.0) | mat(color="#ea5829", rough=0.4)
+"##;
+        let compiled = compile_zstudio_dsl(script, &std::collections::BTreeMap::new()).unwrap();
+        let spec = compiled.into_scene_spec(Scene3DSpec::default());
+        let flat = flatten_scene3d(&spec, 0.0, theme).unwrap();
+        let head = flat.meshes.iter().find(|m| m.name == "cat_head").unwrap();
+        let companion = flat.meshes.iter().find(|m| m.name == "companion").unwrap();
+        assert!(head.indices.len() >= 1000 && companion.indices.len() >= 400);
+
+        // Verify positive outward signed volume on closed organic parametric surface
+        let head_raw = geometry::RawMesh {
+            vertices: head.vertices.clone(),
+            indices: head.indices.clone(),
+        };
+        assert!(
+            mesh_signed_volume(&head_raw) > 0.1,
+            "closed parametric surface must have positive outward volume"
+        );
+
+        // Verify baked UV paint maps (distinct eye iris green + low roughness vs matte fur)
+        let albedo = head.material.base_color_map.as_ref().expect("UV paint albedo missing");
+        let orm = head
+            .material
+            .metallic_roughness_map
+            .as_ref()
+            .expect("UV paint roughness ORM missing");
+        let eye_left = albedo.sample_bilinear(Vec2::new(0.36 + 0.05, 0.52));
+        let eye_right = albedo.sample_bilinear(Vec2::new(1.0 - (0.36 + 0.05), 0.52));
+        assert!(
+            (eye_left[1] - eye_right[1]).abs() < 0.08 && eye_left[1] > eye_left[0],
+            "mirror_u RadialIris must paint symmetric green irises: L={eye_left:?}, R={eye_right:?}"
+        );
+        let eye_rough = orm.sample_bilinear(Vec2::new(0.36, 0.52))[1];
+        let fur_rough = orm.sample_bilinear(Vec2::new(0.08, 0.88))[1];
+        assert!(
+            eye_rough < 0.20 && fur_rough > 0.70,
+            "glossy iris roughness ({eye_rough}) must contrast matte fur ({fur_rough})"
+        );
+
+        // Verify full GLB round-trip preserves embedded UV-painted textures!
+        let (glb, stats) = export_scene3d_to_glb(&spec, 0.0, theme).unwrap();
+        assert_eq!(stats.parts.len(), 2);
+        let imported = io::import_glb_scene_parts(&glb).unwrap();
+        let imp_head = imported.iter().find(|p| p.name == "cat_head").unwrap();
+        let imp_mat = imp_head.material.as_ref().expect("imported GLB material missing");
+        assert!(imp_mat.base_color_map.is_some() && imp_mat.metallic_roughness_map.is_some());
     }
 }
