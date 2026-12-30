@@ -20,34 +20,10 @@ use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 use std::sync::Arc;
 
-/// Bounded multi-core slice mapper using `std::thread::scope` (zero external crates, zero lock contention).
+/// Delegates to shared `crate::darkroom::par_fill_indexed` (zero duplicate thread-scope helper).
 fn par_fill_indexed<T: Send + Copy>(len: usize, init: T, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
     let mut out = vec![init; len];
-    if len == 0 {
-        return out;
-    }
-    let workers = std::thread::available_parallelism()
-        .map(usize::from)
-        .unwrap_or(4)
-        .clamp(1, 8);
-    if workers <= 1 || len < 2048 {
-        for (i, slot) in out.iter_mut().enumerate() {
-            *slot = f(i);
-        }
-        return out;
-    }
-    let chunk_size = len.div_ceil(workers);
-    let f_ref = &f;
-    std::thread::scope(|s| {
-        for (ci, chunk) in out.chunks_mut(chunk_size).enumerate() {
-            let base = ci * chunk_size;
-            s.spawn(move || {
-                for (offset, slot) in chunk.iter_mut().enumerate() {
-                    *slot = f_ref(base + offset);
-                }
-            });
-        }
-    });
+    crate::darkroom::par_fill_indexed(&mut out, 2048, f);
     out
 }
 
@@ -495,12 +471,22 @@ impl UvGBuffer {
             let max_y = (p0.y.max(p1.y).max(p2.y).ceil() as i32 + 1).clamp(0, h as i32 - 1) as usize;
 
             let mut any_written = false;
+            let dw0_dx = (p1.y - p2.y) * inv_area;
+            let dw0_dy = (p2.x - p1.x) * inv_area;
+            let dw1_dx = (p2.y - p0.y) * inv_area;
+            let dw1_dy = (p0.x - p2.x) * inv_area;
+            let start_cx = min_x as f32 + 0.5;
+            let start_cy = min_y as f32 + 0.5;
+            let mut row_w0 = ((p1.x - start_cx) * (p2.y - start_cy)
+                - (p2.x - start_cx) * (p1.y - start_cy))
+                * inv_area;
+            let mut row_w1 = ((p2.x - start_cx) * (p0.y - start_cy)
+                - (p0.x - start_cx) * (p2.y - start_cy))
+                * inv_area;
             for py in min_y..=max_y {
-                let cy = py as f32 + 0.5;
+                let mut w0 = row_w0;
+                let mut w1 = row_w1;
                 for px in min_x..=max_x {
-                    let cx = px as f32 + 0.5;
-                    let w0 = ((p1.x - cx) * (p2.y - cy) - (p2.x - cx) * (p1.y - cy)) * inv_area;
-                    let w1 = ((p2.x - cx) * (p0.y - cy) - (p0.x - cx) * (p2.y - cy)) * inv_area;
                     let w2 = 1.0 - w0 - w1;
                     // Conservative 1e-4 edge tolerance prevents shared-edge cracks between UV triangles
                     if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
@@ -537,7 +523,11 @@ impl UvGBuffer {
                         );
                         any_written = true;
                     }
+                    w0 += dw0_dx;
+                    w1 += dw1_dx;
                 }
+                row_w0 += dw0_dy;
+                row_w1 += dw1_dy;
             }
 
             // Sub-texel sliver fallback: ensure every non-degenerate UV triangle claims its centroid texel
@@ -1317,6 +1307,21 @@ fn world_to_tangent_normal(
     ]
 }
 
+/// Precomputes cosine-weighted Halton hemisphere local directions `(x, y, z)` once per bake pass
+/// so per-texel AO/Thickness tracing rotates with 4 multiplies instead of calling `halton`/`sin_cos`/`sqrt` per ray.
+fn build_hemisphere_halton_table(samples: usize) -> Vec<(f32, f32, f32)> {
+    (0..samples)
+        .map(|s| {
+            let u1 = halton((s as u32) + 1, 2);
+            let u2 = halton((s as u32) + 1, 3);
+            let r = u1.sqrt();
+            let (sp, cp) = (u2 * TAU).sin_cos();
+            let z = (1.0 - u1).max(0.0).sqrt();
+            (r * cp, r * sp, z)
+        })
+        .collect()
+}
+
 /// Bakes up to 9 production PBR mesh maps (`TangentNormal`, `WorldNormal`, `AmbientOcclusion`,
 /// `BentNormal`, `Curvature`, `Thickness`, `Position`, `Height`, `MaterialId`) in parallel via
 /// SAH-BVH raytracing + UV-Space `UvGBuffer` + 3D Across-Seam Padding + 8-Neighbor Dilation / Pull-Push!
@@ -1335,8 +1340,6 @@ pub fn bake_mesh_maps(
 
     let w = config.width.clamp(MIN_BAKE_DIM, MAX_BAKE_DIM) as usize;
     let h = config.height.clamp(MIN_BAKE_DIM, MAX_BAKE_DIM) as usize;
-    let n = w * h;
-
     let (gbuf, eff_low) = UvGBuffer::rasterize(low_poly, w, h);
     let diag = gbuf.aabb_max.sub(gbuf.aabb_min).len_sq().sqrt().max(1e-4);
     let groups = WeldedVertexGroups::build(&eff_low.vertices, (diag * 1e-4).max(1e-5));
@@ -1353,9 +1356,56 @@ pub fn bake_mesh_maps(
         },
     );
 
-    let source_mesh = high_poly.unwrap_or(&eff_low);
+    bake_mesh_maps_precomputed(
+        &eff_low,
+        &gbuf,
+        &seam_pairs,
+        seams.len(),
+        &dilation,
+        high_poly,
+        face_ids,
+        config,
+    )
+}
+
+/// Internal mesh-baker entrypoint reusing a caller-owned `UvGBuffer`, seam pairs, and `DilationMap`
+/// (eliminates double rasterization, welding, seam detection, and BFS dilation in `compose_texture_stack`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bake_mesh_maps_precomputed(
+    eff_low: &RawMesh,
+    gbuf: &UvGBuffer,
+    seam_pairs: &[(usize, usize)],
+    seam_count: usize,
+    dilation: &DilationMap,
+    high_poly: Option<&RawMesh>,
+    face_ids: Option<&[u32]>,
+    config: &MeshBakeConfig,
+) -> ZStudioResult<BakedMeshMaps> {
+    let w = gbuf.width;
+    let h = gbuf.height;
+    let n = w * h;
+    let diag = gbuf.aabb_max.sub(gbuf.aabb_min).len_sq().sqrt().max(1e-4);
+
+    let source_mesh = high_poly.unwrap_or(eff_low);
     let has_high_poly = high_poly.is_some();
-    let bvh = MeshBvh::from_raw_mesh(source_mesh);
+    let requested: Vec<MeshBakeMapKind> = if config.maps.is_empty() {
+        default_bake_maps()
+    } else {
+        config.maps.clone()
+    };
+    let want = |k: MeshBakeMapKind| requested.contains(&k);
+    let need_cage = has_high_poly
+        && (want(MeshBakeMapKind::TangentNormal)
+            || want(MeshBakeMapKind::WorldNormal)
+            || want(MeshBakeMapKind::Height)
+            || want(MeshBakeMapKind::Curvature));
+    let need_bent = want(MeshBakeMapKind::BentNormal);
+    let need_ao_or_bent = want(MeshBakeMapKind::AmbientOcclusion) || need_bent;
+    let need_thickness = want(MeshBakeMapKind::Thickness);
+
+    // Only build the SAH-BVH when at least one raytraced map (Cage, AO/BentNormal, Thickness) is requested!
+    let bvh_opt = (need_cage || need_ao_or_bent || need_thickness)
+        .then(|| MeshBvh::from_raw_mesh(source_mesh));
     let cage_dist = if config.cage_distance > 1e-5 {
         config.cage_distance
     } else {
@@ -1380,22 +1430,10 @@ pub fn bake_mesh_maps(
         .sub(gbuf.aabb_min)
         .max(Vec3::splat(1e-5));
 
-    let requested: Vec<MeshBakeMapKind> = if config.maps.is_empty() {
-        default_bake_maps()
-    } else {
-        config.maps.clone()
-    };
-    let want = |k: MeshBakeMapKind| requested.contains(&k);
-    let need_cage = has_high_poly
-        && (want(MeshBakeMapKind::TangentNormal)
-            || want(MeshBakeMapKind::WorldNormal)
-            || want(MeshBakeMapKind::Height)
-            || want(MeshBakeMapKind::Curvature));
-    let need_ao_or_bent = want(MeshBakeMapKind::AmbientOcclusion) || want(MeshBakeMapKind::BentNormal);
-    let need_thickness = want(MeshBakeMapKind::Thickness);
-
     // Precompute High->Low cage hits once in parallel if requested by any map
-    let cage_hits: Vec<(Vec3, Vec3, f32)> = if need_cage {
+    let cage_hits: Vec<(Vec3, Vec3, f32)> = if need_cage
+        && let Some(ref bvh) = bvh_opt
+    {
         par_fill_indexed(n, (Vec3::ZERO, Vec3::UP, 0.0), |idx| {
             if !gbuf.valid[idx] {
                 return (Vec3::ZERO, Vec3::UP, 0.0);
@@ -1429,97 +1467,157 @@ pub fn bake_mesh_maps(
         Vec::new()
     };
 
-    // Precompute coupled AO + BentNormal in a single hemisphere trace pass!
-    let ao_bent: Vec<(f32, Vec3)> = if need_ao_or_bent {
-        par_fill_indexed(n, (1.0, Vec3::UP), |idx| {
-            if !gbuf.valid[idx] {
-                return (1.0, Vec3::UP);
-            }
-            let px = (idx % w) as u32;
-            let py = (idx / w) as u32;
-            let (origin_p, nrm) = if need_cage {
-                (cage_hits[idx].0, cage_hits[idx].1)
-            } else {
-                (gbuf.pos[idx], gbuf.normal[idx])
-            };
-            let bias_origin = origin_p.add(nrm.scale(RAY_EPSILON * 16.0));
-            let (t_ax, b_ax) = build_onb(nrm);
-            let seed = hash_pixel_seed(px, py, 0xB4A0);
-            let rot = ((seed & 0xFFFF) as f32 / 65536.0) * TAU;
-            let mut open = 0.0_f32;
-            let mut bent_acc = Vec3::ZERO;
-            for s in 0..ao_samples {
-                let u1 = halton(u32::from(s) + 1, 2);
-                let u2 = halton(u32::from(s) + 1, 3);
-                let r = u1.sqrt();
-                let phi = u2 * TAU + rot;
-                let (sp, cp) = phi.sin_cos();
-                let z = (1.0 - u1).max(0.0).sqrt();
-                let dir = t_ax
-                    .scale(r * cp)
-                    .add(b_ax.scale(r * sp))
-                    .add(nrm.scale(z))
-                    .normalize();
-                if !bvh.intersect_any(bias_origin, dir, RAY_EPSILON * 4.0, ao_radius) {
-                    open += 1.0;
-                    bent_acc = bent_acc.add(dir);
+    // Precompute coupled AO + BentNormal (+ fused Thickness when both requested!) in a single
+    // parallel pass sharing ONB construction and tangent-basis rotation per valid texel!
+    let (ao_bent, thickness_vals): (Vec<(f32, Vec3)>, Vec<f32>) = if (need_ao_or_bent || need_thickness)
+        && let Some(ref bvh) = bvh_opt
+    {
+        if need_ao_or_bent && need_thickness {
+            let ao_hemi = build_hemisphere_halton_table(usize::from(ao_samples));
+            let th_hemi = build_hemisphere_halton_table(usize::from(thick_samples));
+            let ao_ref: &[(f32, f32, f32)] = &ao_hemi;
+            let th_ref: &[(f32, f32, f32)] = &th_hemi;
+            let inv_ao_samples = 1.0 / f32::from(ao_samples);
+            let inv_thick_max = 1.0 / thick_max;
+            let inv_thick_samples = 1.0 / f32::from(thick_samples);
+            let fused = par_fill_indexed(n, (1.0_f32, Vec3::UP, 1.0_f32), |idx| {
+                if !gbuf.valid[idx] {
+                    return (1.0, Vec3::UP, 1.0);
                 }
+                let px = (idx % w) as u32;
+                let py = (idx / w) as u32;
+                let (origin_p, nrm) = if need_cage {
+                    (cage_hits[idx].0, cage_hits[idx].1)
+                } else {
+                    (gbuf.pos[idx], gbuf.normal[idx])
+                };
+                let (t_ax, b_ax) = build_onb(nrm);
+                let seed = hash_pixel_seed(px, py, 0xB4A0);
+                let (sr, cr) = (((seed & 0xFFFF) as f32 * (1.0 / 65536.0)) * TAU).sin_cos();
+                let rt_ax = t_ax.scale(cr).add(b_ax.scale(sr));
+                let rb_ax = b_ax.scale(cr).sub(t_ax.scale(sr));
+
+                let ao_origin = origin_p.add(nrm.scale(RAY_EPSILON * 16.0));
+                let mut open = 0.0_f32;
+                let mut bent_acc = Vec3::ZERO;
+                for &(lx, ly, lz) in ao_ref {
+                    let dir = rt_ax.scale(lx).add(rb_ax.scale(ly)).add(nrm.scale(lz));
+                    if !bvh.intersect_any(ao_origin, dir, RAY_EPSILON * 4.0, ao_radius) {
+                        open += 1.0;
+                        if need_bent {
+                            bent_acc = bent_acc.add(dir);
+                        }
+                    }
+                }
+                let ao_val = (open * inv_ao_samples).clamp(0.0, 1.0);
+                let bent = if need_bent && bent_acc.len_sq() > 1e-6 {
+                    bent_acc.normalize()
+                } else {
+                    nrm
+                };
+
+                // Reuse the exact same rotated tangent plane `(rt_ax, rb_ax)` with flipped normal `-nrm`!
+                let inv_n = nrm.scale(-1.0);
+                let th_origin = origin_p.add(inv_n.scale(RAY_EPSILON * 24.0));
+                let mut dist_sum = 0.0_f32;
+                for &(lx, ly, lz) in th_ref {
+                    let dir = rt_ax.scale(lx).add(rb_ax.scale(ly)).add(inv_n.scale(lz));
+                    let d = bvh
+                        .intersect_ray_closest_t(th_origin, dir, RAY_EPSILON * 8.0, thick_max)
+                        .unwrap_or(thick_max);
+                    dist_sum += (d * inv_thick_max).clamp(0.0, 1.0);
+                }
+                let thick_val = (dist_sum * inv_thick_samples).clamp(0.0, 1.0);
+                (ao_val, bent, thick_val)
+            });
+            let mut ao_out = Vec::with_capacity(n);
+            let mut th_out = Vec::with_capacity(n);
+            for (ao, bent, th) in fused {
+                ao_out.push((ao, bent));
+                th_out.push(th);
             }
-            let ao_val = (open / f32::from(ao_samples)).clamp(0.0, 1.0);
-            let bent = if bent_acc.len_sq() > 1e-6 {
-                bent_acc.normalize()
-            } else {
-                nrm
-            };
-            (ao_val, bent)
-        })
+            (ao_out, th_out)
+        } else if need_ao_or_bent {
+            let hemi_table = build_hemisphere_halton_table(usize::from(ao_samples));
+            let hemi_ref: &[(f32, f32, f32)] = &hemi_table;
+            let inv_ao_samples = 1.0 / f32::from(ao_samples);
+            let ao_out = par_fill_indexed(n, (1.0, Vec3::UP), |idx| {
+                if !gbuf.valid[idx] {
+                    return (1.0, Vec3::UP);
+                }
+                let px = (idx % w) as u32;
+                let py = (idx / w) as u32;
+                let (origin_p, nrm) = if need_cage {
+                    (cage_hits[idx].0, cage_hits[idx].1)
+                } else {
+                    (gbuf.pos[idx], gbuf.normal[idx])
+                };
+                let bias_origin = origin_p.add(nrm.scale(RAY_EPSILON * 16.0));
+                let (t_ax, b_ax) = build_onb(nrm);
+                let seed = hash_pixel_seed(px, py, 0xB4A0);
+                let (sr, cr) = (((seed & 0xFFFF) as f32 * (1.0 / 65536.0)) * TAU).sin_cos();
+                let rt_ax = t_ax.scale(cr).add(b_ax.scale(sr));
+                let rb_ax = b_ax.scale(cr).sub(t_ax.scale(sr));
+                let mut open = 0.0_f32;
+                let mut bent_acc = Vec3::ZERO;
+                for &(lx, ly, lz) in hemi_ref {
+                    let dir = rt_ax.scale(lx).add(rb_ax.scale(ly)).add(nrm.scale(lz));
+                    if !bvh.intersect_any(bias_origin, dir, RAY_EPSILON * 4.0, ao_radius) {
+                        open += 1.0;
+                        if need_bent {
+                            bent_acc = bent_acc.add(dir);
+                        }
+                    }
+                }
+                let ao_val = (open * inv_ao_samples).clamp(0.0, 1.0);
+                let bent = if need_bent && bent_acc.len_sq() > 1e-6 {
+                    bent_acc.normalize()
+                } else {
+                    nrm
+                };
+                (ao_val, bent)
+            });
+            (ao_out, Vec::new())
+        } else {
+            let hemi_table = build_hemisphere_halton_table(usize::from(thick_samples));
+            let hemi_ref: &[(f32, f32, f32)] = &hemi_table;
+            let inv_thick_max = 1.0 / thick_max;
+            let inv_thick_samples = 1.0 / f32::from(thick_samples);
+            let th_out = par_fill_indexed(n, 1.0, |idx| {
+                if !gbuf.valid[idx] {
+                    return 1.0;
+                }
+                let px = (idx % w) as u32;
+                let py = (idx / w) as u32;
+                let (origin_p, nrm) = if need_cage {
+                    (cage_hits[idx].0, cage_hits[idx].1)
+                } else {
+                    (gbuf.pos[idx], gbuf.normal[idx])
+                };
+                let inv_n = nrm.scale(-1.0);
+                let bias_origin = origin_p.add(inv_n.scale(RAY_EPSILON * 24.0));
+                let (t_ax, b_ax) = build_onb(inv_n);
+                let seed = hash_pixel_seed(px, py, 0x741C);
+                let (sr, cr) = (((seed & 0xFFFF) as f32 * (1.0 / 65536.0)) * TAU).sin_cos();
+                let rt_ax = t_ax.scale(cr).add(b_ax.scale(sr));
+                let rb_ax = b_ax.scale(cr).sub(t_ax.scale(sr));
+                let mut dist_sum = 0.0_f32;
+                for &(lx, ly, lz) in hemi_ref {
+                    let dir = rt_ax.scale(lx).add(rb_ax.scale(ly)).add(inv_n.scale(lz));
+                    let d = bvh
+                        .intersect_ray_closest_t(bias_origin, dir, RAY_EPSILON * 8.0, thick_max)
+                        .unwrap_or(thick_max);
+                    dist_sum += (d * inv_thick_max).clamp(0.0, 1.0);
+                }
+                (dist_sum * inv_thick_samples).clamp(0.0, 1.0)
+            });
+            (Vec::new(), th_out)
+        }
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
 
-    // Precompute inward-hemisphere Thickness map if requested
-    let thickness_vals: Vec<f32> = if need_thickness {
-        par_fill_indexed(n, 1.0, |idx| {
-            if !gbuf.valid[idx] {
-                return 1.0;
-            }
-            let px = (idx % w) as u32;
-            let py = (idx / w) as u32;
-            let (origin_p, nrm) = if need_cage {
-                (cage_hits[idx].0, cage_hits[idx].1)
-            } else {
-                (gbuf.pos[idx], gbuf.normal[idx])
-            };
-            let inv_n = nrm.scale(-1.0);
-            let bias_origin = origin_p.add(inv_n.scale(RAY_EPSILON * 24.0));
-            let (t_ax, b_ax) = build_onb(inv_n);
-            let seed = hash_pixel_seed(px, py, 0x741C);
-            let rot = ((seed & 0xFFFF) as f32 / 65536.0) * TAU;
-            let mut dist_sum = 0.0_f32;
-            for s in 0..thick_samples {
-                let u1 = halton(u32::from(s) + 1, 2);
-                let u2 = halton(u32::from(s) + 1, 3);
-                let r = u1.sqrt();
-                let phi = u2 * TAU + rot;
-                let (sp, cp) = phi.sin_cos();
-                let z = (1.0 - u1).max(0.0).sqrt();
-                let dir = t_ax
-                    .scale(r * cp)
-                    .add(b_ax.scale(r * sp))
-                    .add(inv_n.scale(z))
-                    .normalize();
-                let d = bvh
-                    .intersect_ray_closest(bias_origin, dir, RAY_EPSILON * 8.0, thick_max)
-                    .map_or(thick_max, |hit| hit.t);
-                dist_sum += (d / thick_max).clamp(0.0, 1.0);
-            }
-            (dist_sum / f32::from(thick_samples)).clamp(0.0, 1.0)
-        })
-    } else {
-        Vec::new()
-    };
-
-    let mut maps = BTreeMap::new();
+    let mut unpadded: Vec<(MeshBakeMapKind, PlaneF32)> = Vec::with_capacity(requested.len());
 
     for &kind in &requested {
         let pixels = match kind {
@@ -1612,7 +1710,7 @@ pub fn bake_mesh_maps(
                         );
                         let dnx = (tn_xp[0] - tn_xm[0]) * 2.0;
                         let dny = (tn_yp[1] - tn_ym[1]) * 2.0;
-                        k += (dnx - dny) * 2.0 * curv_scale;
+                        k += (dnx + dny) * 2.0 * curv_scale;
                     }
                     let mapped = (0.5_f32 + 0.5_f32 * k.tanh()).clamp(0.0, 1.0);
                     [mapped, mapped, mapped, 1.0]
@@ -1676,19 +1774,30 @@ pub fn bake_mesh_maps(
             }
         };
 
-        let mut plane = PlaneF32 {
-            width: w,
-            height: h,
-            pixels,
-            is_gray: kind.is_gray(),
-        };
-        pad_baked_plane(
-            &mut plane,
-            &gbuf.valid,
-            &seam_pairs,
-            &dilation,
-            config.pull_push,
-        );
+        unpadded.push((
+            kind,
+            PlaneF32 {
+                width: w,
+                height: h,
+                pixels,
+                is_gray: kind.is_gray(),
+            },
+        ));
+    }
+
+    // Pad all baked maps in parallel across cores (across-seam + BFS dilation + MIP pull-push)!
+    let pull_push = config.pull_push;
+    let valid_ref: &[bool] = &gbuf.valid;
+    std::thread::scope(|s| {
+        for (_, plane) in &mut unpadded {
+            s.spawn(move || {
+                pad_baked_plane(plane, valid_ref, seam_pairs, dilation, pull_push);
+            });
+        }
+    });
+
+    let mut maps = BTreeMap::new();
+    for (kind, plane) in unpadded {
         maps.insert(kind, Arc::new(plane));
     }
 
@@ -1697,7 +1806,7 @@ pub fn bake_mesh_maps(
         height: h,
         coverage_ratio: gbuf.coverage_ratio(),
         auto_unwrapped: gbuf.auto_unwrapped,
-        seam_count: seams.len(),
+        seam_count,
         maps,
     })
 }

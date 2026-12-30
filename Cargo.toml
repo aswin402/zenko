@@ -17,7 +17,7 @@ members = [
 default-members = ["crates/zenko-cli"]
 
 [workspace.package]
-version = "0.1.360"
+version = "0.1.361"
 edition = "2024"
 license = "MIT"
 authors = ["Aswin <aswin402>"]
@@ -218,4 +218,6 @@ opt-level = 3
 [profile.release.package.misaki-rs]
 opt-level = 3
 [profile.release.package.zenko-providers]
+opt-level = 3
+[profile.release.package.zenko-zstudio]
 opt-level = 3

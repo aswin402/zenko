@@ -635,7 +635,8 @@ pub fn op_bevel(mesh: &PolyMesh, selector: SemanticSelector3D, width: f64, segme
         let mut next_pos = cur.positions.clone();
         let mut next_uvs = cur.uvs.clone();
 
-        // Collect all edges incident to `active_verts` (split uniformly across shared triangles -> zero T-junctions!)
+        // Collect edges incident to `active_verts`: prefer boundary edges (`a ^ b`), and when all
+        // vertices of a closed box/prism/cylinder are active (`All`/`Sharp`), split all active edges!
         let mut split_edges: BTreeSet<(u32, u32)> = BTreeSet::new();
         for f in &cur.faces {
             for &(a, b) in &[
@@ -649,6 +650,20 @@ pub fn op_bevel(mesh: &PolyMesh, selector: SemanticSelector3D, width: f64, segme
                 }
             }
         }
+        if split_edges.is_empty() && !active_verts.is_empty() {
+            for f in &cur.faces {
+                for &(a, b) in &[
+                    (f.verts[0], f.verts[1]),
+                    (f.verts[1], f.verts[2]),
+                    (f.verts[2], f.verts[0]),
+                ] {
+                    if active_verts.contains(&a) && active_verts.contains(&b) {
+                        let key = if a < b { (a, b) } else { (b, a) };
+                        split_edges.insert(key);
+                    }
+                }
+            }
+        }
         if split_edges.is_empty() {
             break;
         }
@@ -656,7 +671,11 @@ pub fn op_bevel(mesh: &PolyMesh, selector: SemanticSelector3D, width: f64, segme
             let pu = cur.positions[u as usize];
             let pv = cur.positions[v as usize];
             let elen = pv.sub(pu).length().max(1e-8);
-            let t = (w / elen).clamp(0.04, frac);
+            let t = if active_verts.contains(&u) && active_verts.contains(&v) {
+                0.5_f64
+            } else {
+                (w / elen).clamp(0.04, frac)
+            };
             let mid = if active_verts.contains(&u) {
                 pu.lerp(pv, t)
             } else {

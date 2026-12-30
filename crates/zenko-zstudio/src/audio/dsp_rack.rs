@@ -728,8 +728,9 @@ fn apply_multiband_compressor(
     if n == 0 {
         return;
     }
-    let f_lo = f64::from(low_split_hz.clamp(40.0, 1200.0));
-    let f_hi = f64::from(high_split_hz.clamp(low_split_hz + 100.0, 12_000.0));
+    let lo_hz = crate::darkroom::safe_clamp_f32(low_split_hz, 40.0, 1200.0);
+    let f_lo = f64::from(lo_hz);
+    let f_hi = f64::from(crate::darkroom::safe_clamp_f32(high_split_hz, lo_hz + 100.0, 12_000.0));
     let q = std::f64::consts::FRAC_1_SQRT_2;
 
     // Linkwitz–Riley 4th-order (LR4): two cascaded Butterworth 2nd-order filters per split

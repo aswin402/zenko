@@ -9,44 +9,42 @@
 
 use super::*;
 use axum::body::Body;
+use std::collections::VecDeque;
 use std::path::Path as StdPath;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 use zenko_zcraft::constants::{DEFAULT_DECK_THEME_ID, resolve_theme};
 use zenko_zstudio::{
-    BakedMaterialSet, COLOR_GRADE_PRESET_TABLE, DEFAULT_MIN_SHOT_SEC, DEFAULT_SCENE_CUT_THRESHOLD,
-    ExportPackPreset, MATERIAL_PRESET_NAMES, MIN_MATERIAL_MAP_DIM, NleClip, NleColorGrade,
-    NleEditSpec, PhotoOp, PlaneF32, Primitive3D, RefineEdgeParams, SmartSelectMode,
-    StudioVideoFormat, ToneRecoverySpec, VideoEncoderMode, WarpStabilizeSpec,
-    apply_photo_pipeline_f32, compile_material_preset, cook_material_graph,
-    decode_image_linear_f32, detect_scene_cuts_file, export_baked_material_showcase_glb,
-    export_nle_to_edl, export_nle_to_fcpxml, export_nle_to_otio_json, extract_pbr_from_photo,
-    pack_material_export_files, probe_media_metadata, render_nle_edit, resize_lanczos3_f32,
+    BakedMaterialSet, COLOR_GRADE_PRESET_TABLE, DEFAULT_MATERIAL_MAP_DIM, DEFAULT_MIN_SHOT_SEC,
+    DEFAULT_SCENE_CUT_THRESHOLD, ExportPackPreset, LinearImageF32, MATERIAL_PRESET_NAMES,
+    MIN_MATERIAL_MAP_DIM, MaterialCookCache, NleClip, NleColorGrade, NleEditSpec, PhotoOp,
+    PlaneF32, RefineEdgeParams, SHOWCASE_PRIMITIVES, SmartSelectMode, StudioVideoFormat,
+    ToneRecoverySpec, VideoEncoderMode, WarpStabilizeSpec, apply_photo_pipeline_f32,
+    compile_material_preset, cook_material_graph, decode_image_linear_f32, detect_scene_cuts_file,
+    export_baked_material_showcase_glb, export_nle_to_edl, export_nle_to_fcpxml,
+    export_nle_to_otio_json, extract_pbr_from_photo, pack_material_export_files,
+    probe_media_metadata, render_nle_edit, resize_lanczos3_f32, resolve_showcase_primitive,
 };
 
 const MAX_LIVE_PREVIEW_DIM: u32 = 1280;
 const MAX_MATERIAL_LIVE_PREVIEW_DIM: u32 = 512;
 const MAX_MATERIAL_SAVE_DIM: u32 = 1024;
 const DEFAULT_MATERIAL_PREVIEW_DIM: u32 = 256;
-const DEFAULT_MATERIAL_SAVE_DIM: u32 = 512;
 const MATERIAL_HUB_SUBDIR: &str = "materials";
+const MAX_PHOTO_PREVIEW_CACHE_ENTRIES: usize = 4;
 
-const SHOWCASE_PRIMITIVE_TABLE: &[(&str, &str)] = &[
-    ("material_ball", "Material Ball"),
-    ("rounded_cube", "Rounded Cube"),
-    ("cloth_drape", "Cloth Drape"),
-    ("sphere", "Studio Sphere"),
-];
+fn live_material_cook_cache() -> &'static Mutex<MaterialCookCache> {
+    static CACHE: OnceLock<Mutex<MaterialCookCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(MaterialCookCache::default()))
+}
 
-const EXPORT_PACK_PRESET_TABLE: &[(&str, &str)] = &[
-    ("gltf_orm", "glTF 2.0 ORM"),
-    ("unreal_orm_dx", "Unreal Engine (ORM + DX)"),
-    ("unity_hdrp_mask_map", "Unity HDRP (MaskMap)"),
-    ("unity_urp_metallic_smoothness", "Unity URP (Met/Smooth)"),
-    ("blender_principled", "Blender Principled"),
-    ("godot_orm", "Godot 4 ORM"),
-    ("open_pbr_separate", "OpenPBR Separate"),
-    ("material_x139", "MaterialX 1.39 (.mtlx)"),
-];
+type PhotoPreviewCacheKey = (String, u64, u64);
+
+fn live_photo_preview_cache() -> &'static Mutex<VecDeque<(PhotoPreviewCacheKey, Arc<LinearImageF32>)>> {
+    static CACHE: OnceLock<Mutex<VecDeque<(PhotoPreviewCacheKey, Arc<LinearImageF32>)>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(VecDeque::with_capacity(MAX_PHOTO_PREVIEW_CACHE_ENTRIES)))
+}
 
 fn preset_display_label(id: &str) -> String {
     id.split('_')
@@ -201,19 +199,21 @@ fn build_live_darkroom_ops(req: &ZStudioPhotoGradeRequest) -> Vec<PhotoOp> {
     ops
 }
 
-fn ensure_zstudio_vault_dir(state: &WebState) -> std::result::Result<std::path::PathBuf, (StatusCode, Json<Value>)> {
+async fn ensure_zstudio_vault_dir(
+    state: &WebState,
+) -> std::result::Result<std::path::PathBuf, (StatusCode, Json<Value>)> {
     let dir = state
         .runtime
         .config()
         .resolved_hub_dir()
         .join(zenko_core::HUB_SUBDIR_ZSTUDIO);
-    std::fs::create_dir_all(&dir).map_err(|e| {
+    tokio::fs::create_dir_all(&dir).await.map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": format!("failed to prepare zstudio vault dir: {e}") })),
         )
     })?;
-    std::fs::canonicalize(&dir).map_err(|e| {
+    tokio::fs::canonicalize(&dir).await.map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": format!("failed to canonicalize zstudio vault dir: {e}") })),
@@ -233,23 +233,66 @@ pub async fn api_zstudio_photo_grade(
         Ok(v) => v,
         Err(err) => return err.into_response(),
     };
-    let bytes = match read_jailed_bytes(&src_path).await {
-        Ok(b) => b,
-        Err(err) => return err.into_response(),
-    };
 
     let ops = build_live_darkroom_ops(&req);
     let save_mode = req.save;
     let want_16bit = save_mode && req.bit_depth == Some(16);
 
-    let rendered = tokio::task::spawn_blocking(move || -> std::result::Result<(Vec<u8>, u32, u32), String> {
-        let mut lin = decode_image_linear_f32(&bytes).map_err(|e| e.to_string())?;
-        if !save_mode && lin.width.max(lin.height) > MAX_LIVE_PREVIEW_DIM {
-            let scale = f64::from(MAX_LIVE_PREVIEW_DIM) / f64::from(lin.width.max(lin.height));
-            let nw = ((f64::from(lin.width) * scale).round() as u32).max(16);
-            let nh = ((f64::from(lin.height) * scale).round() as u32).max(16);
-            lin = resize_lanczos3_f32(&lin, nw, nh, None).map_err(|e| e.to_string())?;
+    // For interactive live preview (`save: false`), check bounded 4-entry decoded-preview LRU cache
+    let mut cached_preview: Option<Arc<LinearImageF32>> = None;
+    let mut cache_key: Option<PhotoPreviewCacheKey> = None;
+    if !save_mode
+        && let Ok(meta) = tokio::fs::metadata(&src_path).await
+    {
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        let key = (src_path.display().to_string(), mtime, meta.len());
+        if let Ok(mut guard) = live_photo_preview_cache().lock()
+            && let Some(pos) = guard.iter().position(|(k, _)| *k == key)
+            && let Some(entry) = guard.remove(pos)
+        {
+            cached_preview = Some(Arc::clone(&entry.1));
+            guard.push_back(entry);
         }
+        cache_key = Some(key);
+    }
+
+    let bytes = if cached_preview.is_some() {
+        Vec::new()
+    } else {
+        match read_jailed_bytes(&src_path).await {
+            Ok(b) => b,
+            Err(err) => return err.into_response(),
+        }
+    };
+
+    let rendered = tokio::task::spawn_blocking(move || -> std::result::Result<(Vec<u8>, u32, u32), String> {
+        let mut lin = if let Some(cached) = cached_preview {
+            (*cached).clone()
+        } else {
+            let mut decoded = decode_image_linear_f32(&bytes).map_err(|e| e.to_string())?;
+            if !save_mode && decoded.width.max(decoded.height) > MAX_LIVE_PREVIEW_DIM {
+                let scale =
+                    f64::from(MAX_LIVE_PREVIEW_DIM) / f64::from(decoded.width.max(decoded.height));
+                let nw = ((f64::from(decoded.width) * scale).round() as u32).max(16);
+                let nh = ((f64::from(decoded.height) * scale).round() as u32).max(16);
+                decoded = resize_lanczos3_f32(&decoded, nw, nh, None).map_err(|e| e.to_string())?;
+            }
+            if !save_mode
+                && let Some(key) = cache_key
+                && let Ok(mut guard) = live_photo_preview_cache().lock()
+            {
+                if guard.len() >= MAX_PHOTO_PREVIEW_CACHE_ENTRIES {
+                    guard.pop_front();
+                }
+                guard.push_back((key, Arc::new(decoded.clone())));
+            }
+            decoded
+        };
         if !ops.is_empty() {
             let theme = resolve_theme(Some(DEFAULT_DECK_THEME_ID));
             lin = apply_photo_pipeline_f32(lin, &ops, theme)
@@ -296,7 +339,7 @@ pub async fn api_zstudio_photo_grade(
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
 
-    let vault_dir = match ensure_zstudio_vault_dir(&state) {
+    let vault_dir = match ensure_zstudio_vault_dir(&state).await {
         Ok(d) => d,
         Err(err) => return err.into_response(),
     };
@@ -502,7 +545,7 @@ pub async fn api_zstudio_video_trim(
         }
     };
 
-    let vault_dir = match ensure_zstudio_vault_dir(&state) {
+    let vault_dir = match ensure_zstudio_vault_dir(&state).await {
         Ok(d) => d,
         Err(err) => return err.into_response(),
     };
@@ -538,13 +581,13 @@ pub async fn api_zstudio_material_presets() -> Response {
             })
         })
         .collect();
-    let primitives: Vec<Value> = SHOWCASE_PRIMITIVE_TABLE
+    let primitives: Vec<Value> = SHOWCASE_PRIMITIVES
         .iter()
         .map(|&(id, label)| json!({ "id": id, "label": label }))
         .collect();
-    let pack_presets: Vec<Value> = EXPORT_PACK_PRESET_TABLE
+    let pack_presets: Vec<Value> = ExportPackPreset::ALL
         .iter()
-        .map(|&(id, label)| json!({ "id": id, "label": label }))
+        .map(|&(_, id, label)| json!({ "id": id, "label": label }))
         .collect();
     Json(json!({
         "presets": presets,
@@ -586,46 +629,6 @@ pub struct ZStudioMaterialPreviewRequest {
     pub save: bool,
 }
 
-fn resolve_showcase_primitive(name: Option<&str>) -> (&'static str, Primitive3D) {
-    match name
-        .map(|s| s.trim().to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("rounded_cube") => (
-            "rounded_cube",
-            Primitive3D::RoundedCube {
-                size: [1.5, 1.5, 1.5],
-                radius: 0.18,
-                segments: 8,
-            },
-        ),
-        Some("cloth_drape") => (
-            "cloth_drape",
-            Primitive3D::ClothDrape {
-                width: 2.0,
-                depth: 2.0,
-                subdivisions: 36,
-                folds: 9,
-            },
-        ),
-        Some("sphere") => (
-            "sphere",
-            Primitive3D::Sphere {
-                radius: 0.95,
-                segments: 48,
-                rings: 32,
-            },
-        ),
-        _ => (
-            "material_ball",
-            Primitive3D::MaterialBall {
-                radius: 1.0,
-                segments: 44,
-            },
-        ),
-    }
-}
-
 fn scale_gray_plane(plane: &PlaneF32, factor: f32, min_v: f32, max_v: f32) -> Arc<PlaneF32> {
     let pixels = plane
         .pixels
@@ -653,19 +656,6 @@ fn apply_material_scalar_tweaks(
     }
     if (metallic_scale - 1.0).abs() > 1e-3 {
         baked.metallic = scale_gray_plane(&baked.metallic, metallic_scale, 0.0, 1.0);
-    }
-}
-
-fn pack_preset_slug(preset: ExportPackPreset) -> &'static str {
-    match preset {
-        ExportPackPreset::GltfOrm => "gltf_orm",
-        ExportPackPreset::UnrealOrmDx => "unreal_orm_dx",
-        ExportPackPreset::UnityHdrpMaskMap => "unity_hdrp_mask_map",
-        ExportPackPreset::UnityUrpMetallicSmoothness => "unity_urp_metallic_smoothness",
-        ExportPackPreset::BlenderPrincipled => "blender_principled",
-        ExportPackPreset::GodotOrm => "godot_orm",
-        ExportPackPreset::OpenPbrSeparate => "open_pbr_separate",
-        ExportPackPreset::MaterialX139 => "material_x139",
     }
 }
 
@@ -704,7 +694,7 @@ pub async fn api_zstudio_material_preview_glb(
         MAX_MATERIAL_LIVE_PREVIEW_DIM
     };
     let default_dim = if save_mode {
-        DEFAULT_MATERIAL_SAVE_DIM
+        DEFAULT_MATERIAL_MAP_DIM
     } else {
         DEFAULT_MATERIAL_PREVIEW_DIM
     };
@@ -727,7 +717,7 @@ pub async fn api_zstudio_material_preview_glb(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("brushed_steel")
+        .unwrap_or(MATERIAL_PRESET_NAMES[0])
         .to_string();
 
     let rendered = tokio::task::spawn_blocking(
@@ -739,14 +729,9 @@ pub async fn api_zstudio_material_preview_glb(
                         lin = resize_lanczos3_f32(&lin, dim, dim, None)
                             .map_err(|e| e.to_string())?;
                     }
-                    extract_pbr_from_photo(
-                        &lin,
-                        &stem,
-                        (normal_scale * 4.0).clamp(0.5, 16.0),
-                        delight_strength,
-                        make_seamless,
-                    )
-                    .map_err(|e| e.to_string())?
+                    // Bake base normal relief at 4.0 once; `normal_scale` is applied on the glTF material!
+                    extract_pbr_from_photo(&lin, &stem, 4.0, delight_strength, make_seamless)
+                        .map_err(|e| e.to_string())?
                 }
                 None => {
                     let spec = compile_material_preset(&preset_slug, dim, seed).ok_or_else(|| {
@@ -755,7 +740,9 @@ pub async fn api_zstudio_material_preview_glb(
                             MATERIAL_PRESET_NAMES.join(", ")
                         )
                     })?;
-                    cook_material_graph(&spec, None).map_err(|e| e.to_string())?
+                    let mut cache_guard = live_material_cook_cache().lock().ok();
+                    cook_material_graph(&spec, cache_guard.as_deref_mut())
+                        .map_err(|e| e.to_string())?
                 }
             };
 
@@ -813,22 +800,33 @@ pub async fn api_zstudio_material_preview_glb(
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
 
-    let vault_dir = match ensure_zstudio_vault_dir(&state) {
+    let vault_dir = match ensure_zstudio_vault_dir(&state).await {
         Ok(d) => d,
         Err(err) => return err.into_response(),
     };
     let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S");
     let clean_slug = sanitize_filename(&mat_name);
     let folder_name = sanitize_filename(&format!("{clean_slug}_{ts}"));
-    let mat_dir = vault_dir.join(MATERIAL_HUB_SUBDIR).join(&folder_name);
-    if let Err(e) = std::fs::create_dir_all(&mat_dir) {
+    let materials_root = vault_dir.join(MATERIAL_HUB_SUBDIR);
+    // Reject symlinked `materials` root BEFORE creating any subdirectory inside it!
+    if let Ok(meta) = tokio::fs::symlink_metadata(&materials_root).await
+        && meta.file_type().is_symlink()
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "refusing symlinked material output root" })),
+        )
+            .into_response();
+    }
+    let mat_dir = materials_root.join(&folder_name);
+    if let Err(e) = tokio::fs::create_dir_all(&mat_dir).await {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": format!("failed to prepare material dir: {e}") })),
         )
             .into_response();
     }
-    let mat_dir_canon = match std::fs::canonicalize(&mat_dir) {
+    let mat_dir_canon = match tokio::fs::canonicalize(&mat_dir).await {
         Ok(c) if c.starts_with(&vault_dir) => c,
         _ => {
             return (
@@ -890,7 +888,7 @@ pub async fn api_zstudio_material_preview_glb(
         "folder": folder_hub,
         "material": clean_slug,
         "primitive": prim_id,
-        "pack_preset": pack_preset_slug(pack_preset),
+        "pack_preset": pack_preset.slug(),
         "triangles": triangles,
         "files": saved_files,
     }))

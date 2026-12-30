@@ -4,7 +4,7 @@
 use super::optics::box_mean_f32;
 use super::{
     LinearImageF32, MAX_HDR_BRACKETS, MAX_MASK_LAYERS, linear_luma, linear_rgb_to_oklab,
-    linear_to_srgb, oklab_to_oklch, smoothstep_f32, srgb_u8_to_linear,
+    linear_to_srgb, smoothstep_f32, srgb_u8_to_linear,
 };
 use crate::constants::Rgba8;
 use crate::error::{ZStudioError, ZStudioResult};
@@ -506,60 +506,142 @@ pub struct PhotoScopesReport {
     pub b_mean: f32,
 }
 
-/// Computes perceptual & technical scope diagnostics from a 32-bit float linear image.
-pub fn compute_photo_scopes(img: &LinearImageF32) -> PhotoScopesReport {
+/// Computes BOTH `PhotoScopesReport` and `ImageHistogram` in a single parallel pass over a 32-bit
+/// float linear image (zero temporary `RgbaImage` allocation, zero duplicate sRGB conversion!).
+pub fn compute_photo_scopes_and_histogram(
+    img: &LinearImageF32,
+) -> (PhotoScopesReport, crate::photo_ops::ImageHistogram) {
     let n = img.pixels.len().max(1);
-    let mut black_clip = 0usize;
-    let mut white_clip = 0usize;
-    let mut sum_r = 0.0_f64;
-    let mut sum_g = 0.0_f64;
-    let mut sum_b = 0.0_f64;
-    let mut sum_c = 0.0_f64;
-    let mut hue_bins = [0.0_f64; 36];
-    let mut luma_hist = [0usize; 256];
+    let total_u64 = (img.width as u64).saturating_mul(img.height as u64).max(1);
+    let threads = if img.pixels.len() < 32_768 {
+        1
+    } else {
+        std::thread::available_parallelism()
+            .map(|k| k.get())
+            .unwrap_or(1)
+            .clamp(1, super::MAX_STUDIO_WORKERS)
+    };
 
-    for p in &img.pixels {
-        let sr = linear_to_srgb(p[0]);
-        let sg = linear_to_srgb(p[1]);
-        let sb = linear_to_srgb(p[2]);
-        sum_r += f64::from(sr);
-        sum_g += f64::from(sg);
-        sum_b += f64::from(sb);
-
-        if sr <= 0.008 && sg <= 0.008 && sb <= 0.008 {
-            black_clip += 1;
-        }
-        if sr >= 0.992 || sg >= 0.992 || sb >= 0.992 {
-            white_clip += 1;
-        }
-
-        let y = (0.2126 * sr + 0.7152 * sg + 0.0722 * sb).clamp(0.0, 1.0);
-        luma_hist[(y * 255.0) as usize] += 1;
-
-        let lch = oklab_to_oklch(linear_rgb_to_oklab([p[0], p[1], p[2]]));
-        sum_c += f64::from(lch[1]);
-        if lch[1] > 0.025 {
-            let hbin = ((lch[2] / 10.0) as usize).min(35);
-            hue_bins[hbin] += f64::from(lch[1]);
-        }
+    struct LocalScope {
+        black_clip: usize,
+        white_clip: usize,
+        transparent: u64,
+        sum_r: f64,
+        sum_g: f64,
+        sum_b: f64,
+        sum_y: f64,
+        sum_c: f64,
+        hue_bins: [f64; 36],
+        luma_hist: [u64; 256],
     }
 
-    let pct_bin = |frac: f64| -> f32 {
-        let target = ((n as f64) * frac).ceil() as usize;
-        let mut acc = 0usize;
-        for (i, &c) in luma_hist.iter().enumerate() {
-            acc += c;
-            if acc >= target {
-                return (i as f32) / 255.0;
+    let accum_slice = |slice: &[[f32; 4]]| -> LocalScope {
+        let mut s = LocalScope {
+            black_clip: 0,
+            white_clip: 0,
+            transparent: 0,
+            sum_r: 0.0,
+            sum_g: 0.0,
+            sum_b: 0.0,
+            sum_y: 0.0,
+            sum_c: 0.0,
+            hue_bins: [0.0; 36],
+            luma_hist: [0; 256],
+        };
+        for p in slice {
+            if p[3] < (16.0 / 255.0) {
+                s.transparent += 1;
+            }
+            let sr = linear_to_srgb(p[0]);
+            let sg = linear_to_srgb(p[1]);
+            let sb = linear_to_srgb(p[2]);
+            s.sum_r += f64::from(sr);
+            s.sum_g += f64::from(sg);
+            s.sum_b += f64::from(sb);
+
+            if sr <= 0.008 && sg <= 0.008 && sb <= 0.008 {
+                s.black_clip += 1;
+            }
+            if sr >= 0.992 || sg >= 0.992 || sb >= 0.992 {
+                s.white_clip += 1;
+            }
+
+            let y = (0.2126 * sr + 0.7152 * sg + 0.0722 * sb).clamp(0.0, 1.0);
+            s.sum_y += f64::from(y);
+            s.luma_hist[((y * 255.0 + 0.5) as usize).min(255)] += 1;
+
+            let lab = linear_rgb_to_oklab([p[0], p[1], p[2]]);
+            let c = (lab[1] * lab[1] + lab[2] * lab[2]).sqrt();
+            s.sum_c += f64::from(c);
+            if c > 0.025 {
+                let h = lab[2].atan2(lab[1]).to_degrees().rem_euclid(360.0);
+                let hbin = ((h / 10.0) as usize).min(35);
+                s.hue_bins[hbin] += f64::from(c);
             }
         }
-        1.0
+        s
     };
-    let p02 = super::srgb_to_linear(pct_bin(0.02)).max(1e-4);
-    let p98 = super::srgb_to_linear(pct_bin(0.98)).max(p02);
+
+    let merged = if threads <= 1 {
+        accum_slice(&img.pixels)
+    } else {
+        let chunk = img.pixels.len().div_ceil(threads);
+        let parts: Vec<LocalScope> = std::thread::scope(|sc| {
+            let handles: Vec<_> = img
+                .pixels
+                .chunks(chunk)
+                .map(|sl| sc.spawn(move || accum_slice(sl)))
+                .collect();
+            handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        });
+        let mut total = LocalScope {
+            black_clip: 0,
+            white_clip: 0,
+            transparent: 0,
+            sum_r: 0.0,
+            sum_g: 0.0,
+            sum_b: 0.0,
+            sum_y: 0.0,
+            sum_c: 0.0,
+            hue_bins: [0.0; 36],
+            luma_hist: [0; 256],
+        };
+        for p in parts {
+            total.black_clip += p.black_clip;
+            total.white_clip += p.white_clip;
+            total.transparent += p.transparent;
+            total.sum_r += p.sum_r;
+            total.sum_g += p.sum_g;
+            total.sum_b += p.sum_b;
+            total.sum_y += p.sum_y;
+            total.sum_c += p.sum_c;
+            for i in 0..36 {
+                total.hue_bins[i] += p.hue_bins[i];
+            }
+            for i in 0..256 {
+                total.luma_hist[i] += p.luma_hist[i];
+            }
+        }
+        total
+    };
+
+    let pct_bin_u8 = |frac: f64| -> u8 {
+        let target = ((n as f64) * frac).ceil() as u64;
+        let mut acc = 0u64;
+        for (i, &c) in merged.luma_hist.iter().enumerate() {
+            acc += c;
+            if acc >= target {
+                return i as u8;
+            }
+        }
+        255
+    };
+    let p02 = super::srgb_to_linear(f32::from(pct_bin_u8(0.02)) / 255.0).max(1e-4);
+    let p98 = super::srgb_to_linear(f32::from(pct_bin_u8(0.98)) / 255.0).max(p02);
     let dr_stops = (p98 / p02).log2().clamp(0.0, 16.0);
 
-    let dom_bin = hue_bins
+    let dom_bin = merged
+        .hue_bins
         .iter()
         .enumerate()
         .max_by(|a, b| a.1.total_cmp(b.1))
@@ -567,18 +649,35 @@ pub fn compute_photo_scopes(img: &LinearImageF32) -> PhotoScopesReport {
         .unwrap_or(0);
 
     let nf = n as f64;
-    PhotoScopesReport {
+    let tf = total_u64 as f64;
+    let scopes = PhotoScopesReport {
         width: img.width,
         height: img.height,
-        clipped_blacks_pct: ((black_clip as f64 / nf) * 10000.0).round() as f32 / 100.0,
-        clipped_whites_pct: ((white_clip as f64 / nf) * 10000.0).round() as f32 / 100.0,
+        clipped_blacks_pct: ((merged.black_clip as f64 / nf) * 10000.0).round() as f32 / 100.0,
+        clipped_whites_pct: ((merged.white_clip as f64 / nf) * 10000.0).round() as f32 / 100.0,
         dynamic_range_stops: (dr_stops * 100.0).round() as f32 / 100.0,
-        mean_chroma: ((sum_c / nf) * 1000.0).round() as f32 / 1000.0,
+        mean_chroma: ((merged.sum_c / nf) * 1000.0).round() as f32 / 1000.0,
         dominant_hue_deg: (dom_bin as f32) * 10.0 + 5.0,
-        r_mean: ((sum_r / nf) * 1000.0).round() as f32 / 1000.0,
-        g_mean: ((sum_g / nf) * 1000.0).round() as f32 / 1000.0,
-        b_mean: ((sum_b / nf) * 1000.0).round() as f32 / 1000.0,
-    }
+        r_mean: ((merged.sum_r / nf) * 1000.0).round() as f32 / 1000.0,
+        g_mean: ((merged.sum_g / nf) * 1000.0).round() as f32 / 1000.0,
+        b_mean: ((merged.sum_b / nf) * 1000.0).round() as f32 / 1000.0,
+    };
+    let hist = crate::photo_ops::ImageHistogram {
+        width: img.width,
+        height: img.height,
+        mean_luma: ((merged.sum_y / tf) * 1000.0).round() as f32 / 1000.0,
+        p01_luma: pct_bin_u8(0.01),
+        p50_luma: pct_bin_u8(0.50),
+        p99_luma: pct_bin_u8(0.99),
+        transparent_ratio: (((merged.transparent as f64) / tf) * 1000.0).round() as f32 / 1000.0,
+    };
+    (scopes, hist)
+}
+
+/// Computes perceptual & technical scope diagnostics from a 32-bit float linear image
+/// in parallel across bounded worker threads (zero lock contention).
+pub fn compute_photo_scopes(img: &LinearImageF32) -> PhotoScopesReport {
+    compute_photo_scopes_and_histogram(img).0
 }
 
 /// Renders a 3-panel 60/30/10 Zenko-themed visual scopes sheet (**RGB Parade** | **Luma Waveform** | **CbCr Vectorscope**).

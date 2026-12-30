@@ -1107,8 +1107,17 @@ fn hash_draw_cmd(cmd: &DrawCmd) -> u64 {
             h.f32(*w);
             h.f32(*rh);
             h.f32(*radius);
-            h.u64(Arc::as_ptr(png_bytes) as usize as u64);
             h.u32(png_bytes.len() as u32);
+            // Content-hash prefix + midpoint + suffix so allocator pointer reuse never causes stale cache hits!
+            let b: &[u8] = png_bytes.as_slice();
+            if b.len() <= 256 {
+                h.bytes(b);
+            } else {
+                h.bytes(&b[..96]);
+                let mid = b.len() / 2;
+                h.bytes(&b[mid - 32..mid + 32]);
+                h.bytes(&b[b.len() - 96..]);
+            }
             h.u8(match fit {
                 ImageFit::Contain => 1,
                 ImageFit::Cover => 2,
@@ -1264,7 +1273,42 @@ fn hash_draw_cmd(cmd: &DrawCmd) -> u64 {
                 h.u8(0);
             }
             h.u8(u8::from(*mask_luminance));
-            h.u32(mask_path.as_ref().map_or(0, |p| p.elements().len() as u32));
+            if let Some(p) = mask_path {
+                h.u8(1);
+                for el in p.elements() {
+                    match el {
+                        PathEl::MoveTo(pt) => {
+                            h.u8(1);
+                            h.f64(pt.x);
+                            h.f64(pt.y);
+                        }
+                        PathEl::LineTo(pt) => {
+                            h.u8(2);
+                            h.f64(pt.x);
+                            h.f64(pt.y);
+                        }
+                        PathEl::QuadTo(p1, p2) => {
+                            h.u8(3);
+                            h.f64(p1.x);
+                            h.f64(p1.y);
+                            h.f64(p2.x);
+                            h.f64(p2.y);
+                        }
+                        PathEl::CurveTo(p1, p2, p3) => {
+                            h.u8(4);
+                            h.f64(p1.x);
+                            h.f64(p1.y);
+                            h.f64(p2.x);
+                            h.f64(p2.y);
+                            h.f64(p3.x);
+                            h.f64(p3.y);
+                        }
+                        PathEl::ClosePath => h.u8(5),
+                    }
+                }
+            } else {
+                h.u8(0);
+            }
         }
         DrawCmd::PopLayer => {
             h.u8(17);
@@ -1281,7 +1325,42 @@ fn hash_draw_cmd(cmd: &DrawCmd) -> u64 {
             h.u8(*blend_mode as u8);
             h.f32(*opacity);
             h.f64(*time_sec);
-            h.u32(mask_path.as_ref().map_or(0, |p| p.elements().len() as u32));
+            if let Some(p) = mask_path {
+                h.u8(1);
+                for el in p.elements() {
+                    match el {
+                        PathEl::MoveTo(pt) => {
+                            h.u8(1);
+                            h.f64(pt.x);
+                            h.f64(pt.y);
+                        }
+                        PathEl::LineTo(pt) => {
+                            h.u8(2);
+                            h.f64(pt.x);
+                            h.f64(pt.y);
+                        }
+                        PathEl::QuadTo(p1, p2) => {
+                            h.u8(3);
+                            h.f64(p1.x);
+                            h.f64(p1.y);
+                            h.f64(p2.x);
+                            h.f64(p2.y);
+                        }
+                        PathEl::CurveTo(p1, p2, p3) => {
+                            h.u8(4);
+                            h.f64(p1.x);
+                            h.f64(p1.y);
+                            h.f64(p2.x);
+                            h.f64(p2.y);
+                            h.f64(p3.x);
+                            h.f64(p3.y);
+                        }
+                        PathEl::ClosePath => h.u8(5),
+                    }
+                }
+            } else {
+                h.u8(0);
+            }
             if let Ok(json_bytes) = serde_json::to_vec(ops) {
                 h.bytes(&json_bytes);
             }

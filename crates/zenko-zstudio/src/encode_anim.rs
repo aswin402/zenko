@@ -9,7 +9,27 @@ use image_webp::{ColorType as WebpColorType, WebPEncoder};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use vello_cpu::Pixmap;
-use vello_cpu::peniko::ImageAlphaType;
+
+/// Unpremultiplies a premultiplied `Pixmap` directly into a reusable straight-RGBA8 scratch buffer
+/// (zero per-frame `Pixmap::clone()` or buffer reallocations across animation encoders).
+fn unpremul_pixmap_into(pm: &Pixmap, dst: &mut Vec<u8>) {
+    let src = pm.data_as_u8_slice();
+    dst.resize(src.len(), 0);
+    for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+        let a = s[3];
+        if a == 255 {
+            d.copy_from_slice(s);
+        } else if a == 0 {
+            d.copy_from_slice(&[0, 0, 0, 0]);
+        } else {
+            let a16 = u16::from(a);
+            d[0] = ((u16::from(s[0]) * 255 + a16 / 2) / a16).min(255) as u8;
+            d[1] = ((u16::from(s[1]) * 255 + a16 / 2) / a16).min(255) as u8;
+            d[2] = ((u16::from(s[2]) * 255 + a16 / 2) / a16).min(255) as u8;
+            d[3] = a;
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StudioAnimReceipt {
@@ -93,8 +113,9 @@ pub fn encode_pixmaps_to_gif(
             .set_repeat(gif::Repeat::Infinite)
             .map_err(|e| ZStudioError::encode(format!("GIF repeat failed: {e}")))?;
 
+        let mut rgba = Vec::new();
         for pm in frames {
-            let mut rgba = pm.clone().take_rgba8(ImageAlphaType::Alpha);
+            unpremul_pixmap_into(pm, &mut rgba);
             let mut frame = gif::Frame::from_rgba_speed(w, h, &mut rgba, 12);
             frame.delay = delay_cs;
             encoder
@@ -124,6 +145,7 @@ pub fn encode_pixmaps_to_apng(
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
         enc.set_compression(png::Compression::Fast);
+        enc.set_filter(png::Filter::Sub);
         enc.set_animated(frame_count, 0)
             .map_err(|e| ZStudioError::encode(format!("APNG actl failed: {e}")))?;
         enc.set_frame_delay(1, fps.max(1))
@@ -136,8 +158,9 @@ pub fn encode_pixmaps_to_apng(
         let mut writer = enc
             .write_header()
             .map_err(|e| ZStudioError::encode(format!("APNG header failed: {e}")))?;
+        let mut rgba = Vec::new();
         for pm in frames {
-            let rgba = pm.clone().take_rgba8(ImageAlphaType::Alpha);
+            unpremul_pixmap_into(pm, &mut rgba);
             writer
                 .write_image_data(&rgba)
                 .map_err(|e| ZStudioError::encode(format!("APNG frame write failed: {e}")))?;
@@ -182,9 +205,10 @@ pub fn encode_pixmaps_to_animated_webp(
 
     // 3. Per-frame ANMF chunks wrapping each single-frame lossless VP8L chunk
     let mut single_webp = Vec::with_capacity(32 * 1024);
+    let mut rgba = Vec::new();
     for pm in frames {
         single_webp.clear();
-        let rgba = pm.clone().take_rgba8(ImageAlphaType::Alpha);
+        unpremul_pixmap_into(pm, &mut rgba);
         WebPEncoder::new(&mut single_webp)
             .encode(&rgba, width, height, WebpColorType::Rgba8)
             .map_err(|e| ZStudioError::encode(format!("WebP frame encode failed: {e}")))?;

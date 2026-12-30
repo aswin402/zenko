@@ -108,23 +108,23 @@ impl Texture2D {
         let fx = u * (self.width as f32) - 0.5;
         let fy = v * (self.height as f32) - 0.5;
         let (x0, x1) = match wrap_u {
-            TextureWrapMode::ClampToEdge => {
+            TextureWrapMode::ClampToEdge | TextureWrapMode::MirroredRepeat => {
                 let i0 = (fx.floor() as i32).clamp(0, self.width as i32 - 1) as usize;
                 let i1 = (i0 + 1).min(self.width - 1);
                 (i0, i1)
             }
-            _ => {
+            TextureWrapMode::Repeat => {
                 let i0 = (fx.floor() as i32).rem_euclid(self.width as i32) as usize;
                 (i0, (i0 + 1) % self.width)
             }
         };
         let (y0, y1) = match wrap_v {
-            TextureWrapMode::ClampToEdge => {
+            TextureWrapMode::ClampToEdge | TextureWrapMode::MirroredRepeat => {
                 let i0 = (fy.floor() as i32).clamp(0, self.height as i32 - 1) as usize;
                 let i1 = (i0 + 1).min(self.height - 1);
                 (i0, i1)
             }
-            _ => {
+            TextureWrapMode::Repeat => {
                 let i0 = (fy.floor() as i32).rem_euclid(self.height as i32) as usize;
                 (i0, (i0 + 1) % self.height)
             }
@@ -925,11 +925,12 @@ pub fn eval_rect_area_light(
     ];
     let spec_ff = integrate_clipped_quad_form_factor(&spec_quad);
 
-    // Combine with split-sum DFG energy conservation (Fdez-Agüera multi-scattering)
+    // Combine with split-sum DFG energy conservation (Fdez-Agüera multi-scattering).
+    // Heitz/Hill's `a/b` edge integral already returns normalized irradiance `E / π ∈ [0, 1]`.
     let (spec_weight, kd_weight) = DfgLut::global().eval_multiscatter_ibl(ndotv, roughness, f0);
     let kd = kd_weight.scale((1.0 - metallic) * (1.0 - transmission));
-    let diff_term = kd.mul(albedo).scale(diff_ff / PI);
-    let spec_term = spec_weight.scale(spec_ff / PI);
+    let diff_term = kd.mul(albedo).scale(diff_ff);
+    let spec_term = spec_weight.scale(spec_ff);
     diff_term.add(spec_term).mul(radiance)
 }
 
@@ -980,6 +981,6 @@ fn integrate_clipped_quad_form_factor(quad: &[Vec3; 4]) -> f32 {
         vsum = vsum.add(v1.cross(v2).scale(theta_sintheta));
     }
 
-    // Double-sided flux magnitude so quad winding never silently blacks out lights
-    vsum.z.abs().clamp(0.0, 2.0 * PI)
+    // Double-sided normalized irradiance magnitude (`E / π ∈ [0, 1]`)
+    vsum.z.abs().clamp(0.0, 1.0)
 }

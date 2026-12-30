@@ -954,9 +954,9 @@ fn compute_subject_saliency(img: &WorkRgb) -> Vec<f32> {
     let target_k = (n / 180).clamp(32, 220);
     let step = ((n as f32 / target_k as f32).sqrt().round() as usize).max(4);
     let mut centers: Vec<[f32; 5]> = Vec::new();
-    let mut y = step / 2;
+    let mut y = (step / 2).min(h.saturating_sub(1));
     while y < h {
-        let mut x = step / 2;
+        let mut x = (step / 2).min(w.saturating_sub(1));
         while x < w {
             let p = lab[y * w + x];
             centers.push([p[0], p[1], p[2], x as f32, y as f32]);
@@ -964,7 +964,11 @@ fn compute_subject_saliency(img: &WorkRgb) -> Vec<f32> {
         }
         y += step;
     }
-    let k = centers.len().max(1);
+    if centers.is_empty() && !lab.is_empty() {
+        let p = lab[0];
+        centers.push([p[0], p[1], p[2], 0.0, 0.0]);
+    }
+    let k = centers.len();
     let mut labels = vec![0usize; n];
     let mut best_d = vec![f32::INFINITY; n];
     let inv_s2 = 0.08 / ((step * step) as f32);

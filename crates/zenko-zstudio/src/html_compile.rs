@@ -728,7 +728,11 @@ fn parse_css_stylesheet(css: &str) -> CssStylesheet {
             }
             scan += 1;
         }
-        let body_end = scan.saturating_sub(1).max(body_start);
+        let body_end = if depth == 0 {
+            scan.saturating_sub(1).max(body_start)
+        } else {
+            cleaned.len()
+        };
         let decl_text = &cleaned[body_start..body_end];
         pos = scan;
 

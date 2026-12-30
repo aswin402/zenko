@@ -283,23 +283,12 @@ pub fn eval_track_local_time(
 
 #[inline]
 fn srgb_u8_to_linear(c: u8) -> f32 {
-    let x = f32::from(c) / 255.0;
-    if x <= 0.04045 {
-        x / 12.92
-    } else {
-        ((x + 0.055) / 1.055).powf(2.4)
-    }
+    crate::darkroom::srgb_u8_to_linear(c)
 }
 
 #[inline]
 fn linear_to_srgb_u8(x: f32) -> u8 {
-    let c = x.clamp(0.0, 1.0);
-    let s = if c <= 0.003_130_8 {
-        c * 12.92
-    } else {
-        1.055 * c.powf(1.0 / 2.4) - 0.055
-    };
-    (s.clamp(0.0, 1.0) * 255.0).round() as u8
+    crate::darkroom::linear_to_srgb_u8(x)
 }
 
 #[inline]

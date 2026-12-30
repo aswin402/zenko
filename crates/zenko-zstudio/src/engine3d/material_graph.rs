@@ -78,6 +78,9 @@ impl PlaneF32 {
 
     #[inline]
     pub fn at_wrap(&self, x: i32, y: i32) -> [f32; 4] {
+        if self.width == 0 || self.height == 0 || self.pixels.is_empty() {
+            return [0.0, 0.0, 0.0, 1.0];
+        }
         let wx = x.rem_euclid(self.width as i32) as usize;
         let wy = y.rem_euclid(self.height as i32) as usize;
         self.pixels[wy * self.width + wx]
@@ -144,10 +147,7 @@ impl PlaneF32 {
     /// Encodes this plane to PNG (8-bit with 8×8 Bayer ordered dithering, or true 16-bit PNG).
     pub fn encode_png(&self, is_srgb: bool, bit_depth_16: bool) -> ZStudioResult<Vec<u8>> {
         if bit_depth_16 {
-            let lin = self.to_linear_image();
             if !is_srgb {
-                // `encode_png_16bit` applies sRGB transfer; invert when writing raw linear data maps
-                // by writing raw u16 big-endian directly to png::Encoder!
                 let mut out = Vec::with_capacity(self.width * self.height * 4);
                 {
                     let mut enc = png::Encoder::new(&mut out, self.width as u32, self.height as u32);
@@ -169,7 +169,7 @@ impl PlaneF32 {
                 }
                 return Ok(out);
             }
-            return lin.encode_png_16bit();
+            return self.to_linear_image().encode_png_16bit();
         }
 
         let mut rgba = vec![0u8; self.width * self.height * 4];
@@ -863,27 +863,52 @@ fn fade5(t: f32) -> f32 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
-/// Exact periodic 2D gradient Perlin noise tiling cleanly at integer period `(px, py)`.
+/// 16 unit-circle gradient vectors for zero-trig periodic Perlin noise.
+const PERLIN_GRAD16: [(f32, f32); 16] = [
+    (1.0, 0.0),
+    (0.923_879_5, 0.382_683_43),
+    (0.707_106_77, 0.707_106_77),
+    (0.382_683_43, 0.923_879_5),
+    (0.0, 1.0),
+    (-0.382_683_43, 0.923_879_5),
+    (-0.707_106_77, 0.707_106_77),
+    (-0.923_879_5, 0.382_683_43),
+    (-1.0, 0.0),
+    (-0.923_879_5, -0.382_683_43),
+    (-0.707_106_77, -0.707_106_77),
+    (-0.382_683_43, -0.923_879_5),
+    (0.0, -1.0),
+    (0.382_683_43, -0.923_879_5),
+    (0.707_106_77, -0.707_106_77),
+    (0.923_879_5, -0.382_683_43),
+];
+
+/// Exact periodic 2D gradient Perlin noise tiling cleanly at integer period `(px, py)` (zero trig!).
 #[inline]
 fn periodic_perlin_2d(u: f32, v: f32, px: i32, py: i32, seed: u32) -> f32 {
-    let x = u * px as f32;
-    let y = v * py as f32;
+    let p_x = px.max(1);
+    let p_y = py.max(1);
+    let x = u * p_x as f32;
+    let y = v * p_y as f32;
     let ix = x.floor() as i32;
     let iy = y.floor() as i32;
     let fx = x - ix as f32;
     let fy = y - iy as f32;
 
-    let grad = |gx: i32, gy: i32, dx: f32, dy: f32| -> f32 {
-        let wx = gx.rem_euclid(px.max(1));
-        let wy = gy.rem_euclid(py.max(1));
-        let ang = hash2_f32(wx, wy, seed) * TAU;
-        ang.cos() * dx + ang.sin() * dy
+    let wx0 = ix.rem_euclid(p_x);
+    let wx1 = if wx0 + 1 == p_x { 0 } else { wx0 + 1 };
+    let wy0 = iy.rem_euclid(p_y);
+    let wy1 = if wy0 + 1 == p_y { 0 } else { wy0 + 1 };
+
+    let grad = |wx: i32, wy: i32, dx: f32, dy: f32| -> f32 {
+        let (gx, gy) = PERLIN_GRAD16[(hash2_u32(wx, wy, seed) >> 28) as usize];
+        gx * dx + gy * dy
     };
 
-    let n00 = grad(ix, iy, fx, fy);
-    let n10 = grad(ix + 1, iy, fx - 1.0, fy);
-    let n01 = grad(ix, iy + 1, fx, fy - 1.0);
-    let n11 = grad(ix + 1, iy + 1, fx - 1.0, fy - 1.0);
+    let n00 = grad(wx0, wy0, fx, fy);
+    let n10 = grad(wx1, wy0, fx - 1.0, fy);
+    let n01 = grad(wx0, wy1, fx, fy - 1.0);
+    let n11 = grad(wx1, wy1, fx - 1.0, fy - 1.0);
     let sx = fade5(fx);
     let sy = fade5(fy);
     let top = n00 + (n10 - n00) * sx;
@@ -901,31 +926,36 @@ fn eval_perlin_noise(
     seed: u32,
 ) -> PlaneF32 {
     let base_p = scale.clamp(1, 256) as f32;
-    let octs = octaves.clamp(1, 8);
+    let octs = octaves.clamp(1, 8) as usize;
     let pers = persistence.clamp(0.1, 0.95);
     let lac = lacunarity.clamp(1.2, 4.0).round().max(2.0);
+    let mut oct_params = [(1i32, 1.0_f32, 0u32); 8];
+    let mut amp = 1.0_f32;
+    let mut freq = base_p;
+    let mut norm = 0.0_f32;
+    for (o, slot) in oct_params.iter_mut().enumerate().take(octs) {
+        *slot = ((freq.round() as i32).max(1), amp, seed.wrapping_add((o as u32) * 97));
+        norm += amp;
+        amp *= pers;
+        freq *= lac;
+    }
+    let inv_norm = 1.0 / norm.max(1e-6);
+    let inv_w = 1.0 / w.max(1) as f32;
+    let inv_h = 1.0 / h.max(1) as f32;
     let mut pixels = vec![[0.0, 0.0, 0.0, 1.0]; w * h];
 
-    for y in 0..h {
-        let v = (y as f32 + 0.5) / h as f32;
-        let row = y * w;
-        for x in 0..w {
-            let u = (x as f32 + 0.5) / w as f32;
+    crate::darkroom::par_for_rows(&mut pixels, w, 64, |y, dst_row| {
+        let v = (y as f32 + 0.5) * inv_h;
+        for (x, slot) in dst_row.iter_mut().enumerate() {
+            let u = (x as f32 + 0.5) * inv_w;
             let mut sum = 0.0_f32;
-            let mut norm = 0.0_f32;
-            let mut amp = 1.0_f32;
-            let mut freq = base_p;
-            for o in 0..octs {
-                let p = (freq.round() as i32).max(1);
-                sum += amp * periodic_perlin_2d(u, v, p, p, seed.wrapping_add(u32::from(o) * 97));
-                norm += amp;
-                amp *= pers;
-                freq *= lac;
+            for &(p, a, s) in &oct_params[..octs] {
+                sum += a * periodic_perlin_2d(u, v, p, p, s);
             }
-            let val = (sum / norm.max(1e-6)).clamp(0.0, 1.0);
-            pixels[row + x] = [val, val, val, 1.0];
+            let val = (sum * inv_norm).clamp(0.0, 1.0);
+            *slot = [val, val, val, 1.0];
         }
-    }
+    });
     PlaneF32 {
         width: w,
         height: h,
@@ -944,37 +974,42 @@ fn eval_simplex_fbm(
     seed: u32,
 ) -> PlaneF32 {
     let base_p = scale.clamp(1, 256) as i32;
-    let octs = octaves.clamp(1, 8);
+    let octs = octaves.clamp(1, 8) as usize;
     let pers = persistence.clamp(0.1, 0.95);
+    let mut oct_params = [(1i32, 1.0_f32, 0u32); 8];
+    let mut amp = 1.0_f32;
+    let mut p = base_p;
+    let mut norm = 0.0_f32;
+    for (o, slot) in oct_params.iter_mut().enumerate().take(octs) {
+        *slot = (p, amp, seed.wrapping_add((o as u32) * 131));
+        norm += amp;
+        amp *= pers;
+        p = (p.saturating_mul(2)).min(512);
+    }
+    let inv_norm = 1.0 / norm.max(1e-6);
+    let inv_w = 1.0 / w.max(1) as f32;
+    let inv_h = 1.0 / h.max(1) as f32;
     let mut pixels = vec![[0.0, 0.0, 0.0, 1.0]; w * h];
 
-    for y in 0..h {
-        let v = (y as f32 + 0.5) / h as f32;
-        let row = y * w;
-        for x in 0..w {
-            let u = (x as f32 + 0.5) / w as f32;
+    crate::darkroom::par_for_rows(&mut pixels, w, 64, |y, dst_row| {
+        let v = (y as f32 + 0.5) * inv_h;
+        for (x, slot) in dst_row.iter_mut().enumerate() {
+            let u = (x as f32 + 0.5) * inv_w;
             let mut sum = 0.0_f32;
-            let mut norm = 0.0_f32;
-            let mut amp = 1.0_f32;
-            let mut p = base_p;
-            for o in 0..octs {
-                // Blend dual rotated periodic lattices for isotropic simplex-like continuity
-                let n_raw = periodic_perlin_2d(u, v, p, p, seed.wrapping_add(u32::from(o) * 131));
+            for &(op, a, s) in &oct_params[..octs] {
+                let n_raw = periodic_perlin_2d(u, v, op, op, s);
                 let signed = (n_raw * 2.0 - 1.0).clamp(-1.0, 1.0);
                 let shaped = match style {
                     FbmStyle::Standard => n_raw,
                     FbmStyle::Ridged => (1.0 - signed.abs()).powi(2),
                     FbmStyle::Billow => signed.abs(),
                 };
-                sum += amp * shaped;
-                norm += amp;
-                amp *= pers;
-                p = (p.saturating_mul(2)).min(512);
+                sum += a * shaped;
             }
-            let val = (sum / norm.max(1e-6)).clamp(0.0, 1.0);
-            pixels[row + x] = [val, val, val, 1.0];
+            let val = (sum * inv_norm).clamp(0.0, 1.0);
+            *slot = [val, val, val, 1.0];
         }
-    }
+    });
     PlaneF32 {
         width: w,
         height: h,
@@ -993,37 +1028,61 @@ fn eval_voronoi_cells(
     seed: u32,
 ) -> PlaneF32 {
     let p = scale.clamp(1, 128) as i32;
+    let pu = p as usize;
     let jit = jitter.clamp(0.0, 1.0);
+    // Precompute cell jitter points & IDs ONCE for the `p x p` periodic grid (zero per-pixel hashes!).
+    let mut cell_pts = vec![(0.5_f32, 0.5_f32, 0.0_f32); pu * pu];
+    for cy in 0..pu {
+        for cx in 0..pu {
+            let jx = 0.5 + (hash2_f32(cx as i32, cy as i32, seed) - 0.5) * jit;
+            let jy = 0.5 + (hash2_f32(cx as i32, cy as i32, seed.wrapping_add(7919)) - 0.5) * jit;
+            let cid = (hash2_u32(cx as i32, cy as i32, seed.wrapping_add(313)) >> 8) as f32
+                / 16_777_216.0;
+            cell_pts[cy * pu + cx] = (jx, jy, cid);
+        }
+    }
+
+    let inv_w = (p as f32) / w.max(1) as f32;
+    let inv_h = (p as f32) / h.max(1) as f32;
+    let pts_ref: &[(f32, f32, f32)] = &cell_pts;
     let mut pixels = vec![[0.0, 0.0, 0.0, 1.0]; w * h];
 
-    for y in 0..h {
-        let fy_g = ((y as f32 + 0.5) / h as f32) * p as f32;
+    crate::darkroom::par_for_rows(&mut pixels, w, 64, |y, dst_row| {
+        let fy_g = (y as f32 + 0.5) * inv_h;
         let iy = fy_g.floor() as i32;
-        let row = y * w;
-        for x in 0..w {
-            let fx_g = ((x as f32 + 0.5) / w as f32) * p as f32;
+        let cy_wrap = [
+            (iy - 1).rem_euclid(p) as usize * pu,
+            iy.rem_euclid(p) as usize * pu,
+            (iy + 1).rem_euclid(p) as usize * pu,
+        ];
+        for (x, slot) in dst_row.iter_mut().enumerate() {
+            let fx_g = (x as f32 + 0.5) * inv_w;
             let ix = fx_g.floor() as i32;
+            let cx_wrap = [
+                (ix - 1).rem_euclid(p) as usize,
+                ix.rem_euclid(p) as usize,
+                (ix + 1).rem_euclid(p) as usize,
+            ];
             let mut d1 = 1e9_f32;
             let mut d2 = 1e9_f32;
-            let mut best_id = 0u32;
+            let mut best_cid = 0.0_f32;
 
-            for dy in -1..=1 {
-                for dx in -1..=1 {
-                    let cx = (ix + dx).rem_euclid(p);
-                    let cy = (iy + dy).rem_euclid(p);
-                    let jx = 0.5 + (hash2_f32(cx, cy, seed) - 0.5) * jit;
-                    let jy = 0.5 + (hash2_f32(cx, cy, seed.wrapping_add(7919)) - 0.5) * jit;
-                    let rx = (ix + dx) as f32 + jx - fx_g;
-                    let ry = (iy + dy) as f32 + jy - fy_g;
+            for (dy_i, &cy_off) in cy_wrap.iter().enumerate() {
+                let ny_base = (iy + dy_i as i32 - 1) as f32 - fy_g;
+                for (dx_i, &cx_u) in cx_wrap.iter().enumerate() {
+                    let (jx, jy, cid) = pts_ref[cy_off + cx_u];
+                    let rx = (ix + dx_i as i32 - 1) as f32 + jx - fx_g;
+                    let ry = ny_base + jy;
+                    // For Euclidean metric compare squared distance inside 3x3 loop (zero `hypot`!).
                     let dist = match metric {
-                        DistanceMetric::Euclidean => rx.hypot(ry),
+                        DistanceMetric::Euclidean => rx * rx + ry * ry,
                         DistanceMetric::Manhattan => rx.abs() + ry.abs(),
                         DistanceMetric::Chebyshev => rx.abs().max(ry.abs()),
                     };
                     if dist < d1 {
                         d2 = d1;
                         d1 = dist;
-                        best_id = hash2_u32(cx, cy, seed.wrapping_add(313));
+                        best_cid = cid;
                     } else if dist < d2 {
                         d2 = dist;
                     }
@@ -1031,15 +1090,43 @@ fn eval_voronoi_cells(
             }
 
             let val = match mode {
-                VoronoiMode::F1 => d1.clamp(0.0, 1.0),
-                VoronoiMode::F2 => (d2 * 0.7).clamp(0.0, 1.0),
-                VoronoiMode::F2MinusF1 => (d2 - d1).clamp(0.0, 1.0),
-                VoronoiMode::CellId => (best_id >> 8) as f32 / 16_777_216.0,
-                VoronoiMode::EdgeBevel => ((d2 - d1) * 3.5).clamp(0.0, 1.0),
+                VoronoiMode::CellId => best_cid,
+                VoronoiMode::F1 => {
+                    let r1 = if matches!(metric, DistanceMetric::Euclidean) {
+                        d1.sqrt()
+                    } else {
+                        d1
+                    };
+                    r1.clamp(0.0, 1.0)
+                }
+                VoronoiMode::F2 => {
+                    let r2 = if matches!(metric, DistanceMetric::Euclidean) {
+                        d2.sqrt()
+                    } else {
+                        d2
+                    };
+                    (r2 * 0.7).clamp(0.0, 1.0)
+                }
+                VoronoiMode::F2MinusF1 => {
+                    let (r1, r2) = if matches!(metric, DistanceMetric::Euclidean) {
+                        (d1.sqrt(), d2.sqrt())
+                    } else {
+                        (d1, d2)
+                    };
+                    (r2 - r1).clamp(0.0, 1.0)
+                }
+                VoronoiMode::EdgeBevel => {
+                    let (r1, r2) = if matches!(metric, DistanceMetric::Euclidean) {
+                        (d1.sqrt(), d2.sqrt())
+                    } else {
+                        (d1, d2)
+                    };
+                    ((r2 - r1) * 3.5).clamp(0.0, 1.0)
+                }
             };
-            pixels[row + x] = [val, val, val, 1.0];
+            *slot = [val, val, val, 1.0];
         }
-    }
+    });
     PlaneF32 {
         width: w,
         height: h,
@@ -1059,33 +1146,36 @@ fn eval_anisotropic_noise(
 ) -> PlaneF32 {
     let sx = scale_x.clamp(1, 256) as i32;
     let sy = scale_y.clamp(1, 256) as i32;
-    let octs = octaves.clamp(1, 6);
-    // Keep periodic angles snapped to 90-deg quadrants or evaluate unrotated + shear
+    let octs = octaves.clamp(1, 6) as usize;
     let rot90 = ((angle_deg / 90.0).round() as i32).rem_euclid(2) == 1;
-    let (px_base, py_base) = if rot90 { (sy, sx) } else { (sx, sy) };
+    let (mut px, mut py) = if rot90 { (sy, sx) } else { (sx, sy) };
+    let mut oct_params = [(1i32, 1i32, 1.0_f32, 0u32); 6];
+    let mut amp = 1.0_f32;
+    let mut norm = 0.0_f32;
+    for (o, slot) in oct_params.iter_mut().enumerate().take(octs) {
+        *slot = (px, py, amp, seed.wrapping_add((o as u32) * 53));
+        norm += amp;
+        amp *= 0.5;
+        px = (px.saturating_mul(2)).min(512);
+        py = (py.saturating_mul(2)).min(512);
+    }
+    let inv_norm = 1.0 / norm.max(1e-6);
+    let inv_w = 1.0 / w.max(1) as f32;
+    let inv_h = 1.0 / h.max(1) as f32;
     let mut pixels = vec![[0.0, 0.0, 0.0, 1.0]; w * h];
 
-    for y in 0..h {
-        let v = (y as f32 + 0.5) / h as f32;
-        let row = y * w;
-        for x in 0..w {
-            let u = (x as f32 + 0.5) / w as f32;
+    crate::darkroom::par_for_rows(&mut pixels, w, 64, |y, dst_row| {
+        let v = (y as f32 + 0.5) * inv_h;
+        for (x, slot) in dst_row.iter_mut().enumerate() {
+            let u = (x as f32 + 0.5) * inv_w;
             let mut sum = 0.0_f32;
-            let mut norm = 0.0_f32;
-            let mut amp = 1.0_f32;
-            let mut px = px_base;
-            let mut py = py_base;
-            for o in 0..octs {
-                sum += amp * periodic_perlin_2d(u, v, px, py, seed.wrapping_add(u32::from(o) * 53));
-                norm += amp;
-                amp *= 0.5;
-                px = (px.saturating_mul(2)).min(512);
-                py = (py.saturating_mul(2)).min(512);
+            for &(opx, opy, a, s) in &oct_params[..octs] {
+                sum += a * periodic_perlin_2d(u, v, opx, opy, s);
             }
-            let val = (sum / norm.max(1e-6)).clamp(0.0, 1.0);
-            pixels[row + x] = [val, val, val, 1.0];
+            let val = (sum * inv_norm).clamp(0.0, 1.0);
+            *slot = [val, val, val, 1.0];
         }
-    }
+    });
     PlaneF32 {
         width: w,
         height: h,
@@ -1113,9 +1203,11 @@ fn eval_tile_pattern(
     let c_cnt = cols.clamp(1, 128) as i32;
     let mx = mortar_x.clamp(0.0, 0.45);
     let my = mortar_y.clamp(0.0, 0.45);
-    let bev = bevel.clamp(0.002, 0.45);
+    let inv_bev = 1.0 / bevel.clamp(0.002, 0.45);
     let lv = luma_vary.clamp(0.0, 0.8);
     let tv = tilt_vary.clamp(0.0, 0.5);
+    let inv_w = 1.0 / w.max(1) as f32;
+    let inv_h = 1.0 / h.max(1) as f32;
     let mut pixels = vec![[0.0, 0.0, 0.0, 1.0]; w * h];
 
     let smooth01 = |t: f32| {
@@ -1123,11 +1215,10 @@ fn eval_tile_pattern(
         c * c * (3.0 - 2.0 * c)
     };
 
-    for y in 0..h {
-        let v = (y as f32 + 0.5) / h as f32;
-        let row = y * w;
-        for x in 0..w {
-            let u = (x as f32 + 0.5) / w as f32;
+    crate::darkroom::par_for_rows(&mut pixels, w, 64, |y, dst_row| {
+        let v = (y as f32 + 0.5) * inv_h;
+        for (x, slot) in dst_row.iter_mut().enumerate() {
+            let u = (x as f32 + 0.5) * inv_w;
             let val = match pattern {
                 TilePatternKind::Brick => {
                     let yf = v * r_cnt as f32;
@@ -1138,8 +1229,8 @@ fn eval_tile_pattern(
                     let ly = yf.rem_euclid(1.0);
                     let ex = lx.min(1.0 - lx);
                     let ey = ly.min(1.0 - ly);
-                    let bx = smooth01((ex - mx * 0.5) / bev);
-                    let by = smooth01((ey - my * 0.5) / bev);
+                    let bx = smooth01((ex - mx * 0.5) * inv_bev);
+                    let by = smooth01((ey - my * 0.5) * inv_bev);
                     let mask = bx * by;
                     let cell_rnd = hash2_f32(xi, yi, seed);
                     let tilt = ((lx - 0.5) * (hash2_f32(xi, yi, seed + 17) - 0.5)
@@ -1156,7 +1247,7 @@ fn eval_tile_pattern(
                     let fx = (u * c_cnt as f32).rem_euclid(1.0) - 0.5;
                     let fy = (v * r_cnt as f32).rem_euclid(1.0) - 0.5;
                     let rad = (0.5 - mx).clamp(0.05, 0.48);
-                    smooth01((rad - fx.hypot(fy)) / bev)
+                    smooth01((rad - (fx * fx + fy * fy).sqrt()) * inv_bev)
                 }
                 TilePatternKind::BasketWeave => {
                     let xf = u * c_cnt as f32;
@@ -1169,7 +1260,7 @@ fn eval_tile_pattern(
                     let (along, across) = if horiz { (lx, ly) } else { (ly, lx) };
                     let band = (across * 2.0).rem_euclid(1.0);
                     let profile = (along * PI).sin().powf(0.45);
-                    let gap = smooth01((band.min(1.0 - band) - my * 0.5) / bev);
+                    let gap = smooth01((band.min(1.0 - band) - my * 0.5) * inv_bev);
                     (profile * gap).clamp(0.0, 1.0)
                 }
                 TilePatternKind::Herringbone => {
@@ -1183,12 +1274,11 @@ fn eval_tile_pattern(
                     let (tx, ty) = if diag { (lx, ly) } else { (ly, 1.0 - lx) };
                     let ex = tx.min(1.0 - tx);
                     let ey = ty.min(1.0 - ty);
-                    let m = smooth01((ex - mx * 0.5) / bev) * smooth01((ey - my * 0.5) / bev);
+                    let m = smooth01((ex - mx * 0.5) * inv_bev) * smooth01((ey - my * 0.5) * inv_bev);
                     let rnd = hash2_f32(xi.rem_euclid(c_cnt), yi.rem_euclid(r_cnt), seed);
                     (m * (1.0 - lv * (1.0 - rnd))).clamp(0.0, 1.0)
                 }
                 TilePatternKind::Hex => {
-                    // Exact periodic brick-staggered Voronoi hexagonal grid
                     let yf = v * r_cnt as f32;
                     let yi = yf.floor() as i32;
                     let xf = u * c_cnt as f32;
@@ -1201,27 +1291,27 @@ fn eval_tile_pattern(
                             let ny = yi + dy;
                             let nx = xi + dx;
                             let ox = if ny & 1 == 1 { 0.5 } else { 0.0 };
-                            let px = nx as f32 + 0.5 + ox;
-                            let py = ny as f32 + 0.5;
-                            let dist = (px - xf).hypot((py - yf) * 1.1547);
-                            if dist < d1 {
+                            let rx = nx as f32 + 0.5 + ox - xf;
+                            let ry = (ny as f32 + 0.5 - yf) * 1.1547;
+                            let dist2 = rx * rx + ry * ry;
+                            if dist2 < d1 {
                                 d2 = d1;
-                                d1 = dist;
+                                d1 = dist2;
                                 best = (nx.rem_euclid(c_cnt), ny.rem_euclid(r_cnt));
-                            } else if dist < d2 {
-                                d2 = dist;
+                            } else if dist2 < d2 {
+                                d2 = dist2;
                             }
                         }
                     }
-                    let edge = d2 - d1;
-                    let mask = smooth01((edge - mx) / bev);
+                    let edge = d2.sqrt() - d1.sqrt();
+                    let mask = smooth01((edge - mx) * inv_bev);
                     let rnd = hash2_f32(best.0, best.1, seed);
                     (mask * (1.0 - lv * (1.0 - rnd))).clamp(0.0, 1.0)
                 }
             };
-            pixels[row + x] = [val, val, val, 1.0];
+            *slot = [val, val, val, 1.0];
         }
-    }
+    });
 
     PlaneF32 {
         width: w,
@@ -1329,7 +1419,7 @@ fn eval_fx_map_scatter(
 // 4. Seamless Periodic Filters, RNM Normal Ops, HBAO, Curvature, Poisson & FloodFill
 // ============================================================================
 
-/// Periodic 3-pass separable sliding box blur (Kovesi almost-Gaussian, O(N) & 100% seamless!).
+/// Periodic 3-pass separable sliding box blur (Kovesi almost-Gaussian, parallelized & 100% seamless!).
 fn periodic_blur_plane(src: &PlaneF32, radius: f32) -> PlaneF32 {
     let r = (radius.round() as usize).clamp(0, 96);
     if r == 0 || src.width == 0 || src.height == 0 {
@@ -1338,56 +1428,87 @@ fn periodic_blur_plane(src: &PlaneF32, radius: f32) -> PlaneF32 {
     let w = src.width;
     let h = src.height;
     let pass_r = ((r as f32 * 0.58).round() as usize).max(1);
-    let span = (pass_r * 2 + 1) as f32;
-    let inv = 1.0 / span;
+    let inv = 1.0_f64 / ((pass_r * 2 + 1) as f64);
 
     let mut cur = src.pixels.clone();
     let mut tmp = vec![[0.0_f32; 4]; w * h];
 
     for _ in 0..3 {
-        // Horizontal periodic sliding window
-        for y in 0..h {
-            let row = y * w;
-            let mut sum = [0.0_f32; 4];
+        // Horizontal periodic sliding window (parallel rows, f64 running sum)
+        let cur_ref: &[[f32; 4]] = &cur;
+        crate::darkroom::par_for_rows(&mut tmp, w, 64, |y, dst_row| {
+            let srow = &cur_ref[y * w..(y + 1) * w];
+            let mut sum = [0.0_f64; 4];
             for k in -(pass_r as isize)..=(pass_r as isize) {
                 let x = k.rem_euclid(w as isize) as usize;
-                let p = cur[row + x];
+                let p = srow[x];
                 for c in 0..4 {
-                    sum[c] += p[c];
+                    sum[c] += f64::from(p[c]);
                 }
             }
             for x in 0..w {
-                tmp[row + x] = [sum[0] * inv, sum[1] * inv, sum[2] * inv, sum[3] * inv];
+                dst_row[x] = [
+                    (sum[0] * inv) as f32,
+                    (sum[1] * inv) as f32,
+                    (sum[2] * inv) as f32,
+                    (sum[3] * inv) as f32,
+                ];
                 let old_x = (x as isize - pass_r as isize).rem_euclid(w as isize) as usize;
                 let new_x = (x as isize + pass_r as isize + 1).rem_euclid(w as isize) as usize;
-                let po = cur[row + old_x];
-                let pn = cur[row + new_x];
+                let po = srow[old_x];
+                let pn = srow[new_x];
                 for c in 0..4 {
-                    sum[c] += pn[c] - po[c];
+                    sum[c] += f64::from(pn[c]) - f64::from(po[c]);
                 }
             }
-        }
-        // Vertical periodic sliding window
-        for x in 0..w {
-            let mut sum = [0.0_f32; 4];
+        });
+        // Vertical periodic sliding window (parallel row-band sweep, 100% cache sequential!)
+        let tmp_ref: &[[f32; 4]] = &tmp;
+        crate::darkroom::par_for_row_bands(&mut cur, w, 64, |y_start, band| {
+            let band_rows = band.len() / w;
+            if band_rows == 0 {
+                return;
+            }
+            let mut col_sum = vec![[0.0_f64; 4]; w];
             for k in -(pass_r as isize)..=(pass_r as isize) {
-                let y = k.rem_euclid(h as isize) as usize;
-                let p = tmp[y * w + x];
-                for c in 0..4 {
-                    sum[c] += p[c];
+                let cy = (y_start as isize + k).rem_euclid(h as isize) as usize;
+                let srow = &tmp_ref[cy * w..(cy + 1) * w];
+                for x in 0..w {
+                    for c in 0..4 {
+                        col_sum[x][c] += f64::from(srow[x][c]);
+                    }
                 }
             }
-            for y in 0..h {
-                cur[y * w + x] = [sum[0] * inv, sum[1] * inv, sum[2] * inv, sum[3] * inv];
-                let old_y = (y as isize - pass_r as isize).rem_euclid(h as isize) as usize;
-                let new_y = (y as isize + pass_r as isize + 1).rem_euclid(h as isize) as usize;
-                let po = tmp[old_y * w + x];
-                let pn = tmp[new_y * w + x];
-                for c in 0..4 {
-                    sum[c] += pn[c] - po[c];
+            let first_dst = &mut band[0..w];
+            for x in 0..w {
+                first_dst[x] = [
+                    (col_sum[x][0] * inv) as f32,
+                    (col_sum[x][1] * inv) as f32,
+                    (col_sum[x][2] * inv) as f32,
+                    (col_sum[x][3] * inv) as f32,
+                ];
+            }
+            for dy in 1..band_rows {
+                let y = y_start + dy;
+                let old_y = (y as isize - 1 - pass_r as isize).rem_euclid(h as isize) as usize;
+                let new_y = (y as isize + pass_r as isize).rem_euclid(h as isize) as usize;
+                let po_row = &tmp_ref[old_y * w..(old_y + 1) * w];
+                let pn_row = &tmp_ref[new_y * w..(new_y + 1) * w];
+                let dst_row = &mut band[dy * w..(dy + 1) * w];
+                for x in 0..w {
+                    let s = &mut col_sum[x];
+                    for c in 0..4 {
+                        s[c] += f64::from(pn_row[x][c]) - f64::from(po_row[x][c]);
+                    }
+                    dst_row[x] = [
+                        (s[0] * inv) as f32,
+                        (s[1] * inv) as f32,
+                        (s[2] * inv) as f32,
+                        (s[3] * inv) as f32,
+                    ];
                 }
             }
-        }
+        });
     }
 
     PlaneF32 {
@@ -1411,12 +1532,13 @@ fn eval_directional_blur(src: &PlaneF32, radius: f32, angle_deg: f32) -> PlaneF3
     let inv_cnt = 1.0 / (steps * 2 + 1) as f32;
     let du = (ca * rad / steps as f32) / w as f32;
     let dv = (sa * rad / steps as f32) / h as f32;
+    let inv_w = 1.0 / w.max(1) as f32;
+    let inv_h = 1.0 / h.max(1) as f32;
 
-    for y in 0..h {
-        let v = (y as f32 + 0.5) / h as f32;
-        let row = y * w;
-        for x in 0..w {
-            let u = (x as f32 + 0.5) / w as f32;
+    crate::darkroom::par_for_rows(&mut pixels, w, 64, |y, dst_row| {
+        let v = (y as f32 + 0.5) * inv_h;
+        for (x, slot) in dst_row.iter_mut().enumerate() {
+            let u = (x as f32 + 0.5) * inv_w;
             let mut acc = [0.0_f32; 4];
             for s in -steps..=steps {
                 let p = src.sample_bilinear_wrap(u + du * s as f32, v + dv * s as f32);
@@ -1424,14 +1546,14 @@ fn eval_directional_blur(src: &PlaneF32, radius: f32, angle_deg: f32) -> PlaneF3
                     acc[c] += p[c];
                 }
             }
-            pixels[row + x] = [
+            *slot = [
                 acc[0] * inv_cnt,
                 acc[1] * inv_cnt,
                 acc[2] * inv_cnt,
                 acc[3] * inv_cnt,
             ];
         }
-    }
+    });
     PlaneF32 {
         width: w,
         height: h,
@@ -1451,23 +1573,29 @@ fn eval_slope_blur(
     let h = src.height;
     let n_steps = samples.clamp(1, 24) as usize;
     let step_scale = (intensity.clamp(0.0, 32.0) / n_steps as f32) / w.min(h).max(1) as f32;
+    let step_gain = step_scale * 2.5;
+    let inv_w = 1.0 / w.max(1) as f32;
+    let inv_h = 1.0 / h.max(1) as f32;
+    let sw_f = slope.width as f32;
+    let sh_f = slope.height as f32;
     let mut pixels = vec![[0.0_f32; 4]; w * h];
 
-    for y in 0..h {
+    crate::darkroom::par_for_rows(&mut pixels, w, 64, |y, dst_row| {
         let row = y * w;
-        for x in 0..w {
-            let mut u = (x as f32 + 0.5) / w as f32;
-            let mut v = (y as f32 + 0.5) / h as f32;
+        let v0 = (y as f32 + 0.5) * inv_h;
+        for (x, slot) in dst_row.iter_mut().enumerate() {
+            let mut u = (x as f32 + 0.5) * inv_w;
+            let mut v = v0;
             let mut acc = src.pixels[row + x];
             let mut count = 1.0_f32;
 
             for _ in 0..n_steps {
-                let sx = (u * slope.width as f32).floor() as i32;
-                let sy = (v * slope.height as f32).floor() as i32;
+                let sx = (u * sw_f).floor() as i32;
+                let sy = (v * sh_f).floor() as i32;
                 let gx = slope.gray_wrap(sx + 1, sy) - slope.gray_wrap(sx - 1, sy);
                 let gy = slope.gray_wrap(sx, sy + 1) - slope.gray_wrap(sx, sy - 1);
-                u += gx * step_scale * 2.5;
-                v += gy * step_scale * 2.5;
+                u += gx * step_gain;
+                v += gy * step_gain;
                 let smp = src.sample_bilinear_wrap(u, v);
                 match mode {
                     SlopeBlurMode::Blur => {
@@ -1494,9 +1622,9 @@ fn eval_slope_blur(
                     acc[c] *= inv;
                 }
             }
-            pixels[row + x] = acc;
+            *slot = acc;
         }
-    }
+    });
     PlaneF32 {
         width: w,
         height: h,
@@ -1545,10 +1673,9 @@ fn eval_height_to_normal(src: &PlaneF32, intensity: f32, directx_y: bool, scharr
     let y_sign = if directx_y { -1.0_f32 } else { 1.0_f32 };
     let mut pixels = vec![[0.5, 0.5, 1.0, 1.0]; w * h];
 
-    for y in 0..h {
-        let row = y * w;
+    crate::darkroom::par_for_rows(&mut pixels, w, 64, |y, dst_row| {
         let yi = y as i32;
-        for x in 0..w {
+        for (x, slot) in dst_row.iter_mut().enumerate() {
             let xi = x as i32;
             let tl = src.gray_wrap(xi - 1, yi - 1);
             let tc = src.gray_wrap(xi, yi - 1);
@@ -1561,19 +1688,19 @@ fn eval_height_to_normal(src: &PlaneF32, intensity: f32, directx_y: bool, scharr
 
             let (dx, dy) = if scharr {
                 (
-                    (3.0 * tr + 10.0 * mr + 3.0 * br - 3.0 * tl - 10.0 * ml - 3.0 * bl) / 32.0,
-                    (3.0 * bl + 10.0 * bc + 3.0 * br - 3.0 * tl - 10.0 * tc - 3.0 * tr) / 32.0,
+                    (3.0 * tr + 10.0 * mr + 3.0 * br - 3.0 * tl - 10.0 * ml - 3.0 * bl) * (1.0 / 32.0),
+                    (3.0 * bl + 10.0 * bc + 3.0 * br - 3.0 * tl - 10.0 * tc - 3.0 * tr) * (1.0 / 32.0),
                 )
             } else {
                 (
-                    (tr + 2.0 * mr + br - tl - 2.0 * ml - bl) / 8.0,
-                    (bl + 2.0 * bc + br - tl - 2.0 * tc - tr) / 8.0,
+                    (tr + 2.0 * mr + br - tl - 2.0 * ml - bl) * 0.125,
+                    (bl + 2.0 * bc + br - tl - 2.0 * tc - tr) * 0.125,
                 )
             };
             let n = Vec3::new(-dx * scale, dy * scale * y_sign, 1.0).normalize();
-            pixels[row + x] = [n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, n.z * 0.5 + 0.5, 1.0];
+            *slot = [n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, n.z * 0.5 + 0.5, 1.0];
         }
-    }
+    });
     PlaneF32 {
         width: w,
         height: h,
@@ -1582,49 +1709,77 @@ fn eval_height_to_normal(src: &PlaneF32, intensity: f32, directx_y: bool, scharr
     }
 }
 
-/// 16-direction × 10-step Horizon-Based Ambient Occlusion (HBAO) directly from a seamless heightfield!
+/// 16-direction × 10-step Horizon-Based Ambient Occlusion (HBAO) directly from a seamless heightfield
+/// with precomputed integer tap offsets and bounded multi-core row parallelism!
 fn eval_height_to_ao(src: &PlaneF32, radius_px: f32, strength: f32, directions: u8) -> PlaneF32 {
     let w = src.width;
     let h = src.height;
     let dirs = directions.clamp(4, 24) as usize;
-    let steps = 10usize;
+    const STEPS: usize = 10;
     let rad = radius_px.clamp(2.0, 48.0);
     let str_c = strength.clamp(0.0, 3.0);
     let height_scale = rad * 0.65;
+    let inv_dirs = 1.0 / dirs as f32;
     let mut pixels = vec![[1.0, 1.0, 1.0, 1.0]; w * h];
 
-    let dir_vecs: Vec<(f32, f32)> = (0..dirs)
+    // Precompute scalar grayscale buffer once + integer tap offsets `(ox, oy, dist_sq)` per direction!
+    let gray: Vec<f32> = if src.is_gray {
+        src.pixels.iter().map(|p| p[0]).collect()
+    } else {
+        src.pixels
+            .iter()
+            .map(|p| linear_luma([p[0], p[1], p[2]]))
+            .collect()
+    };
+    let dir_taps: Vec<[(i32, i32, f32); STEPS]> = (0..dirs)
         .map(|d| {
             let a = (d as f32 / dirs as f32) * TAU;
-            (a.cos(), a.sin())
+            let (sa, ca) = a.sin_cos();
+            let mut arr = [(0i32, 0i32, 1.0_f32); STEPS];
+            for s in 0..STEPS {
+                let dist = ((s + 1) as f32 / STEPS as f32) * rad;
+                let ox = (ca * dist).round() as i32;
+                let oy = (sa * dist).round() as i32;
+                arr[s] = (ox, oy, dist * dist);
+            }
+            arr
         })
         .collect();
 
-    for y in 0..h {
+    let gray_ref: &[f32] = &gray;
+    let taps_ref: &[[(i32, i32, f32); STEPS]] = &dir_taps;
+    let wi = w as i32;
+    let hi = h as i32;
+    crate::darkroom::par_for_rows(&mut pixels, w, 64, |y, dst_row| {
+        let yi = y as i32;
         let row = y * w;
-        for x in 0..w {
-            let h0 = src.gray_wrap(x as i32, y as i32);
+        for (x, slot) in dst_row.iter_mut().enumerate() {
+            let xi = x as i32;
+            let h0 = gray_ref[row + x];
             let mut occ_sum = 0.0_f32;
-            for &(dx, dy) in &dir_vecs {
-                let mut max_sin = 0.0_f32;
-                for s in 1..=steps {
-                    let dist = (s as f32 / steps as f32) * rad;
-                    let sx = (x as f32 + dx * dist).round() as i32;
-                    let sy = (y as f32 + dy * dist).round() as i32;
-                    let dh = (src.gray_wrap(sx, sy) - h0) * height_scale;
+            for dir_arr in taps_ref {
+                // Track max `tan^2 = dh^2 / dist^2` inside the 10-step loop -> 1 single `sqrt` per direction!
+                let mut max_dh_ratio_sq = 0.0_f32;
+                for &(ox, oy, dist_sq) in dir_arr {
+                    let sx = (xi + ox).rem_euclid(wi) as usize;
+                    let sy = (yi + oy).rem_euclid(hi) as usize;
+                    let dh = (gray_ref[sy * w + sx] - h0) * height_scale;
                     if dh > 0.0 {
-                        let sin_h = dh / (dh * dh + dist * dist).sqrt();
-                        if sin_h > max_sin {
-                            max_sin = sin_h;
+                        let r2 = (dh * dh) / dist_sq;
+                        if r2 > max_dh_ratio_sq {
+                            max_dh_ratio_sq = r2;
                         }
                     }
                 }
-                occ_sum += max_sin;
+                if max_dh_ratio_sq > 0.0 {
+                    // sin(atan(t)) = t / sqrt(1 + t^2) = sqrt(t^2 / (1 + t^2))
+                    occ_sum += (max_dh_ratio_sq / (1.0 + max_dh_ratio_sq)).sqrt();
+                }
             }
-            let ao = (1.0 - (occ_sum / dirs as f32) * str_c).clamp(0.0, 1.0);
-            pixels[row + x] = [ao, ao, ao, 1.0];
+            let ao = (1.0 - (occ_sum * inv_dirs) * str_c).clamp(0.0, 1.0);
+            *slot = [ao, ao, ao, 1.0];
         }
-    }
+    });
     PlaneF32 {
         width: w,
         height: h,
@@ -1645,21 +1800,19 @@ fn eval_curvature_from_normal(src: &PlaneF32, intensity: f32, smooth_radius: f32
     let gain = intensity.clamp(0.1, 16.0);
     let mut pixels = vec![[0.5, 0.5, 0.5, 1.0]; w * h];
 
-    for y in 0..h {
-        let row = y * w;
+    crate::darkroom::par_for_rows(&mut pixels, w, 64, |y, dst_row| {
         let yi = y as i32;
-        for x in 0..w {
+        for (x, slot) in dst_row.iter_mut().enumerate() {
             let xi = x as i32;
             let nl = base.at_wrap(xi - 1, yi)[0] * 2.0 - 1.0;
             let nr = base.at_wrap(xi + 1, yi)[0] * 2.0 - 1.0;
             let nt = base.at_wrap(xi, yi - 1)[1] * 2.0 - 1.0;
             let nb = base.at_wrap(xi, yi + 1)[1] * 2.0 - 1.0;
-            // Convex peaks have +x on right / -x on left (positive divergence)
             let div = (nr - nl) - (nb - nt);
             let curv = (0.5 + 0.5 * (div * gain).tanh()).clamp(0.0, 1.0);
-            pixels[row + x] = [curv, curv, curv, 1.0];
+            *slot = [curv, curv, curv, 1.0];
         }
-    }
+    });
     PlaneF32 {
         width: w,
         height: h,
@@ -2075,20 +2228,24 @@ fn eval_single_node(
                 None => None,
             };
             let op_c = opacity.clamp(0.0, 1.0);
-            let n = w * h;
-            let mut pixels = Vec::with_capacity(n);
-            for i in 0..n {
-                let b = p_bg.pixels[i];
-                let f = p_fg.pixels[i];
-                let m = p_mask.map_or(1.0, |mp| mp.pixels[i][0].clamp(0.0, 1.0)) * op_c;
-                let (br, bgg, bb) = blend_rgb(*mode, (b[0], b[1], b[2]), (f[0], f[1], f[2]));
-                pixels.push([
-                    (b[0] + (br - b[0]) * m).clamp(0.0, 1.0),
-                    (b[1] + (bgg - b[1]) * m).clamp(0.0, 1.0),
-                    (b[2] + (bb - b[2]) * m).clamp(0.0, 1.0),
-                    (b[3] + (f[3] - b[3]) * m).clamp(0.0, 1.0),
-                ]);
-            }
+            let bm = *mode;
+            let mut pixels = vec![[0.0_f32; 4]; w * h];
+            crate::darkroom::par_for_rows(&mut pixels, w, 128, |y, dst_row| {
+                let base = y * w;
+                for (x, slot) in dst_row.iter_mut().enumerate() {
+                    let i = base + x;
+                    let b = p_bg.pixels[i];
+                    let f = p_fg.pixels[i];
+                    let m = p_mask.map_or(1.0, |mp| mp.pixels[i][0].clamp(0.0, 1.0)) * op_c;
+                    let (br, bgg, bb) = blend_rgb(bm, (b[0], b[1], b[2]), (f[0], f[1], f[2]));
+                    *slot = [
+                        (b[0] + (br - b[0]) * m).clamp(0.0, 1.0),
+                        (b[1] + (bgg - b[1]) * m).clamp(0.0, 1.0),
+                        (b[2] + (bb - b[2]) * m).clamp(0.0, 1.0),
+                        (b[3] + (f[3] - b[3]) * m).clamp(0.0, 1.0),
+                    ];
+                }
+            });
             Ok(PlaneF32 {
                 width: w,
                 height: h,
@@ -2108,23 +2265,26 @@ fn eval_single_node(
             let p_fg = get_plane(fg)?;
             let h_bg = get_plane(bg_height)?;
             let h_fg = get_plane(fg_height)?;
-            let k = (1.0 - contrast.clamp(0.0, 0.99)).max(0.01);
+            let inv_k = 1.0 / (1.0 - contrast.clamp(0.0, 0.99)).max(0.01);
             let off = offset.clamp(-1.0, 1.0);
-            let n = w * h;
-            let mut pixels = Vec::with_capacity(n);
-            for i in 0..n {
-                let diff = (h_fg.pixels[i][0] + off) - h_bg.pixels[i][0];
-                let t = ((diff / k) * 0.5 + 0.5).clamp(0.0, 1.0);
-                let s = t * t * (3.0 - 2.0 * t);
-                let b = p_bg.pixels[i];
-                let f = p_fg.pixels[i];
-                pixels.push([
-                    b[0] + (f[0] - b[0]) * s,
-                    b[1] + (f[1] - b[1]) * s,
-                    b[2] + (f[2] - b[2]) * s,
-                    b[3] + (f[3] - b[3]) * s,
-                ]);
-            }
+            let mut pixels = vec![[0.0_f32; 4]; w * h];
+            crate::darkroom::par_for_rows(&mut pixels, w, 128, |y, dst_row| {
+                let base = y * w;
+                for (x, slot) in dst_row.iter_mut().enumerate() {
+                    let i = base + x;
+                    let diff = (h_fg.pixels[i][0] + off) - h_bg.pixels[i][0];
+                    let t = ((diff * inv_k) * 0.5 + 0.5).clamp(0.0, 1.0);
+                    let s = t * t * (3.0 - 2.0 * t);
+                    let b = p_bg.pixels[i];
+                    let f = p_fg.pixels[i];
+                    *slot = [
+                        b[0] + (f[0] - b[0]) * s,
+                        b[1] + (f[1] - b[1]) * s,
+                        b[2] + (f[2] - b[2]) * s,
+                        b[3] + (f[3] - b[3]) * s,
+                    ];
+                }
+            });
             Ok(PlaneF32 {
                 width: w,
                 height: h,
@@ -2159,17 +2319,20 @@ fn eval_single_node(
             let src = get_plane(input)?;
             let grad = get_plane(gradient)?;
             let st = intensity.clamp(-0.5, 0.5);
+            let inv_w = 1.0 / w.max(1) as f32;
+            let inv_h = 1.0 / h.max(1) as f32;
             let mut pixels = vec![[0.0_f32; 4]; w * h];
-            for y in 0..h {
-                let v = (y as f32 + 0.5) / h as f32;
-                let row = y * w;
-                for x in 0..w {
-                    let u = (x as f32 + 0.5) / w as f32;
-                    let dx = grad.gray_wrap(x as i32 + 1, y as i32) - grad.gray_wrap(x as i32 - 1, y as i32);
-                    let dy = grad.gray_wrap(x as i32, y as i32 + 1) - grad.gray_wrap(x as i32, y as i32 - 1);
-                    pixels[row + x] = src.sample_bilinear_wrap(u + dx * st, v + dy * st);
+            crate::darkroom::par_for_rows(&mut pixels, w, 64, |y, dst_row| {
+                let v = (y as f32 + 0.5) * inv_h;
+                let yi = y as i32;
+                for (x, slot) in dst_row.iter_mut().enumerate() {
+                    let u = (x as f32 + 0.5) * inv_w;
+                    let xi = x as i32;
+                    let dx = grad.gray_wrap(xi + 1, yi) - grad.gray_wrap(xi - 1, yi);
+                    let dy = grad.gray_wrap(xi, yi + 1) - grad.gray_wrap(xi, yi - 1);
+                    *slot = src.sample_bilinear_wrap(u + dx * st, v + dy * st);
                 }
-            }
+            });
             Ok(PlaneF32 {
                 width: w,
                 height: h,
@@ -2187,16 +2350,18 @@ fn eval_single_node(
             let imap = get_plane(intensity_map)?;
             let st = intensity.clamp(-0.5, 0.5);
             let (sa, ca) = angle_deg.to_radians().sin_cos();
+            let inv_w = 1.0 / w.max(1) as f32;
+            let inv_h = 1.0 / h.max(1) as f32;
             let mut pixels = vec![[0.0_f32; 4]; w * h];
-            for y in 0..h {
-                let v = (y as f32 + 0.5) / h as f32;
-                let row = y * w;
-                for x in 0..w {
-                    let u = (x as f32 + 0.5) / w as f32;
-                    let m = imap.gray_wrap(x as i32, y as i32) - 0.5;
-                    pixels[row + x] = src.sample_bilinear_wrap(u + ca * m * st, v + sa * m * st);
+            crate::darkroom::par_for_rows(&mut pixels, w, 64, |y, dst_row| {
+                let v = (y as f32 + 0.5) * inv_h;
+                let yi = y as i32;
+                for (x, slot) in dst_row.iter_mut().enumerate() {
+                    let u = (x as f32 + 0.5) * inv_w;
+                    let m = imap.gray_wrap(x as i32, yi) - 0.5;
+                    *slot = src.sample_bilinear_wrap(u + ca * m * st, v + sa * m * st);
                 }
-            }
+            });
             Ok(PlaneF32 {
                 width: w,
                 height: h,
@@ -2225,26 +2390,42 @@ fn eval_single_node(
             };
             let ol = out_low.clamp(0.0, 1.0);
             let oh = out_high.clamp(0.0, 1.0);
-            let pixels = src
-                .pixels
-                .iter()
-                .map(|p| {
-                    let mut out = *p;
-                    for c in 0..3 {
-                        let mut t = ((p[c] - il) * inv_span).clamp(0.0, 1.0).powf(gamma);
-                        if *invert {
-                            t = 1.0 - t;
-                        }
-                        out[c] = (ol + (oh - ol) * t).clamp(0.0, 1.0);
+            // 1025-entry 1D LUT eliminates per-pixel `powf(gamma)`!
+            const LVL_LUT: usize = 1024;
+            let mut lut = [0.0_f32; LVL_LUT + 1];
+            for (i, slot) in lut.iter_mut().enumerate() {
+                let x = (i as f32) / (LVL_LUT as f32);
+                let mut t = ((x - il) * inv_span).clamp(0.0, 1.0).powf(gamma);
+                if *invert {
+                    t = 1.0 - t;
+                }
+                *slot = (ol + (oh - ol) * t).clamp(0.0, 1.0);
+            }
+            let sample_lvl = |v: f32| -> f32 {
+                let s = v.clamp(0.0, 1.0) * (LVL_LUT as f32);
+                let idx = (s as usize).min(LVL_LUT - 1);
+                let f = s - (idx as f32);
+                lut[idx] + (lut[idx + 1] - lut[idx]) * f
+            };
+            let mut pixels = vec![[0.0_f32; 4]; w * h];
+            let is_gray = src.is_gray;
+            crate::darkroom::par_for_rows(&mut pixels, w, 128, |y, dst_row| {
+                let srow = &src.pixels[y * w..(y + 1) * w];
+                for (x, slot) in dst_row.iter_mut().enumerate() {
+                    let p = srow[x];
+                    if is_gray {
+                        let v = sample_lvl(p[0]);
+                        *slot = [v, v, v, p[3]];
+                    } else {
+                        *slot = [sample_lvl(p[0]), sample_lvl(p[1]), sample_lvl(p[2]), p[3]];
                     }
-                    out
-                })
-                .collect();
+                }
+            });
             Ok(PlaneF32 {
                 width: w,
                 height: h,
                 pixels,
-                is_gray: src.is_gray,
+                is_gray,
             })
         }
         MatNodeOp::HistogramScan {
@@ -2260,22 +2441,25 @@ fn eval_single_node(
             let lo = (1.0 - pos) - half;
             let hi = (1.0 - pos) + half;
             let inv_span = 1.0 / (hi - lo).max(1e-4);
-            let pixels = src
-                .pixels
-                .iter()
-                .map(|p| {
-                    let g = if src.is_gray {
+            let is_gray = src.is_gray;
+            let inv_flag = *invert;
+            let mut pixels = vec![[0.0_f32; 4]; w * h];
+            crate::darkroom::par_for_rows(&mut pixels, w, 128, |y, dst_row| {
+                let srow = &src.pixels[y * w..(y + 1) * w];
+                for (x, slot) in dst_row.iter_mut().enumerate() {
+                    let p = srow[x];
+                    let g = if is_gray {
                         p[0]
                     } else {
                         linear_luma([p[0], p[1], p[2]])
                     };
                     let mut v = ((g - lo) * inv_span).clamp(0.0, 1.0);
-                    if *invert {
+                    if inv_flag {
                         v = 1.0 - v;
                     }
-                    [v, v, v, 1.0]
-                })
-                .collect();
+                    *slot = [v, v, v, 1.0];
+                }
+            });
             Ok(PlaneF32 {
                 width: w,
                 height: h,
@@ -2295,19 +2479,18 @@ fn eval_single_node(
                 sorted.push(ColorRampStop { pos: 0.0, color: [0.0, 0.0, 0.0, 1.0] });
                 sorted.push(ColorRampStop { pos: 1.0, color: [1.0, 1.0, 1.0, 1.0] });
             }
-            let pixels = src
-                .pixels
-                .iter()
-                .map(|p| {
-                    let t = (if src.is_gray { p[0] } else { linear_luma([p[0], p[1], p[2]]) }).clamp(0.0, 1.0);
-                    if t <= sorted[0].pos {
-                        return sorted[0].color;
-                    }
-                    if let Some(last) = sorted.last()
-                        && t >= last.pos
-                    {
-                        return last.color;
-                    }
+            // Precompute 513-entry 1D RGBA gradient LUT once (zero per-pixel binary search!).
+            const GRAD_LUT: usize = 512;
+            let mut lut = [[0.0_f32; 4]; GRAD_LUT + 1];
+            for (i, slot) in lut.iter_mut().enumerate() {
+                let t = (i as f32) / (GRAD_LUT as f32);
+                *slot = if t <= sorted[0].pos {
+                    sorted[0].color
+                } else if let Some(last) = sorted.last()
+                    && t >= last.pos
+                {
+                    last.color
+                } else {
                     let idx = sorted.partition_point(|s| s.pos <= t).max(1);
                     let a = sorted[idx - 1];
                     let b = sorted[idx];
@@ -2319,8 +2502,29 @@ fn eval_single_node(
                         a.color[2] + (b.color[2] - a.color[2]) * f,
                         a.color[3] + (b.color[3] - a.color[3]) * f,
                     ]
-                })
-                .collect();
+                };
+            }
+            let is_gray = src.is_gray;
+            let mut pixels = vec![[0.0_f32; 4]; w * h];
+            crate::darkroom::par_for_rows(&mut pixels, w, 128, |y, dst_row| {
+                let srow = &src.pixels[y * w..(y + 1) * w];
+                for (x, slot) in dst_row.iter_mut().enumerate() {
+                    let p = srow[x];
+                    let t = (if is_gray { p[0] } else { linear_luma([p[0], p[1], p[2]]) })
+                        .clamp(0.0, 1.0);
+                    let s = t * (GRAD_LUT as f32);
+                    let idx = (s as usize).min(GRAD_LUT - 1);
+                    let f = s - (idx as f32);
+                    let c0 = lut[idx];
+                    let c1 = lut[idx + 1];
+                    *slot = [
+                        c0[0] + (c1[0] - c0[0]) * f,
+                        c0[1] + (c1[1] - c0[1]) * f,
+                        c0[2] + (c1[2] - c0[2]) * f,
+                        c0[3] + (c1[3] - c0[3]) * f,
+                    ];
+                }
+            });
             Ok(PlaneF32 {
                 width: w,
                 height: h,
@@ -2347,20 +2551,18 @@ fn eval_single_node(
         } => {
             let pb = get_plane(base)?;
             let pd = get_plane(detail)?;
-            let pixels = pb
-                .pixels
-                .iter()
-                .zip(&pd.pixels)
-                .map(|(a, b)| {
-                    let n = combine_tangent_normals(
-                        [a[0], a[1], a[2]],
-                        [b[0], b[1], b[2]],
-                        *mode,
-                        *strength,
-                    );
-                    [n[0], n[1], n[2], 1.0]
-                })
-                .collect();
+            let nm = *mode;
+            let st = *strength;
+            let mut pixels = vec![[0.5, 0.5, 1.0, 1.0]; w * h];
+            crate::darkroom::par_for_rows(&mut pixels, w, 128, |y, dst_row| {
+                let row = y * w;
+                for (x, slot) in dst_row.iter_mut().enumerate() {
+                    let a = pb.pixels[row + x];
+                    let b = pd.pixels[row + x];
+                    let n = combine_tangent_normals([a[0], a[1], a[2]], [b[0], b[1], b[2]], nm, st);
+                    *slot = [n[0], n[1], n[2], 1.0];
+                }
+            });
             Ok(PlaneF32 {
                 width: w,
                 height: h,
@@ -2750,6 +2952,54 @@ pub enum ExportPackPreset {
     GodotOrm,
     OpenPbrSeparate,
     MaterialX139,
+}
+
+impl ExportPackPreset {
+    /// Centralized single source of truth for all engine channel-packing export presets.
+    pub const ALL: &'static [(Self, &'static str, &'static str)] = &[
+        (Self::GltfOrm, "gltf_orm", "glTF 2.0 ORM"),
+        (Self::UnrealOrmDx, "unreal_orm_dx", "Unreal Engine (ORM + DX)"),
+        (Self::UnityHdrpMaskMap, "unity_hdrp_mask_map", "Unity HDRP (MaskMap)"),
+        (
+            Self::UnityUrpMetallicSmoothness,
+            "unity_urp_metallic_smoothness",
+            "Unity URP (Met/Smooth)",
+        ),
+        (Self::BlenderPrincipled, "blender_principled", "Blender Principled"),
+        (Self::GodotOrm, "godot_orm", "Godot 4 ORM"),
+        (Self::OpenPbrSeparate, "open_pbr_separate", "OpenPBR Separate"),
+        (Self::MaterialX139, "material_x139", "MaterialX 1.39 (.mtlx)"),
+    ];
+
+    pub fn slug(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find_map(|&(p, slug, _)| (p == self).then_some(slug))
+            .unwrap_or("gltf_orm")
+    }
+
+    pub fn label(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find_map(|&(p, _, label)| (p == self).then_some(label))
+            .unwrap_or("glTF 2.0 ORM")
+    }
+
+    pub fn from_name(raw: &str) -> Self {
+        let key = raw.trim().to_ascii_lowercase().replace('-', "_");
+        match key.as_str() {
+            "unreal" | "unreal_orm_dx" | "ue5" => Self::UnrealOrmDx,
+            "unity_hdrp" | "unity_hdrp_mask_map" | "hdrp" => Self::UnityHdrpMaskMap,
+            "unity_urp" | "unity_urp_metallic_smoothness" | "urp" => {
+                Self::UnityUrpMetallicSmoothness
+            }
+            "blender" | "blender_principled" => Self::BlenderPrincipled,
+            "godot" | "godot_orm" => Self::GodotOrm,
+            "openpbr" | "open_pbr_separate" | "separate" => Self::OpenPbrSeparate,
+            "materialx" | "material_x139" | "mtlx" => Self::MaterialX139,
+            _ => Self::GltfOrm,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

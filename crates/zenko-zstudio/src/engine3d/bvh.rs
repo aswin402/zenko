@@ -25,25 +25,45 @@ struct BvhNode {
     tri_count: u32,
 }
 
+const BVH_FLAG_DOUBLE_SIDED: u32 = 1;
+const BVH_FLAG_OPAQUE_SHADOW: u32 = 2;
+
+/// Compact 40-byte hot geometry triangle for L1/L2-cache-optimal SAH-BVH traversal
+/// (4.1× smaller than interleaved shading attributes; cold shading data lives in `shade` SoA array).
 #[derive(Debug, Clone, Copy)]
-pub struct BvhTri {
-    pub v0: Vec3,
-    pub e1: Vec3,
-    pub e2: Vec3,
-    pub n0: Vec3,
-    pub n1: Vec3,
-    pub n2: Vec3,
-    pub t0: [f32; 4],
-    pub t1: [f32; 4],
-    pub t2: [f32; 4],
-    pub uv0: Vec2,
-    pub uv1: Vec2,
-    pub uv2: Vec2,
-    pub mesh_idx: u32,
-    pub double_sided: bool,
-    pub opaque_shadow: bool,
-    /// Per-channel shadow transmittance (`ZERO` = fully opaque shadow, tinted RGB = glass caustic shadow).
-    pub shadow_tint: Vec3,
+struct BvhGeomTri {
+    v0: Vec3,
+    e1: Vec3,
+    e2: Vec3,
+    flags: u32,
+}
+
+/// Cold shading attributes for `SceneBvh` (only read once per winning ray hit).
+#[derive(Debug, Clone, Copy)]
+struct BvhShadeTri {
+    n0: Vec3,
+    n1: Vec3,
+    n2: Vec3,
+    t0: [f32; 4],
+    t1: [f32; 4],
+    t2: [f32; 4],
+    uv0: Vec2,
+    uv1: Vec2,
+    uv2: Vec2,
+    mesh_idx: u32,
+    shadow_tint: Vec3,
+}
+
+/// Cold shading attributes for `MeshBvh` (only read once per winning closest hit / closest point).
+#[derive(Debug, Clone, Copy)]
+struct MeshShadeTri {
+    n0: Vec3,
+    n1: Vec3,
+    n2: Vec3,
+    uv0: Vec2,
+    uv1: Vec2,
+    uv2: Vec2,
+    tri_idx: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -64,7 +84,7 @@ struct TriBounds {
     centroid: Vec3,
 }
 
-impl BvhTri {
+impl BvhGeomTri {
     fn bounds(&self) -> TriBounds {
         let v1 = self.v0.add(self.e1);
         let v2 = self.v0.add(self.e2);
@@ -84,36 +104,52 @@ fn aabb_surface_area(bmin: Vec3, bmax: Vec3) -> f32 {
     2.0 * (e.x * e.y + e.y * e.z + e.z * e.x)
 }
 
-#[inline]
+#[inline(always)]
+fn fmin_fast(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+#[inline(always)]
+fn fmax_fast(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+#[inline(always)]
 fn ray_aabb_hit(origin: Vec3, inv_dir: Vec3, bmin: Vec3, bmax: Vec3, t_min: f32, t_max: f32) -> f32 {
     let tx1 = (bmin.x - origin.x) * inv_dir.x;
     let tx2 = (bmax.x - origin.x) * inv_dir.x;
-    let mut tmin = tx1.min(tx2).max(t_min);
-    let mut tmax = tx1.max(tx2).min(t_max);
+    let mut tmin = fmax_fast(fmin_fast(tx1, tx2), t_min);
+    let mut tmax = fmin_fast(fmax_fast(tx1, tx2), t_max);
 
     let ty1 = (bmin.y - origin.y) * inv_dir.y;
     let ty2 = (bmax.y - origin.y) * inv_dir.y;
-    tmin = tmin.max(ty1.min(ty2));
-    tmax = tmax.min(ty1.max(ty2));
+    tmin = fmax_fast(tmin, fmin_fast(ty1, ty2));
+    tmax = fmin_fast(tmax, fmax_fast(ty1, ty2));
 
     let tz1 = (bmin.z - origin.z) * inv_dir.z;
     let tz2 = (bmax.z - origin.z) * inv_dir.z;
-    tmin = tmin.max(tz1.min(tz2));
-    tmax = tmax.min(tz1.max(tz2));
+    tmin = fmax_fast(tmin, fmin_fast(tz1, tz2));
+    tmax = fmin_fast(tmax, fmax_fast(tz1, tz2));
 
     if tmax >= tmin { tmin } else { f32::INFINITY }
 }
 
-/// Möller–Trumbore ray-triangle intersection returning `(t, u, v, front_facing)`.
-#[inline]
-fn ray_tri_hit(tri: &BvhTri, origin: Vec3, dir: Vec3, t_min: f32, t_max: f32) -> Option<(f32, f32, f32, bool)> {
+/// Möller–Trumbore ray-triangle intersection over 40-byte `BvhGeomTri` returning `(t, u, v, front_facing)`.
+#[inline(always)]
+fn ray_tri_hit<const FORCE_DOUBLE_SIDED: bool>(
+    tri: &BvhGeomTri,
+    origin: Vec3,
+    dir: Vec3,
+    t_min: f32,
+    t_max: f32,
+) -> Option<(f32, f32, f32, bool)> {
     let h = dir.cross(tri.e2);
     let det = tri.e1.dot(h);
     if det.abs() < 1e-7 {
         return None;
     }
     let front_facing = det > 0.0;
-    if !front_facing && !tri.double_sided {
+    if !FORCE_DOUBLE_SIDED && !front_facing && (tri.flags & BVH_FLAG_DOUBLE_SIDED) == 0 {
         return None;
     }
     let inv_det = 1.0 / det;
@@ -135,26 +171,30 @@ fn ray_tri_hit(tri: &BvhTri, origin: Vec3, dir: Vec3, t_min: f32, t_max: f32) ->
     }
 }
 
-fn build_flat_sah_bvh(mut tris: Vec<BvhTri>) -> (Vec<BvhNode>, Vec<BvhTri>) {
-    if tris.is_empty() {
-        return (Vec::new(), tris);
+fn build_flat_sah_bvh_soa<S>(
+    mut geom: Vec<BvhGeomTri>,
+    mut shade: Vec<S>,
+) -> (Vec<BvhNode>, Vec<BvhGeomTri>, Vec<S>) {
+    if geom.is_empty() {
+        return (Vec::new(), geom, shade);
     }
-    let mut bounds: Vec<TriBounds> = tris.iter().map(BvhTri::bounds).collect();
-    let mut nodes = Vec::with_capacity(tris.len() * 2);
+    let mut bounds: Vec<TriBounds> = geom.iter().map(BvhGeomTri::bounds).collect();
+    let mut nodes = Vec::with_capacity(geom.len() * 2);
     nodes.push(BvhNode {
         aabb_min: Vec3::ZERO,
         aabb_max: Vec3::ZERO,
         left_or_first: 0,
-        tri_count: tris.len() as u32,
+        tri_count: geom.len() as u32,
     });
-    subdivide_node(0, &mut nodes, &mut tris, &mut bounds);
-    (nodes, tris)
+    subdivide_node_soa(0, &mut nodes, &mut geom, &mut shade, &mut bounds);
+    (nodes, geom, shade)
 }
 
-fn subdivide_node(
+fn subdivide_node_soa<S>(
     node_idx: usize,
     nodes: &mut Vec<BvhNode>,
-    tris: &mut [BvhTri],
+    geom: &mut [BvhGeomTri],
+    shade: &mut [S],
     bounds: &mut [TriBounds],
 ) {
     let first = nodes[node_idx].left_or_first as usize;
@@ -251,7 +291,7 @@ fn subdivide_node(
         return;
     }
 
-    // In-place partition of `tris[first..end]` & `bounds[first..end]`
+    // In-place partition of `geom[first..end]`, `shade[first..end]`, & `bounds[first..end]`
     let mut i = first;
     let mut j = end;
     while i < j {
@@ -259,7 +299,8 @@ fn subdivide_node(
             i += 1;
         } else {
             j -= 1;
-            tris.swap(i, j);
+            geom.swap(i, j);
+            shade.swap(i, j);
             bounds.swap(i, j);
         }
     }
@@ -285,8 +326,8 @@ fn subdivide_node(
     nodes[node_idx].left_or_first = left_idx as u32;
     nodes[node_idx].tri_count = 0;
 
-    subdivide_node(left_idx, nodes, tris, bounds);
-    subdivide_node(right_idx, nodes, tris, bounds);
+    subdivide_node_soa(left_idx, nodes, geom, shade, bounds);
+    subdivide_node_soa(right_idx, nodes, geom, shade, bounds);
 }
 
 // ============================================================================
@@ -295,7 +336,8 @@ fn subdivide_node(
 
 pub struct SceneBvh {
     nodes: Vec<BvhNode>,
-    tris: Vec<BvhTri>,
+    geom: Vec<BvhGeomTri>,
+    shade: Vec<BvhShadeTri>,
     clipping_planes: Vec<ClippingPlane3D>,
 }
 
@@ -306,13 +348,23 @@ impl SceneBvh {
 
     pub fn build_with_clipping(meshes: &[WorldMesh], clipping_planes: &[ClippingPlane3D]) -> Self {
         let total: usize = meshes.iter().map(|m| m.indices.len()).sum();
-        let mut tris = Vec::with_capacity(total);
+        let mut geom = Vec::with_capacity(total);
+        let mut shade = Vec::with_capacity(total);
         for (mi, mesh) in meshes.iter().enumerate() {
             // Shadow catchers never cast shadows or participate in reflection bounce rays
             if mesh.material.shadow_catcher {
                 continue;
             }
             let casts_shadow = mesh.material.opacity > 0.08;
+            let flags = (if mesh.material.double_sided {
+                BVH_FLAG_DOUBLE_SIDED
+            } else {
+                0
+            }) | (if casts_shadow {
+                BVH_FLAG_OPAQUE_SHADOW
+            } else {
+                0
+            });
             let shadow_tint = if mesh.material.transmission > 0.05 {
                 let tint = mesh
                     .material
@@ -335,10 +387,13 @@ impl SceneBvh {
                 let e1 = v1.pos.sub(v0.pos);
                 let e2 = v2.pos.sub(v0.pos);
                 let face_n = e1.cross(e2).normalize();
-                tris.push(BvhTri {
+                geom.push(BvhGeomTri {
                     v0: v0.pos,
                     e1,
                     e2,
+                    flags,
+                });
+                shade.push(BvhShadeTri {
                     n0: if mesh.material.flat_shading { face_n } else { v0.normal },
                     n1: if mesh.material.flat_shading { face_n } else { v1.normal },
                     n2: if mesh.material.flat_shading { face_n } else { v2.normal },
@@ -349,16 +404,15 @@ impl SceneBvh {
                     uv1: v1.uv,
                     uv2: v2.uv,
                     mesh_idx: mi as u32,
-                    double_sided: mesh.material.double_sided,
-                    opaque_shadow: casts_shadow,
                     shadow_tint,
                 });
             }
         }
-        let (nodes, tris) = build_flat_sah_bvh(tris);
+        let (nodes, geom, shade) = build_flat_sah_bvh_soa(geom, shade);
         Self {
             nodes,
-            tris,
+            geom,
+            shade,
             clipping_planes: clipping_planes.to_vec(),
         }
     }
@@ -369,6 +423,10 @@ impl SceneBvh {
             return false;
         }
         let inv_dir = safe_inv_dir(dir);
+        let root = &self.nodes[0];
+        if ray_aabb_hit(origin, inv_dir, root.aabb_min, root.aabb_max, t_min, t_max).is_infinite() {
+            return false;
+        }
         let mut stack = [0u32; 64];
         let mut sp = 0usize;
         stack[sp] = 0;
@@ -377,20 +435,15 @@ impl SceneBvh {
         while sp > 0 {
             sp -= 1;
             let node = &self.nodes[stack[sp] as usize];
-            if ray_aabb_hit(origin, inv_dir, node.aabb_min, node.aabb_max, t_min, t_max).is_infinite() {
-                continue;
-            }
             if node.tri_count > 0 {
                 let first = node.left_or_first as usize;
                 let end = first + node.tri_count as usize;
-                for tri in &self.tris[first..end] {
-                    if !tri.opaque_shadow {
+                for tri in &self.geom[first..end] {
+                    if (tri.flags & BVH_FLAG_OPAQUE_SHADOW) == 0 {
                         continue;
                     }
                     // Shadow rays test double-sided so closed thin geometry never leaks light
-                    let mut st = *tri;
-                    st.double_sided = true;
-                    if let Some((t, _, _, _)) = ray_tri_hit(&st, origin, dir, t_min, t_max)
+                    if let Some((t, _, _, _)) = ray_tri_hit::<true>(tri, origin, dir, t_min, t_max)
                         && (self.clipping_planes.is_empty()
                             || !point_clipped_by_planes(
                                 origin.add(dir.scale(t)),
@@ -401,11 +454,45 @@ impl SceneBvh {
                     }
                 }
             } else {
-                let left = node.left_or_first;
-                if sp + 2 <= stack.len() {
-                    stack[sp] = left;
-                    stack[sp + 1] = left + 1;
-                    sp += 2;
+                let l_idx = node.left_or_first as usize;
+                let r_idx = l_idx + 1;
+                let dl = ray_aabb_hit(
+                    origin,
+                    inv_dir,
+                    self.nodes[l_idx].aabb_min,
+                    self.nodes[l_idx].aabb_max,
+                    t_min,
+                    t_max,
+                );
+                let dr = ray_aabb_hit(
+                    origin,
+                    inv_dir,
+                    self.nodes[r_idx].aabb_min,
+                    self.nodes[r_idx].aabb_max,
+                    t_min,
+                    t_max,
+                );
+                let hl = dl <= t_max;
+                let hr = dr <= t_max;
+                if hl && hr {
+                    if sp + 2 <= stack.len() {
+                        if dl <= dr {
+                            stack[sp] = r_idx as u32;
+                            stack[sp + 1] = l_idx as u32;
+                        } else {
+                            stack[sp] = l_idx as u32;
+                            stack[sp + 1] = r_idx as u32;
+                        }
+                        sp += 2;
+                    }
+                } else if hl {
+                    if sp < stack.len() {
+                        stack[sp] = l_idx as u32;
+                        sp += 1;
+                    }
+                } else if hr && sp < stack.len() {
+                    stack[sp] = r_idx as u32;
+                    sp += 1;
                 }
             }
         }
@@ -418,24 +505,29 @@ impl SceneBvh {
             return None;
         }
         let inv_dir = safe_inv_dir(dir);
+        let root = &self.nodes[0];
+        if ray_aabb_hit(origin, inv_dir, root.aabb_min, root.aabb_max, t_min, t_max) >= t_max {
+            return None;
+        }
         let mut best_t = t_max;
         let mut best: Option<(usize, f32, f32, bool)> = None;
-        let mut stack = [0u32; 64];
+        let mut stack = [(0u32, 0.0_f32); 64];
         let mut sp = 0usize;
-        stack[sp] = 0;
+        stack[sp] = (0, t_min);
         sp += 1;
 
         while sp > 0 {
             sp -= 1;
-            let node = &self.nodes[stack[sp] as usize];
-            if ray_aabb_hit(origin, inv_dir, node.aabb_min, node.aabb_max, t_min, best_t) >= best_t {
+            let (node_idx, node_t) = stack[sp];
+            if node_t >= best_t {
                 continue;
             }
+            let node = &self.nodes[node_idx as usize];
             if node.tri_count > 0 {
                 let first = node.left_or_first as usize;
                 let end = first + node.tri_count as usize;
-                for (offset, tri) in self.tris[first..end].iter().enumerate() {
-                    if let Some((t, u, v, front)) = ray_tri_hit(tri, origin, dir, t_min, best_t)
+                for (offset, tri) in self.geom[first..end].iter().enumerate() {
+                    if let Some((t, u, v, front)) = ray_tri_hit::<false>(tri, origin, dir, t_min, best_t)
                         && (self.clipping_planes.is_empty()
                             || !point_clipped_by_planes(
                                 origin.add(dir.scale(t)),
@@ -468,20 +560,20 @@ impl SceneBvh {
                 // Push farther child first so nearer child pops first
                 if dl <= dr {
                     if dr < best_t && sp < stack.len() {
-                        stack[sp] = r_idx as u32;
+                        stack[sp] = (r_idx as u32, dr);
                         sp += 1;
                     }
                     if dl < best_t && sp < stack.len() {
-                        stack[sp] = l_idx as u32;
+                        stack[sp] = (l_idx as u32, dl);
                         sp += 1;
                     }
                 } else {
                     if dl < best_t && sp < stack.len() {
-                        stack[sp] = l_idx as u32;
+                        stack[sp] = (l_idx as u32, dl);
                         sp += 1;
                     }
                     if dr < best_t && sp < stack.len() {
-                        stack[sp] = r_idx as u32;
+                        stack[sp] = (r_idx as u32, dr);
                         sp += 1;
                     }
                 }
@@ -489,7 +581,7 @@ impl SceneBvh {
         }
 
         let (tri_idx, u, v, front_facing) = best?;
-        let tri = &self.tris[tri_idx];
+        let tri = &self.shade[tri_idx];
         let w = 1.0 - u - v;
         let world_pos = origin.add(dir.scale(best_t));
         let mut world_normal = tri
@@ -542,6 +634,10 @@ impl SceneBvh {
             return Vec3::ONE;
         }
         let inv_dir = safe_inv_dir(dir);
+        let root = &self.nodes[0];
+        if ray_aabb_hit(origin, inv_dir, root.aabb_min, root.aabb_max, t_min, t_max).is_infinite() {
+            return Vec3::ONE;
+        }
         let mut stack = [0u32; 64];
         let mut sp = 0usize;
         stack[sp] = 0;
@@ -551,41 +647,70 @@ impl SceneBvh {
         while sp > 0 {
             sp -= 1;
             let node = &self.nodes[stack[sp] as usize];
-            if ray_aabb_hit(origin, inv_dir, node.aabb_min, node.aabb_max, t_min, t_max).is_infinite()
-            {
-                continue;
-            }
             if node.tri_count > 0 {
                 let first = node.left_or_first as usize;
                 let end = first + node.tri_count as usize;
-                for tri in &self.tris[first..end] {
-                    if !tri.opaque_shadow {
+                for (offset, tri) in self.geom[first..end].iter().enumerate() {
+                    if (tri.flags & BVH_FLAG_OPAQUE_SHADOW) == 0 {
                         continue;
                     }
-                    let mut st = *tri;
-                    st.double_sided = true;
-                    if let Some((t, _, _, _)) = ray_tri_hit(&st, origin, dir, t_min, t_max)
+                    if let Some((t, _, _, _)) = ray_tri_hit::<true>(tri, origin, dir, t_min, t_max)
                         && (self.clipping_planes.is_empty()
                             || !point_clipped_by_planes(
                                 origin.add(dir.scale(t)),
                                 &self.clipping_planes,
                             ))
                     {
-                        if tri.shadow_tint.len_sq() < 1e-6 {
+                        let shadow_tint = self.shade[first + offset].shadow_tint;
+                        if shadow_tint.len_sq() < 1e-6 {
                             return Vec3::ZERO;
                         }
-                        trans = trans.mul(tri.shadow_tint);
+                        trans = trans.mul(shadow_tint);
                         if trans.len_sq() < 1e-4 {
                             return Vec3::ZERO;
                         }
                     }
                 }
             } else {
-                let left = node.left_or_first;
-                if sp + 2 <= stack.len() {
-                    stack[sp] = left;
-                    stack[sp + 1] = left + 1;
-                    sp += 2;
+                let l_idx = node.left_or_first as usize;
+                let r_idx = l_idx + 1;
+                let dl = ray_aabb_hit(
+                    origin,
+                    inv_dir,
+                    self.nodes[l_idx].aabb_min,
+                    self.nodes[l_idx].aabb_max,
+                    t_min,
+                    t_max,
+                );
+                let dr = ray_aabb_hit(
+                    origin,
+                    inv_dir,
+                    self.nodes[r_idx].aabb_min,
+                    self.nodes[r_idx].aabb_max,
+                    t_min,
+                    t_max,
+                );
+                let hl = dl <= t_max;
+                let hr = dr <= t_max;
+                if hl && hr {
+                    if sp + 2 <= stack.len() {
+                        if dl <= dr {
+                            stack[sp] = r_idx as u32;
+                            stack[sp + 1] = l_idx as u32;
+                        } else {
+                            stack[sp] = l_idx as u32;
+                            stack[sp + 1] = r_idx as u32;
+                        }
+                        sp += 2;
+                    }
+                } else if hl {
+                    if sp < stack.len() {
+                        stack[sp] = l_idx as u32;
+                        sp += 1;
+                    }
+                } else if hr && sp < stack.len() {
+                    stack[sp] = r_idx as u32;
+                    sp += 1;
                 }
             }
         }
@@ -687,12 +812,14 @@ pub struct MeshRayHit {
 
 pub struct MeshBvh {
     nodes: Vec<BvhNode>,
-    tris: Vec<BvhTri>,
+    geom: Vec<BvhGeomTri>,
+    shade: Vec<MeshShadeTri>,
 }
 
 impl MeshBvh {
     pub fn from_raw_mesh(mesh: &RawMesh) -> Self {
-        let mut tris = Vec::with_capacity(mesh.indices.len());
+        let mut geom = Vec::with_capacity(mesh.indices.len());
+        let mut shade = Vec::with_capacity(mesh.indices.len());
         for (ti, &[i0, i1, i2]) in mesh.indices.iter().enumerate() {
             let (Some(&v0), Some(&v1), Some(&v2)) = (
                 mesh.vertices.get(i0 as usize),
@@ -707,35 +834,36 @@ impl MeshBvh {
             let n0 = if v0.normal.len_sq() > 1e-6 { v0.normal.normalize() } else { fnrm };
             let n1 = if v1.normal.len_sq() > 1e-6 { v1.normal.normalize() } else { fnrm };
             let n2 = if v2.normal.len_sq() > 1e-6 { v2.normal.normalize() } else { fnrm };
-            tris.push(BvhTri {
+            geom.push(BvhGeomTri {
                 v0: v0.pos,
                 e1,
                 e2,
+                flags: BVH_FLAG_DOUBLE_SIDED | BVH_FLAG_OPAQUE_SHADOW,
+            });
+            shade.push(MeshShadeTri {
                 n0,
                 n1,
                 n2,
-                t0: [1.0, 0.0, 0.0, 1.0],
-                t1: [1.0, 0.0, 0.0, 1.0],
-                t2: [1.0, 0.0, 0.0, 1.0],
                 uv0: v0.uv,
                 uv1: v1.uv,
                 uv2: v2.uv,
-                mesh_idx: ti as u32,
-                double_sided: true,
-                opaque_shadow: true,
-                shadow_tint: Vec3::ZERO,
+                tri_idx: ti as u32,
             });
         }
-        let (nodes, tris) = build_flat_sah_bvh(tris);
-        Self { nodes, tris }
+        let (nodes, geom, shade) = build_flat_sah_bvh_soa(geom, shade);
+        Self { nodes, geom, shade }
     }
 
-    /// Fast early-exit ray occlusion test for AO / Thickness baking (zero heap allocs).
+    /// Fast front-to-back child-culled early-exit ray occlusion test for AO / shadow baking (zero heap allocs).
     pub fn intersect_any(&self, origin: Vec3, dir: Vec3, t_min: f32, t_max: f32) -> bool {
         if self.nodes.is_empty() {
             return false;
         }
         let inv_dir = safe_inv_dir(dir);
+        let root = &self.nodes[0];
+        if ray_aabb_hit(origin, inv_dir, root.aabb_min, root.aabb_max, t_min, t_max).is_infinite() {
+            return false;
+        }
         let mut stack = [0u32; 64];
         let mut sp = 0usize;
         stack[sp] = 0;
@@ -743,27 +871,129 @@ impl MeshBvh {
         while sp > 0 {
             sp -= 1;
             let node = &self.nodes[stack[sp] as usize];
-            if ray_aabb_hit(origin, inv_dir, node.aabb_min, node.aabb_max, t_min, t_max).is_infinite() {
-                continue;
-            }
             if node.tri_count > 0 {
                 let first = node.left_or_first as usize;
                 let end = first + node.tri_count as usize;
-                for tri in &self.tris[first..end] {
-                    if ray_tri_hit(tri, origin, dir, t_min, t_max).is_some() {
+                for tri in &self.geom[first..end] {
+                    if ray_tri_hit::<true>(tri, origin, dir, t_min, t_max).is_some() {
                         return true;
                     }
                 }
             } else {
-                let l = node.left_or_first;
-                if sp + 2 <= stack.len() {
-                    stack[sp] = l;
-                    stack[sp + 1] = l + 1;
-                    sp += 2;
+                let l_idx = node.left_or_first as usize;
+                let r_idx = l_idx + 1;
+                let nl = &self.nodes[l_idx];
+                let nr = &self.nodes[r_idx];
+                let dl = ray_aabb_hit(origin, inv_dir, nl.aabb_min, nl.aabb_max, t_min, t_max);
+                let dr = ray_aabb_hit(origin, inv_dir, nr.aabb_min, nr.aabb_max, t_min, t_max);
+                let hit_l = dl <= t_max;
+                let hit_r = dr <= t_max;
+                if hit_l && hit_r {
+                    // Push farther child first so nearer child is popped & tested first!
+                    if sp + 2 <= stack.len() {
+                        if dl <= dr {
+                            stack[sp] = r_idx as u32;
+                            stack[sp + 1] = l_idx as u32;
+                        } else {
+                            stack[sp] = l_idx as u32;
+                            stack[sp + 1] = r_idx as u32;
+                        }
+                        sp += 2;
+                    }
+                } else if hit_l {
+                    if sp < stack.len() {
+                        stack[sp] = l_idx as u32;
+                        sp += 1;
+                    }
+                } else if hit_r && sp < stack.len() {
+                    stack[sp] = r_idx as u32;
+                    sp += 1;
                 }
             }
         }
         false
+    }
+
+    /// Distance-only front-to-back SAH-BVH closest hit (skips normal/UV interpolation for Thickness baking).
+    pub fn intersect_ray_closest_t(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        t_min: f32,
+        t_max: f32,
+    ) -> Option<f32> {
+        if self.nodes.is_empty() {
+            return None;
+        }
+        let inv_dir = safe_inv_dir(dir);
+        let root = &self.nodes[0];
+        if ray_aabb_hit(origin, inv_dir, root.aabb_min, root.aabb_max, t_min, t_max) >= t_max {
+            return None;
+        }
+        let mut best_t = t_max;
+        let mut hit_any = false;
+        let mut stack = [(0u32, 0.0_f32); 64];
+        let mut sp = 0usize;
+        stack[sp] = (0, t_min);
+        sp += 1;
+
+        while sp > 0 {
+            sp -= 1;
+            let (node_idx, node_t) = stack[sp];
+            if node_t >= best_t {
+                continue;
+            }
+            let node = &self.nodes[node_idx as usize];
+            if node.tri_count > 0 {
+                let first = node.left_or_first as usize;
+                let end = first + node.tri_count as usize;
+                for tri in &self.geom[first..end] {
+                    if let Some((t, _, _, _)) = ray_tri_hit::<true>(tri, origin, dir, t_min, best_t) {
+                        best_t = t;
+                        hit_any = true;
+                    }
+                }
+            } else {
+                let l_idx = node.left_or_first as usize;
+                let r_idx = l_idx + 1;
+                let dl = ray_aabb_hit(
+                    origin,
+                    inv_dir,
+                    self.nodes[l_idx].aabb_min,
+                    self.nodes[l_idx].aabb_max,
+                    t_min,
+                    best_t,
+                );
+                let dr = ray_aabb_hit(
+                    origin,
+                    inv_dir,
+                    self.nodes[r_idx].aabb_min,
+                    self.nodes[r_idx].aabb_max,
+                    t_min,
+                    best_t,
+                );
+                if dl <= dr {
+                    if dr < best_t && sp < stack.len() {
+                        stack[sp] = (r_idx as u32, dr);
+                        sp += 1;
+                    }
+                    if dl < best_t && sp < stack.len() {
+                        stack[sp] = (l_idx as u32, dl);
+                        sp += 1;
+                    }
+                } else {
+                    if dl < best_t && sp < stack.len() {
+                        stack[sp] = (l_idx as u32, dl);
+                        sp += 1;
+                    }
+                    if dr < best_t && sp < stack.len() {
+                        stack[sp] = (r_idx as u32, dr);
+                        sp += 1;
+                    }
+                }
+            }
+        }
+        hit_any.then_some(best_t)
     }
 
     /// Front-to-back SAH-BVH closest ray hit with interpolated smooth normal and UV.
@@ -778,24 +1008,29 @@ impl MeshBvh {
             return None;
         }
         let inv_dir = safe_inv_dir(dir);
+        let root = &self.nodes[0];
+        if ray_aabb_hit(origin, inv_dir, root.aabb_min, root.aabb_max, t_min, t_max) >= t_max {
+            return None;
+        }
         let mut best_t = t_max;
         let mut best: Option<(usize, f32, f32, bool)> = None;
-        let mut stack = [0u32; 64];
+        let mut stack = [(0u32, 0.0_f32); 64];
         let mut sp = 0usize;
-        stack[sp] = 0;
+        stack[sp] = (0, t_min);
         sp += 1;
 
         while sp > 0 {
             sp -= 1;
-            let node = &self.nodes[stack[sp] as usize];
-            if ray_aabb_hit(origin, inv_dir, node.aabb_min, node.aabb_max, t_min, best_t) >= best_t {
+            let (node_idx, node_t) = stack[sp];
+            if node_t >= best_t {
                 continue;
             }
+            let node = &self.nodes[node_idx as usize];
             if node.tri_count > 0 {
                 let first = node.left_or_first as usize;
                 let end = first + node.tri_count as usize;
-                for (offset, tri) in self.tris[first..end].iter().enumerate() {
-                    if let Some((t, u, v, front)) = ray_tri_hit(tri, origin, dir, t_min, best_t) {
+                for (offset, tri) in self.geom[first..end].iter().enumerate() {
+                    if let Some((t, u, v, front)) = ray_tri_hit::<true>(tri, origin, dir, t_min, best_t) {
                         best_t = t;
                         best = Some((first + offset, u, v, front));
                     }
@@ -821,20 +1056,20 @@ impl MeshBvh {
                 );
                 if dl <= dr {
                     if dr < best_t && sp < stack.len() {
-                        stack[sp] = r_idx as u32;
+                        stack[sp] = (r_idx as u32, dr);
                         sp += 1;
                     }
                     if dl < best_t && sp < stack.len() {
-                        stack[sp] = l_idx as u32;
+                        stack[sp] = (l_idx as u32, dl);
                         sp += 1;
                     }
                 } else {
                     if dl < best_t && sp < stack.len() {
-                        stack[sp] = l_idx as u32;
+                        stack[sp] = (l_idx as u32, dl);
                         sp += 1;
                     }
                     if dr < best_t && sp < stack.len() {
-                        stack[sp] = r_idx as u32;
+                        stack[sp] = (r_idx as u32, dr);
                         sp += 1;
                     }
                 }
@@ -842,7 +1077,7 @@ impl MeshBvh {
         }
 
         let (tri_pos_idx, u, v, front_facing) = best?;
-        let tri = &self.tris[tri_pos_idx];
+        let tri = &self.shade[tri_pos_idx];
         let w = 1.0 - u - v;
         let normal = tri
             .n0
@@ -856,7 +1091,7 @@ impl MeshBvh {
         );
         Some(MeshRayHit {
             t: best_t,
-            tri_idx: tri.mesh_idx as usize,
+            tri_idx: tri.tri_idx as usize,
             pos: origin.add(dir.scale(best_t)),
             normal,
             uv,
@@ -870,7 +1105,7 @@ impl MeshBvh {
             return None;
         }
         let mut best_sq = f32::INFINITY;
-        let mut best: Option<(Vec3, Vec3, usize)> = None;
+        let mut best: Option<(usize, Vec3, f32, f32)> = None;
         let mut stack = [0u32; 64];
         let mut sp = 0usize;
         stack[sp] = 0;
@@ -885,21 +1120,14 @@ impl MeshBvh {
             if node.tri_count > 0 {
                 let first = node.left_or_first as usize;
                 let end = first + node.tri_count as usize;
-                for tri in &self.tris[first..end] {
+                for (offset, tri) in self.geom[first..end].iter().enumerate() {
                     let v0 = tri.v0;
                     let v1 = v0.add(tri.e1);
                     let v2 = v0.add(tri.e2);
                     let (d2, cp, u, v) = point_triangle_closest(p, v0, v1, v2);
                     if d2 < best_sq {
                         best_sq = d2;
-                        let w = (1.0 - u - v).clamp(0.0, 1.0);
-                        let n = tri
-                            .n0
-                            .scale(w)
-                            .add(tri.n1.scale(u))
-                            .add(tri.n2.scale(v))
-                            .normalize();
-                        best = Some((cp, n, tri.mesh_idx as usize));
+                        best = Some((first + offset, cp, u, v));
                     }
                 }
             } else {
@@ -928,8 +1156,16 @@ impl MeshBvh {
                 }
             }
         }
-        let (cp, n, tri_idx) = best?;
-        Some((best_sq.sqrt(), cp, n, tri_idx))
+        let (tri_pos, cp, u, v) = best?;
+        let sh = &self.shade[tri_pos];
+        let w = (1.0 - u - v).clamp(0.0, 1.0);
+        let n = sh
+            .n0
+            .scale(w)
+            .add(sh.n1.scale(u))
+            .add(sh.n2.scale(v))
+            .normalize();
+        Some((best_sq.sqrt(), cp, n, sh.tri_idx as usize))
     }
 
     /// Computes exact unsigned closest distance to the mesh surface + odd/even ray parity sign.
@@ -952,7 +1188,7 @@ impl MeshBvh {
             if node.tri_count > 0 {
                 let first = node.left_or_first as usize;
                 let end = first + node.tri_count as usize;
-                for tri in &self.tris[first..end] {
+                for tri in &self.geom[first..end] {
                     let d2 = point_triangle_dist_sq(p, tri.v0, tri.v0.add(tri.e1), tri.v0.add(tri.e2));
                     if d2 < best_sq {
                         best_sq = d2;
@@ -1007,8 +1243,8 @@ impl MeshBvh {
             if node.tri_count > 0 {
                 let first = node.left_or_first as usize;
                 let end = first + node.tri_count as usize;
-                for tri in &self.tris[first..end] {
-                    if ray_tri_hit(tri, origin, dir, RAY_EPSILON, 1e6).is_some() {
+                for tri in &self.geom[first..end] {
+                    if ray_tri_hit::<true>(tri, origin, dir, RAY_EPSILON, 1e6).is_some() {
                         hits += 1;
                     }
                 }

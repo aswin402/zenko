@@ -272,6 +272,23 @@ impl Mat4 {
         }
     }
 
+    /// Converts a unit `[x, y, z, w]` quaternion back to intrinsic XYZ (`Rz * Ry * Rx`) Euler degrees.
+    pub fn quat_to_euler_deg(q: [f32; 4]) -> [f32; 3] {
+        let [x, y, z, w] = q;
+        let sinr_cosp = 2.0 * (w * x + y * z);
+        let cosr_cosp = 1.0 - 2.0 * (x * x + y * y);
+        let roll = sinr_cosp.atan2(cosr_cosp);
+
+        let sinp = (2.0 * (w * y - z * x)).clamp(-1.0, 1.0);
+        let pitch = sinp.asin();
+
+        let siny_cosp = 2.0 * (w * z + x * y);
+        let cosy_cosp = 1.0 - 2.0 * (y * y + z * z);
+        let yaw = siny_cosp.atan2(cosy_cosp);
+
+        [roll.to_degrees(), pitch.to_degrees(), yaw.to_degrees()]
+    }
+
     /// Decomposes an affine TRS matrix into `(translation, unit_quat_xyzw, scale)` using
     /// Shepperd's branch-stable rotation-matrix-to-quaternion conversion (glTF 2.0 compatible).
     pub fn decompose_trs(self) -> (Vec3, [f32; 4], Vec3) {
@@ -514,7 +531,8 @@ impl Mat4 {
 
     pub fn perspective_rh(fov_y_rad: f32, aspect: f32, near: f32, far: f32) -> Self {
         let f = 1.0 / (fov_y_rad.clamp(0.08, 2.8) * 0.5).tan();
-        let nf = 1.0 / (near - far);
+        let denom = if (near - far).abs() < 1e-6 { -1e-6 } else { near - far };
+        let nf = 1.0 / denom;
         Self {
             m: [
                 [f / aspect.max(0.05), 0.0, 0.0, 0.0],
@@ -629,13 +647,14 @@ pub fn eval_catmull_rom_3d(points: &[[f32; 3]], t: f32, closed: bool) -> Vec3 {
 /// Deterministic Halton quasi-random sequence in `[0, 1)` for low-variance raytracing/RTAO.
 #[inline]
 pub fn halton(mut index: u32, base: u32) -> f32 {
+    let b = base.max(2);
     let mut f = 1.0_f32;
     let mut r = 0.0_f32;
-    let inv_b = 1.0 / (base.max(2) as f32);
+    let inv_b = 1.0 / (b as f32);
     while index > 0 {
         f *= inv_b;
-        r += f * ((index % base) as f32);
-        index /= base;
+        r += f * ((index % b) as f32);
+        index /= b;
     }
     r
 }
@@ -671,23 +690,12 @@ pub fn edge_fn_2d(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
 
 #[inline]
 pub fn srgb_u8_to_linear(v: u8) -> f32 {
-    let x = f32::from(v) / 255.0;
-    if x <= 0.04045 {
-        x / 12.92
-    } else {
-        ((x + 0.055) / 1.055).powf(2.4)
-    }
+    crate::darkroom::srgb_u8_to_linear(v)
 }
 
 #[inline]
 pub fn linear_to_srgb_u8(v: f32) -> u8 {
-    let c = v.clamp(0.0, 1.0);
-    let s = if c <= 0.003_130_8 {
-        c * 12.92
-    } else {
-        1.055 * c.powf(1.0 / 2.4) - 0.055
-    };
-    (s * 255.0).round().clamp(0.0, 255.0) as u8
+    crate::darkroom::linear_to_srgb_u8(v)
 }
 
 pub fn resolve_linear_rgb(token: &str, theme: &DocumentTheme, fallback: Vec3) -> Vec3 {

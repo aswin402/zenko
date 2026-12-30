@@ -568,8 +568,10 @@ pub fn content_aware_fill_melding(
     }
     if opts.scale {
         for sf in [0.82_f32, 1.22_f32] {
-            let sw = ((ww as f32 * sf).round() as usize).clamp(pr * 3, ww * 2);
-            let sh = ((wh as f32 * sf).round() as usize).clamp(pr * 3, wh * 2);
+            let max_sw = (ww * 2).max(1);
+            let max_sh = (wh * 2).max(1);
+            let sw = ((ww as f32 * sf).round() as usize).clamp((pr * 3).min(max_sw), max_sw);
+            let sh = ((wh as f32 * sf).round() as usize).clamp((pr * 3).min(max_sh), max_sh);
             let mut s_rgb = vec![[0.0_f32; 3]; sw * sh];
             let mut s_ok = vec![false; sw * sh];
             for y in 0..sh {

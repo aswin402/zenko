@@ -467,22 +467,25 @@ pub fn composite_echo_stack_linear(frames: &[Pixmap], spec: &EchoSpec) -> ZStudi
             }
             match spec.operator {
                 EchoOperator::Add => {
-                    dst[0] = (dst[0] + src[0] * weight).min(4.0);
-                    dst[1] = (dst[1] + src[1] * weight).min(4.0);
-                    dst[2] = (dst[2] + src[2] * weight).min(4.0);
+                    let eff_w = weight * sa;
+                    dst[0] = (dst[0] + src[0] * eff_w).min(4.0);
+                    dst[1] = (dst[1] + src[1] * eff_w).min(4.0);
+                    dst[2] = (dst[2] + src[2] * eff_w).min(4.0);
                     dst[3] = (dst[3] + sa * (1.0 - dst[3])).clamp(0.0, 1.0);
                 }
                 EchoOperator::Screen => {
+                    let eff_w = weight * sa;
                     for c in 0..3 {
                         let a = dst[c].clamp(0.0, 1.0);
-                        let b = (src[c] * weight).clamp(0.0, 1.0);
+                        let b = (src[c] * eff_w).clamp(0.0, 1.0);
                         dst[c] = 1.0 - (1.0 - a) * (1.0 - b);
                     }
                     dst[3] = (dst[3] + sa * (1.0 - dst[3])).clamp(0.0, 1.0);
                 }
                 EchoOperator::Max => {
+                    let eff_w = weight * sa;
                     for c in 0..3 {
-                        dst[c] = dst[c].max(src[c] * weight);
+                        dst[c] = dst[c].max(src[c] * eff_w);
                     }
                     dst[3] = dst[3].max(sa);
                 }
@@ -1008,13 +1011,13 @@ fn apply_hsl_secondary_f32(
     if n == 0 {
         return;
     }
-    let hw = hue_width_deg.clamp(2.0, 180.0);
-    let fea = feather.clamp(0.01, 0.5);
+    let hw = crate::darkroom::safe_clamp_f32(hue_width_deg, 2.0, 180.0);
+    let fea = crate::darkroom::safe_clamp_f32(feather, 0.01, 0.5);
     let h_fea = (fea * 90.0).max(2.0);
-    let s_lo = sat_min.clamp(0.0, 1.0);
-    let s_hi = sat_max.clamp(s_lo, 1.0);
-    let l_lo = luma_min.clamp(0.0, 1.0);
-    let l_hi = luma_max.clamp(l_lo, 1.0);
+    let s_lo = crate::darkroom::safe_clamp_f32(sat_min, 0.0, 1.0);
+    let s_hi = crate::darkroom::safe_clamp_f32(sat_max, s_lo, 1.0);
+    let l_lo = crate::darkroom::safe_clamp_f32(luma_min, 0.0, 1.0);
+    let l_hi = crate::darkroom::safe_clamp_f32(luma_max, l_lo, 1.0);
 
     let mut matte = vec![0.0_f32; n];
     for (i, p) in img.pixels.iter().enumerate() {
@@ -1150,6 +1153,9 @@ fn pq_decode_nits(pq: f64) -> f64 {
 
 /// ITU-R BT.2390 EETF Hermite spline knee mapping `nits` from `src_peak` to `dst_peak` in PQ space.
 pub fn bt2390_eetf_nits(nits: f64, src_peak: f64, dst_peak: f64) -> f64 {
+    if !nits.is_finite() || !src_peak.is_finite() || !dst_peak.is_finite() {
+        return 0.0;
+    }
     if nits <= 0.0 || dst_peak >= src_peak {
         return nits.max(0.0);
     }
@@ -1175,6 +1181,7 @@ pub fn bt2390_eetf_nits(nits: f64, src_peak: f64, dst_peak: f64) -> f64 {
 
 /// Applies ITU-R BT.2390 HDR -> SDR EETF tone mapping on scene-referred linear light (`1.0 = 203 nits`
 /// BT.2408 HDR reference white) with optional ACES Reference Gamut Compression.
+/// Uses a sqrt-spaced 1024-entry EETF LUT + bounded multi-core row parallelism (zero per-pixel PQ `powf`!).
 pub fn apply_bt2390_hdr_tonemap_f32(
     img: &mut LinearImageF32,
     src_peak_nits: f32,
@@ -1182,98 +1189,151 @@ pub fn apply_bt2390_hdr_tonemap_f32(
     gamut_compress: bool,
 ) {
     const REF_WHITE_NITS: f64 = 203.0;
-    let sp = f64::from(src_peak_nits.clamp(100.0, 10_000.0));
-    let dp = f64::from(dst_peak_nits.clamp(80.0, 10_000.0));
+    const LUT_N: usize = 1024;
+    let sp = f64::from(crate::darkroom::safe_clamp_f32(src_peak_nits, 100.0, 10_000.0));
+    let dp = f64::from(crate::darkroom::safe_clamp_f32(dst_peak_nits, 80.0, 10_000.0));
     let out_norm = 1.0 / dp.max(1.0);
+    let inv_sp = 1.0 / sp;
 
-    for p in &mut img.pixels {
-        let mut r = f64::from(p[0]);
-        let mut g = f64::from(p[1]);
-        let mut b = f64::from(p[2]);
-        if gamut_compress {
-            let ach = r.max(g).max(b).max(1e-6);
-            for ch in [&mut r, &mut g, &mut b] {
-                let d = (ach - *ch) / ach;
-                if d > 0.8 {
-                    let excess = (d - 0.8) / 0.45;
-                    let comp = 0.8 + 0.45 * (excess / (1.0 + excess.powf(1.2)).powf(1.0 / 1.2));
-                    *ch = ach * (1.0 - comp);
+    // Precompute exact BT.2390 EETF curve once on a sqrt-spaced grid for high shadow precision
+    let mut eetf_lut = [0.0_f32; LUT_N + 1];
+    for (i, slot) in eetf_lut.iter_mut().enumerate() {
+        let u = (i as f64) / (LUT_N as f64);
+        let src_nits = (u * u) * sp;
+        *slot = (bt2390_eetf_nits(src_nits, sp, dp) * out_norm) as f32;
+    }
+
+    let w = img.width as usize;
+    let lut_ref = &eetf_lut;
+    crate::darkroom::par_for_rows(&mut img.pixels, w, 128, |_y, row| {
+        for p in row.iter_mut() {
+            let mut r = f64::from(p[0]);
+            let mut g = f64::from(p[1]);
+            let mut b = f64::from(p[2]);
+            if gamut_compress {
+                let ach = r.max(g).max(b).max(1e-6);
+                let thresh = ach * 0.2; // d > 0.8 <=> ch < 0.2 * ach
+                if r < thresh || g < thresh || b < thresh {
+                    for ch in [&mut r, &mut g, &mut b] {
+                        let d = (ach - *ch) / ach;
+                        if d > 0.8 {
+                            let excess = (d - 0.8) / 0.45;
+                            let comp =
+                                0.8 + 0.45 * (excess / (1.0 + excess.powf(1.2)).powf(1.0 / 1.2));
+                            *ch = ach * (1.0 - comp);
+                        }
+                    }
                 }
             }
+            let peak = r.max(g).max(b).max(0.0);
+            if peak > 1e-7 {
+                let src_nits = peak * REF_WHITE_NITS;
+                let mapped_norm = if src_nits <= sp {
+                    let u = (src_nits * inv_sp).clamp(0.0, 1.0).sqrt() * (LUT_N as f64);
+                    let idx = (u as usize).min(LUT_N - 1);
+                    let frac = (u - idx as f64) as f32;
+                    f64::from(lut_ref[idx] + (lut_ref[idx + 1] - lut_ref[idx]) * frac)
+                } else {
+                    bt2390_eetf_nits(src_nits, sp, dp) * out_norm
+                };
+                let scale = mapped_norm / peak;
+                p[0] = (r * scale).max(0.0) as f32;
+                p[1] = (g * scale).max(0.0) as f32;
+                p[2] = (b * scale).max(0.0) as f32;
+            }
         }
-        let peak = r.max(g).max(b).max(0.0);
-        if peak > 1e-7 {
-            let src_nits = peak * REF_WHITE_NITS;
-            let mapped_nits = bt2390_eetf_nits(src_nits, sp, dp);
-            let scale = (mapped_nits * out_norm) / peak;
-            p[0] = (r * scale).max(0.0) as f32;
-            p[1] = (g * scale).max(0.0) as f32;
-            p[2] = (b * scale).max(0.0) as f32;
-        }
-    }
+    });
 }
 
 // ── Individual Linear-Light Cinema VFX Algorithms ────────────────────────────
 
-/// Kovesi/Wells 3-pass separable O(1)/px sliding-window box Gaussian blur on linear RGB channels.
+/// Kovesi/Wells 3-pass separable O(1)/px cache-coherent sliding-window box Gaussian blur on linear RGB
+/// with `f64` running sums (zero HDR cancellation streaks) and bounded multi-core row parallelism.
 fn box_gaussian_rgb_f32(src: &[[f32; 3]], width: usize, height: usize, radius: f32) -> Vec<[f32; 3]> {
     let r = (radius.round() as usize).clamp(1, 96);
     if width == 0 || height == 0 || src.len() != width * height {
         return src.to_vec();
     }
-    // 3 passes with box radius scaled so total variance matches Gaussian sigma ~= radius / 2
     let pass_r = (((r as f32) * 0.58).round() as usize).max(1);
     let mut cur = src.to_vec();
     let mut tmp = vec![[0.0_f32; 3]; width * height];
+    let inv = 1.0_f64 / ((pass_r * 2 + 1) as f64);
 
     for _ in 0..3 {
-        let denom = (pass_r * 2 + 1) as f32;
-        let inv = 1.0 / denom;
-        // Horizontal sliding window
-        for y in 0..height {
-            let row = y * width;
-            let mut sum = [0.0_f32; 3];
+        // Horizontal sliding window (parallel per row, f64 accumulator)
+        let cur_ref: &[[f32; 3]] = &cur;
+        crate::darkroom::par_for_rows(&mut tmp, width, 128, |y, dst_row| {
+            let src_row = &cur_ref[y * width..(y + 1) * width];
+            let mut sum = [0.0_f64; 3];
             for dx in -(pass_r as isize)..=(pass_r as isize) {
                 let cx = dx.clamp(0, (width - 1) as isize) as usize;
-                let p = cur[row + cx];
-                sum[0] += p[0];
-                sum[1] += p[1];
-                sum[2] += p[2];
+                let p = src_row[cx];
+                sum[0] += f64::from(p[0]);
+                sum[1] += f64::from(p[1]);
+                sum[2] += f64::from(p[2]);
             }
-            tmp[row] = [sum[0] * inv, sum[1] * inv, sum[2] * inv];
+            dst_row[0] = [(sum[0] * inv) as f32, (sum[1] * inv) as f32, (sum[2] * inv) as f32];
             for x in 1..width {
                 let add_x = (x + pass_r).min(width - 1);
                 let sub_x = x.saturating_sub(pass_r + 1);
-                let p_add = cur[row + add_x];
-                let p_sub = cur[row + sub_x];
-                sum[0] += p_add[0] - p_sub[0];
-                sum[1] += p_add[1] - p_sub[1];
-                sum[2] += p_add[2] - p_sub[2];
-                tmp[row + x] = [sum[0] * inv, sum[1] * inv, sum[2] * inv];
+                let p_add = src_row[add_x];
+                let p_sub = src_row[sub_x];
+                sum[0] += f64::from(p_add[0]) - f64::from(p_sub[0]);
+                sum[1] += f64::from(p_add[1]) - f64::from(p_sub[1]);
+                sum[2] += f64::from(p_add[2]) - f64::from(p_sub[2]);
+                dst_row[x] = [
+                    (sum[0].max(0.0) * inv) as f32,
+                    (sum[1].max(0.0) * inv) as f32,
+                    (sum[2].max(0.0) * inv) as f32,
+                ];
             }
-        }
-        // Vertical sliding window
-        for x in 0..width {
-            let mut sum = [0.0_f32; 3];
+        });
+
+        // Vertical sliding window: parallel cache-line sequential row-band sweep (zero stride thrash!)
+        let tmp_ref: &[[f32; 3]] = &tmp;
+        crate::darkroom::par_for_row_bands(&mut cur, width, 128, |y_start, band| {
+            let band_rows = band.len() / width;
+            if band_rows == 0 {
+                return;
+            }
+            let mut col_sum = vec![[0.0_f64; 3]; width];
             for dy in -(pass_r as isize)..=(pass_r as isize) {
-                let cy = dy.clamp(0, (height - 1) as isize) as usize;
-                let p = tmp[cy * width + x];
-                sum[0] += p[0];
-                sum[1] += p[1];
-                sum[2] += p[2];
+                let cy = (y_start as isize + dy).clamp(0, (height - 1) as isize) as usize;
+                let row = &tmp_ref[cy * width..(cy + 1) * width];
+                for x in 0..width {
+                    col_sum[x][0] += f64::from(row[x][0]);
+                    col_sum[x][1] += f64::from(row[x][1]);
+                    col_sum[x][2] += f64::from(row[x][2]);
+                }
             }
-            cur[x] = [sum[0] * inv, sum[1] * inv, sum[2] * inv];
-            for y in 1..height {
+            let first_dst = &mut band[0..width];
+            for x in 0..width {
+                first_dst[x] = [
+                    (col_sum[x][0].max(0.0) * inv) as f32,
+                    (col_sum[x][1].max(0.0) * inv) as f32,
+                    (col_sum[x][2].max(0.0) * inv) as f32,
+                ];
+            }
+            for dy in 1..band_rows {
+                let y = y_start + dy;
                 let add_y = (y + pass_r).min(height - 1);
                 let sub_y = y.saturating_sub(pass_r + 1);
-                let p_add = tmp[add_y * width + x];
-                let p_sub = tmp[sub_y * width + x];
-                sum[0] += p_add[0] - p_sub[0];
-                sum[1] += p_add[1] - p_sub[1];
-                sum[2] += p_add[2] - p_sub[2];
-                cur[y * width + x] = [sum[0] * inv, sum[1] * inv, sum[2] * inv];
+                let add_row = &tmp_ref[add_y * width..(add_y + 1) * width];
+                let sub_row = &tmp_ref[sub_y * width..(sub_y + 1) * width];
+                let dst_row = &mut band[dy * width..(dy + 1) * width];
+                for x in 0..width {
+                    let s = &mut col_sum[x];
+                    s[0] += f64::from(add_row[x][0]) - f64::from(sub_row[x][0]);
+                    s[1] += f64::from(add_row[x][1]) - f64::from(sub_row[x][1]);
+                    s[2] += f64::from(add_row[x][2]) - f64::from(sub_row[x][2]);
+                    dst_row[x] = [
+                        (s[0].max(0.0) * inv) as f32,
+                        (s[1].max(0.0) * inv) as f32,
+                        (s[2].max(0.0) * inv) as f32,
+                    ];
+                }
             }
-        }
+        });
     }
     cur
 }
@@ -1285,36 +1345,55 @@ fn box_gaussian_scalar_f32(src: &[f32], width: usize, height: usize, radius: f32
     }
     let mut cur = src.to_vec();
     let mut tmp = vec![0.0_f32; width * height];
-    let inv = 1.0 / (pass_r * 2 + 1) as f32;
+    let inv = 1.0_f64 / ((pass_r * 2 + 1) as f64);
 
     for _ in 0..3 {
-        for y in 0..height {
-            let row = y * width;
-            let mut sum = 0.0_f32;
+        let cur_ref: &[f32] = &cur;
+        crate::darkroom::par_for_rows(&mut tmp, width, 128, |y, dst_row| {
+            let src_row = &cur_ref[y * width..(y + 1) * width];
+            let mut sum = 0.0_f64;
             for dx in -(pass_r as isize)..=(pass_r as isize) {
-                sum += cur[row + dx.clamp(0, (width - 1) as isize) as usize];
+                sum += f64::from(src_row[dx.clamp(0, (width - 1) as isize) as usize]);
             }
-            tmp[row] = sum * inv;
+            dst_row[0] = (sum * inv) as f32;
             for x in 1..width {
                 let add_x = (x + pass_r).min(width - 1);
                 let sub_x = x.saturating_sub(pass_r + 1);
-                sum += cur[row + add_x] - cur[row + sub_x];
-                tmp[row + x] = sum * inv;
+                sum += f64::from(src_row[add_x]) - f64::from(src_row[sub_x]);
+                dst_row[x] = (sum.max(0.0) * inv) as f32;
             }
-        }
-        for x in 0..width {
-            let mut sum = 0.0_f32;
+        });
+        let tmp_ref: &[f32] = &tmp;
+        crate::darkroom::par_for_row_bands(&mut cur, width, 128, |y_start, band| {
+            let band_rows = band.len() / width;
+            if band_rows == 0 {
+                return;
+            }
+            let mut col_sum = vec![0.0_f64; width];
             for dy in -(pass_r as isize)..=(pass_r as isize) {
-                sum += tmp[dy.clamp(0, (height - 1) as isize) as usize * width + x];
+                let cy = (y_start as isize + dy).clamp(0, (height - 1) as isize) as usize;
+                let row = &tmp_ref[cy * width..(cy + 1) * width];
+                for x in 0..width {
+                    col_sum[x] += f64::from(row[x]);
+                }
             }
-            cur[x] = sum * inv;
-            for y in 1..height {
+            let first_dst = &mut band[0..width];
+            for x in 0..width {
+                first_dst[x] = (col_sum[x].max(0.0) * inv) as f32;
+            }
+            for dy in 1..band_rows {
+                let y = y_start + dy;
                 let add_y = (y + pass_r).min(height - 1);
                 let sub_y = y.saturating_sub(pass_r + 1);
-                sum += tmp[add_y * width + x] - tmp[sub_y * width + x];
-                cur[y * width + x] = sum * inv;
+                let add_row = &tmp_ref[add_y * width..(add_y + 1) * width];
+                let sub_row = &tmp_ref[sub_y * width..(sub_y + 1) * width];
+                let dst_row = &mut band[dy * width..(dy + 1) * width];
+                for x in 0..width {
+                    col_sum[x] += f64::from(add_row[x]) - f64::from(sub_row[x]);
+                    dst_row[x] = (col_sum[x].max(0.0) * inv) as f32;
+                }
             }
-        }
+        });
     }
     cur
 }
@@ -1338,13 +1417,18 @@ fn apply_glow_halation_f32(
     let w = img.width as usize;
     let h = img.height as usize;
 
-    let mut bright = Vec::with_capacity(w * h);
-    for p in &img.pixels {
-        let luma = linear_luma([p[0], p[1], p[2]]);
-        let soft = smoothstep_f32((thresh - knee).max(0.0), thresh + knee, luma);
-        let excess = ((luma - thresh * 0.7).max(0.0) / luma.max(1e-5)).min(1.5) * soft;
-        bright.push([p[0] * excess * p[3], p[1] * excess * p[3], p[2] * excess * p[3]]);
-    }
+    let mut bright = vec![[0.0_f32; 3]; w * h];
+    let src_px = &img.pixels;
+    crate::darkroom::par_for_rows(&mut bright, w, 128, |y, dst_row| {
+        let srow = &src_px[y * w..(y + 1) * w];
+        for (x, slot) in dst_row.iter_mut().enumerate() {
+            let p = srow[x];
+            let luma = linear_luma([p[0], p[1], p[2]]);
+            let soft = smoothstep_f32((thresh - knee).max(0.0), thresh + knee, luma);
+            let excess = ((luma - thresh * 0.7).max(0.0) / luma.max(1e-5)).min(1.5) * soft * p[3];
+            *slot = [p[0] * excess, p[1] * excess, p[2] * excess];
+        }
+    });
 
     let glow_blur = if inten > 1e-4 {
         Some(box_gaussian_rgb_f32(&bright, w, h, radius.clamp(1.0, 96.0)))
@@ -1356,9 +1440,9 @@ fn apply_glow_halation_f32(
         .and_then(|tok| Rgba8::resolve(tok, theme))
         .map(|c| {
             [
-                srgb_to_linear(f32::from(c.r) / 255.0),
-                srgb_to_linear(f32::from(c.g) / 255.0),
-                srgb_to_linear(f32::from(c.b) / 255.0),
+                crate::darkroom::srgb_u8_to_linear(c.r),
+                crate::darkroom::srgb_u8_to_linear(c.g),
+                crate::darkroom::srgb_u8_to_linear(c.b),
             ]
         })
         .unwrap_or([1.0, 0.24, 0.06]);
@@ -1374,19 +1458,34 @@ fn apply_glow_halation_f32(
         None
     };
 
-    for (idx, dst) in img.pixels.iter_mut().enumerate() {
-        if let Some(ref g) = glow_blur {
-            dst[0] += g[idx][0] * inten;
-            dst[1] += g[idx][1] * inten;
-            dst[2] += g[idx][2] * inten;
+    let g_ref = glow_blur.as_deref();
+    let h_ref = hal_blur.as_deref();
+    crate::darkroom::par_for_rows(&mut img.pixels, w, 128, |y, dst_row| {
+        let base = y * w;
+        for (x, dst) in dst_row.iter_mut().enumerate() {
+            let idx = base + x;
+            let mut add = [0.0_f32; 3];
+            if let Some(g) = g_ref {
+                add[0] += g[idx][0] * inten;
+                add[1] += g[idx][1] * inten;
+                add[2] += g[idx][2] * inten;
+            }
+            if let Some(hb) = h_ref {
+                let hl = linear_luma(hb[idx]);
+                add[0] += hl * hal_tint[0] * hal;
+                add[1] += hl * hal_tint[1] * hal;
+                add[2] += hl * hal_tint[2] * hal;
+            }
+            dst[0] += add[0];
+            dst[1] += add[1];
+            dst[2] += add[2];
+            // Preserve outer bloom/halation halos on transparent layers so premultiply doesn't clip them!
+            let halo_a = add[0].max(add[1]).max(add[2]).clamp(0.0, 1.0);
+            if halo_a > 1e-5 {
+                dst[3] = (dst[3] + halo_a * (1.0 - dst[3])).clamp(0.0, 1.0);
+            }
         }
-        if let Some(ref hb) = hal_blur {
-            let hl = linear_luma(hb[idx]);
-            dst[0] += hl * hal_tint[0] * hal;
-            dst[1] += hl * hal_tint[1] * hal;
-            dst[2] += hl * hal_tint[2] * hal;
-        }
-    }
+    });
 }
 
 fn apply_chromatic_aberration_f32(

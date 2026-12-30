@@ -25,7 +25,8 @@ pub fn interleaved_gradient_noise(x: usize, y: usize) -> f32 {
     (52.982_918 * ((0.067_110_56 * fx + 0.005_837_15 * fy).fract())).fract()
 }
 
-/// 3-pass À-trous edge-preserving wavelet denoiser (step sizes 1, 2, 4) keeping geometry edges crisp.
+/// 3-pass À-trous edge-preserving wavelet denoiser (step sizes 1, 2, 4) keeping geometry edges crisp
+/// with LUT-accelerated range weights, bounded multi-core row parallelism, and zero-copy buffer ping-pong.
 pub fn apply_atrous_denoise(
     hdr: &mut [Vec3],
     depth: &[f32],
@@ -40,49 +41,75 @@ pub fn apply_atrous_denoise(
     let hi = h as i32;
     let mut scratch = vec![Vec3::ZERO; w * h];
 
-    for &step in &ATROUS_STEP_SIZES {
-        for y in 0..h {
+    let run_pass = |src: &[Vec3], dst: &mut [Vec3], step: i32| {
+        crate::darkroom::par_for_rows(dst, w, 64, |y, dst_row| {
             let row = y * w;
-            for x in 0..w {
+            let sy_rows = [
+                (y as i32 - step).clamp(0, hi - 1) as usize * w,
+                row,
+                (y as i32 + step).clamp(0, hi - 1) as usize * w,
+            ];
+            for (x, slot) in dst_row.iter_mut().enumerate() {
                 let idx = row + x;
                 let d0 = depth[idx];
-                let c0 = hdr[idx];
+                let c0 = src[idx];
                 if d0 >= 0.9999 {
-                    scratch[idx] = c0;
+                    *slot = c0;
                     continue;
                 }
                 let n0 = nbuf[idx];
                 let l0 = c0.luminance();
+                let sx_cols = [
+                    (x as i32 - step).clamp(0, wi - 1) as usize,
+                    x,
+                    (x as i32 + step).clamp(0, wi - 1) as usize,
+                ];
                 let mut sum_c = Vec3::ZERO;
                 let mut sum_w = 0.0_f32;
 
-                for ky in -1..=1 {
-                    let sy = (y as i32 + ky * step).clamp(0, hi - 1) as usize;
-                    let srow = sy * w;
-                    let wy = ATROUS_KERNEL_3X3[(ky + 1) as usize];
-                    for kx in -1..=1 {
-                        let sx = (x as i32 + kx * step).clamp(0, wi - 1) as usize;
-                        let sidx = srow + sx;
+                for ky in 0..3 {
+                    let srow = sy_rows[ky];
+                    let wy = ATROUS_KERNEL_3X3[ky];
+                    for kx in 0..3 {
+                        let sidx = srow + sx_cols[kx];
                         let ds = depth[sidx];
                         if ds >= 0.9999 {
                             continue;
                         }
-                        let w_spatial = wy * ATROUS_KERNEL_3X3[(kx + 1) as usize];
-                        let w_depth = (-((d0 - ds).abs() * 140.0)).exp();
-                        let w_norm = n0.dot(nbuf[sidx]).max(0.0).powi(8);
-                        let w_lum = (-((l0 - hdr[sidx].luminance()).abs() * 1.4)).exp();
+                        let w_spatial = wy * ATROUS_KERNEL_3X3[kx];
+                        let w_depth = crate::darkroom::exp_neg_fast((d0 - ds).abs() * 140.0);
+                        let nd = n0.dot(nbuf[sidx]).max(0.0);
+                        let nd2 = nd * nd;
+                        let nd4 = nd2 * nd2;
+                        let w_norm = nd4 * nd4;
+                        let w_lum = crate::darkroom::exp_neg_fast(
+                            (l0 - src[sidx].luminance()).abs() * 1.4,
+                        );
                         let weight = w_spatial * w_depth * w_norm * w_lum;
-                        sum_c = sum_c.add(hdr[sidx].scale(weight));
+                        sum_c = sum_c.add(src[sidx].scale(weight));
                         sum_w += weight;
                     }
                 }
-                scratch[idx] = if sum_w > 1e-5 {
+                *slot = if sum_w > 1e-5 {
                     sum_c.scale(1.0 / sum_w)
                 } else {
                     c0
                 };
             }
+        });
+    };
+
+    // Ping-pong between `hdr` and `scratch` to eliminate 2/3 of full-frame memory copies!
+    let mut in_scratch = false;
+    for &step in &ATROUS_STEP_SIZES {
+        if !in_scratch {
+            run_pass(hdr, &mut scratch, step);
+        } else {
+            run_pass(&scratch, hdr, step);
         }
+        in_scratch = !in_scratch;
+    }
+    if in_scratch {
         hdr.copy_from_slice(&scratch);
     }
 }
@@ -95,8 +122,7 @@ fn linearize_depth(z_buf: f32, near: f32, far: f32) -> f32 {
 }
 
 /// Horizon-Based Ground Truth Ambient Occlusion (GTAO, Jimenez 2016) + 3x3 Bilateral Edge Blur.
-/// Normal-oriented view-space depth marching replaces raw depth-delta SSAO-lite with crisp,
-/// noise-free contact & crevice darkening.
+/// Normal-oriented view-space depth marching parallelized across rows via `par_for_rows`.
 #[allow(clippy::too_many_arguments)]
 pub fn apply_gtao(
     hdr: &mut [Vec3],
@@ -113,35 +139,68 @@ pub fn apply_gtao(
     let wi = w as i32;
     let hi = h as i32;
     let mut lin_z = vec![0.0_f32; w * h];
-    for i in 0..(w * h) {
-        lin_z[i] = if depth[i] >= 0.9999 {
-            cam.far
-        } else {
-            linearize_depth(depth[i], cam.near, cam.far)
-        };
-    }
+    crate::darkroom::par_for_rows(&mut lin_z, w, 128, |y, dst_row| {
+        let base = y * w;
+        for (x, slot) in dst_row.iter_mut().enumerate() {
+            let d = depth[base + x];
+            *slot = if d >= 0.9999 {
+                cam.far
+            } else {
+                linearize_depth(d, cam.near, cam.far)
+            };
+        }
+    });
 
     let world_radius = (cam.target_distance * 0.14).clamp(0.08, 2.5);
+    let max_dist2 = world_radius * world_radius * 2.25;
+    let inv_rad_15 = 1.0 / (world_radius * 1.5);
     let focal_px = (h as f32) / (2.0 * cam.tan_half_fov.max(0.1));
-    let mut raw_ao = vec![1.0_f32; w * h];
+    let inv_w = 1.0 / (w as f32);
+    let inv_h = 1.0 / (h as f32);
+    let inv_dirs = 1.0 / (GTAO_DIRECTIONS.len() as f32);
 
-    for y in 0..h {
+    // Precompute 1D view-space projection factors so every tap reconstructs camera-space XYZ
+    // in 2 multiplies with ZERO `pixel_ray_dir()` / `normalize()` calls!
+    let tan_y = cam.tan_half_fov;
+    let tan_x = tan_y * cam.aspect;
+    let x_fac: Vec<f32> = (0..w)
+        .map(|x| (((x as f32 + 0.5) * inv_w) * 2.0 - 1.0) * tan_x)
+        .collect();
+    let y_fac: Vec<f32> = (0..h)
+        .map(|y| (1.0 - ((y as f32 + 0.5) * inv_h) * 2.0) * tan_y)
+        .collect();
+    static ROT_LUT64: std::sync::OnceLock<[(f32, f32); 64]> = std::sync::OnceLock::new();
+    let rot_lut = ROT_LUT64.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let a = (i as f32) * (TAU / 64.0);
+            a.sin_cos()
+        })
+    });
+
+    let mut raw_ao = vec![1.0_f32; w * h];
+    let lin_z_ref: &[f32] = &lin_z;
+    let xf_ref: &[f32] = &x_fac;
+    let yf_ref: &[f32] = &y_fac;
+
+    crate::darkroom::par_for_rows(&mut raw_ao, w, 64, |y, dst_row| {
         let row = y * w;
-        let fy = (y as f32 + 0.5) / (h as f32);
-        for x in 0..w {
+        let fy_tan = yf_ref[y];
+        for (x, slot) in dst_row.iter_mut().enumerate() {
             let idx = row + x;
             if depth[idx] >= 0.9999 {
                 continue;
             }
-            let z0 = lin_z[idx];
+            let z0 = lin_z_ref[idx];
             let n0 = nbuf[idx];
-            let fx = (x as f32 + 0.5) / (w as f32);
-            let ray0 = cam.pixel_ray_dir(fx, fy);
-            let p0 = cam.eye.add(ray0.scale(z0));
+            // Transform normal once into orthonormal camera basis `(right, up_cam, forward)`
+            let nv_x = n0.dot(cam.right);
+            let nv_y = n0.dot(cam.up_cam);
+            let nv_z = n0.dot(cam.forward);
+            let p0_x = xf_ref[x] * z0;
+            let p0_y = fy_tan * z0;
 
             let rad_px = ((world_radius * focal_px) / z0.max(0.1)).clamp(3.0, 20.0);
-            let rot = interleaved_gradient_noise(x, y) * TAU;
-            let (sr, cr) = rot.sin_cos();
+            let (sr, cr) = rot_lut[((interleaved_gradient_noise(x, y) * 64.0) as usize) & 63];
 
             let mut occ_sum = 0.0_f32;
             for &(dx, dy) in &GTAO_DIRECTIONS {
@@ -158,17 +217,16 @@ pub fn apply_gtao(
                     if depth[sidx] >= 0.9999 {
                         continue;
                     }
-                    let zs = lin_z[sidx];
-                    let sfx = (cx as f32 + 0.5) / (w as f32);
-                    let sfy = (cy as f32 + 0.5) / (h as f32);
-                    let ps = cam.eye.add(cam.pixel_ray_dir(sfx, sfy).scale(zs));
-                    let v = ps.sub(p0);
-                    let dist2 = v.len_sq();
-                    if dist2 > 1e-6 && dist2 < world_radius * world_radius * 2.25 {
+                    let zs = lin_z_ref[sidx];
+                    let vx = xf_ref[cx] * zs - p0_x;
+                    let vy = yf_ref[cy] * zs - p0_y;
+                    let vz = zs - z0;
+                    let dist2 = vx * vx + vy * vy + vz * vz;
+                    if dist2 > 1e-6 && dist2 < max_dist2 {
                         let dist = dist2.sqrt();
-                        let ndotv = n0.dot(v) / dist;
-                        let falloff = (1.0 - (dist / (world_radius * 1.5)).clamp(0.0, 1.0)).powi(2);
-                        let horizon = (ndotv - 0.12).max(0.0) * falloff;
+                        let ndotv = (nv_x * vx + nv_y * vy + nv_z * vz) / dist;
+                        let f = 1.0 - (dist * inv_rad_15).clamp(0.0, 1.0);
+                        let horizon = (ndotv - 0.12).max(0.0) * (f * f);
                         if horizon > max_sin {
                             max_sin = horizon;
                         }
@@ -176,44 +234,54 @@ pub fn apply_gtao(
                 }
                 occ_sum += max_sin;
             }
-            let avg_occ = (occ_sum / (GTAO_DIRECTIONS.len() as f32)).clamp(0.0, 1.0);
-            raw_ao[idx] = (1.0 - avg_occ * strength * 1.15).clamp(0.28, 1.0);
+            let avg_occ = (occ_sum * inv_dirs).clamp(0.0, 1.0);
+            *slot = (1.0 - avg_occ * strength * 1.15).clamp(0.28, 1.0);
         }
-    }
+    });
 
-    // 3x3 depth + normal guided bilateral blur to eliminate rotational dithering noise cleanly
-    for y in 0..h {
+    // 3x3 depth + normal guided bilateral blur (parallel per row, LUT exp)
+    let raw_ao_ref: &[f32] = &raw_ao;
+    crate::darkroom::par_for_rows(hdr, w, 64, |y, dst_row| {
         let row = y * w;
-        for x in 0..w {
+        let sy_rows = [
+            (y as i32 - 1).clamp(0, hi - 1) as usize * w,
+            row,
+            (y as i32 + 1).clamp(0, hi - 1) as usize * w,
+        ];
+        for (x, pix) in dst_row.iter_mut().enumerate() {
             let idx = row + x;
             let d0 = depth[idx];
             if d0 >= 0.9999 {
                 continue;
             }
             let n0 = nbuf[idx];
+            let sx_cols = [
+                (x as i32 - 1).clamp(0, wi - 1) as usize,
+                x,
+                (x as i32 + 1).clamp(0, wi - 1) as usize,
+            ];
             let mut sum = 0.0_f32;
             let mut wsum = 0.0_f32;
-            for ky in -1..=1 {
-                let sy = (y as i32 + ky).clamp(0, hi - 1) as usize;
-                let srow = sy * w;
-                let wy = ATROUS_KERNEL_3X3[(ky + 1) as usize];
-                for kx in -1..=1 {
-                    let sx = (x as i32 + kx).clamp(0, wi - 1) as usize;
-                    let sidx = srow + sx;
+            for ky in 0..3 {
+                let srow = sy_rows[ky];
+                let wy = ATROUS_KERNEL_3X3[ky];
+                for kx in 0..3 {
+                    let sidx = srow + sx_cols[kx];
                     if depth[sidx] >= 0.9999 {
                         continue;
                     }
-                    let wd = (-((d0 - depth[sidx]).abs() * 120.0)).exp();
-                    let wn = n0.dot(nbuf[sidx]).max(0.0).powi(4);
-                    let wt = wy * ATROUS_KERNEL_3X3[(kx + 1) as usize] * wd * wn;
-                    sum += raw_ao[sidx] * wt;
+                    let wd = crate::darkroom::exp_neg_fast((d0 - depth[sidx]).abs() * 120.0);
+                    let nd = n0.dot(nbuf[sidx]).max(0.0);
+                    let nd2 = nd * nd;
+                    let wt = wy * ATROUS_KERNEL_3X3[kx] * wd * (nd2 * nd2);
+                    sum += raw_ao_ref[sidx] * wt;
                     wsum += wt;
                 }
             }
-            let ao = if wsum > 1e-5 { sum / wsum } else { raw_ao[idx] };
-            hdr[idx] = hdr[idx].scale(ao);
+            let ao = if wsum > 1e-5 { sum / wsum } else { raw_ao_ref[idx] };
+            *pix = pix.scale(ao);
         }
-    }
+    });
 }
 
 /// Exponential distance + altitude atmospheric fog.
@@ -446,27 +514,27 @@ pub fn apply_dual_kawase_bloom(hdr: &mut [Vec3], w: usize, h: usize, threshold: 
     let m0h = (h / 2).max(4);
     let mut mip0 = vec![Vec3::ZERO; m0w * m0h];
 
-    for y in 0..m0h {
+    let hdr_ref: &[Vec3] = hdr;
+    crate::darkroom::par_for_rows(&mut mip0, m0w, 64, |y, dst_row| {
         let sy0 = (y * 2).min(h - 1);
         let sy1 = (sy0 + 1).min(h - 1);
-        let row = y * m0w;
-        for x in 0..m0w {
+        for (x, slot) in dst_row.iter_mut().enumerate() {
             let sx0 = (x * 2).min(w - 1);
             let sx1 = (sx0 + 1).min(w - 1);
-            let avg = hdr[sy0 * w + sx0]
-                .add(hdr[sy0 * w + sx1])
-                .add(hdr[sy1 * w + sx0])
-                .add(hdr[sy1 * w + sx1])
+            let avg = hdr_ref[sy0 * w + sx0]
+                .add(hdr_ref[sy0 * w + sx1])
+                .add(hdr_ref[sy1 * w + sx0])
+                .add(hdr_ref[sy1 * w + sx1])
                 .scale(0.25);
             let br = avg.x.max(avg.y).max(avg.z);
             let soft = (br - threshold + knee).clamp(0.0, 2.0 * knee);
             let soft_contrib = (soft * soft) / (4.0 * knee + 1e-5);
             let contrib = (br - threshold).max(soft_contrib);
             if contrib > 1e-5 && br > 1e-5 {
-                mip0[row + x] = avg.scale(contrib / br);
+                *slot = avg.scale(contrib / br);
             }
         }
-    }
+    });
 
     let mut pyramid: Vec<(Vec<Vec3>, usize, usize)> = Vec::with_capacity(4);
     pyramid.push((mip0, m0w, m0h));
@@ -480,22 +548,27 @@ pub fn apply_dual_kawase_bloom(hdr: &mut [Vec3], w: usize, h: usize, threshold: 
     }
 
     for lvl in (1..pyramid.len()).rev() {
-        let (src_buf, sw, sh) = pyramid[lvl].clone();
-        let (dst_buf, dw, dh) = &mut pyramid[lvl - 1];
-        kawase_upsample_add(dst_buf, *dw, *dh, &src_buf, sw, sh, 0.82);
+        let (lower, upper) = pyramid.split_at_mut(lvl);
+        let (src_buf, sw, sh) = &upper[0];
+        let (dst_buf, dw, dh) = &mut lower[lvl - 1];
+        kawase_upsample_add(dst_buf, *dw, *dh, src_buf, *sw, *sh, 0.82);
     }
 
     let (top_buf, tw, th) = &pyramid[0];
+    let top_ref: &[Vec3] = top_buf;
+    let tw_u = *tw;
+    let th_u = *th;
     let scale = strength * 0.45;
-    for y in 0..h {
-        let fy = (y as f32 + 0.5) * (*th as f32) / (h as f32) - 0.5;
-        let row = y * w;
-        for x in 0..w {
-            let fx = (x as f32 + 0.5) * (*tw as f32) / (w as f32) - 0.5;
-            let glow = sample_hdr_bilinear(top_buf, *tw, *th, fx, fy);
-            hdr[row + x] = hdr[row + x].add(glow.scale(scale));
+    let sx_ratio = (tw_u as f32) / (w as f32);
+    let sy_ratio = (th_u as f32) / (h as f32);
+    crate::darkroom::par_for_rows(hdr, w, 64, |y, dst_row| {
+        let fy = (y as f32 + 0.5) * sy_ratio - 0.5;
+        for (x, pix) in dst_row.iter_mut().enumerate() {
+            let fx = (x as f32 + 0.5) * sx_ratio - 0.5;
+            let glow = sample_hdr_bilinear(top_ref, tw_u, th_u, fx, fy);
+            *pix = pix.add(glow.scale(scale));
         }
-    }
+    });
 }
 
 /// Radial RGB lens chromatic aberration (`amount_px` edge shift in pixels).
@@ -594,8 +667,12 @@ pub fn apply_tone_mapping(c: Vec3, mode: ToneMapping3D) -> Vec3 {
             };
             let curved = Vec3::new(encode(inset.x), encode(inset.y), encode(inset.z));
             let outset = mul_mat3_vec3(&AGX_OUTSET_MATRIX, curved).clamp01();
-            // Convert AgX display-encoded sRGB curve back into linear so downstream sRGB encode is exact
-            Vec3::new(outset.x.powf(2.2), outset.y.powf(2.2), outset.z.powf(2.2))
+            // LUT-accelerated display-encoded AgX -> linear (zero per-subpixel `powf(2.2)` calls!)
+            Vec3::new(
+                crate::darkroom::pow22_fast(outset.x),
+                crate::darkroom::pow22_fast(outset.y),
+                crate::darkroom::pow22_fast(outset.z),
+            )
         }
     }
 }
@@ -674,8 +751,12 @@ pub fn tonemap_and_downsample_rgba8(
     let inv = 1.0 / ((eff_ssaa * eff_ssaa) as f32);
     let mut out = vec![0u8; width * height * 4];
     let grain = film_grain.clamp(0.0, 0.25);
+    let inv_w = 1.0 / width.max(1) as f32;
+    let inv_h = 1.0 / height.max(1) as f32;
 
-    for y in 0..height {
+    crate::darkroom::par_for_rows(&mut out, width * 4, 64, |y, dst_row| {
+        let ny = (y as f32 * inv_h) * 2.0 - 1.0;
+        let ny2 = ny * ny;
         for x in 0..width {
             let mut sum_rgb = Vec3::ZERO;
             let mut sum_a = 0.0_f32;
@@ -691,12 +772,10 @@ pub fn tonemap_and_downsample_rgba8(
             let mut rgb = sum_rgb.scale(inv);
             let a = (sum_a * inv).clamp(0.0, 1.0);
             if vignette > 1e-4 && !transparent_bg {
-                let nx = (x as f32 / width.max(1) as f32) * 2.0 - 1.0;
-                let ny = (y as f32 / height.max(1) as f32) * 2.0 - 1.0;
-                let dist2 = (nx * nx + ny * ny) * 0.5;
+                let nx = (x as f32 * inv_w) * 2.0 - 1.0;
+                let dist2 = (nx * nx + ny2) * 0.5;
                 rgb = rgb.scale((1.0 - vignette * dist2).clamp(0.35, 1.0));
             }
-            // Interleaved Gradient Noise triangular dithering (kills 8-bit dark studio gradient banding!)
             let ign = interleaved_gradient_noise(x, y);
             let dither = (ign - 0.5) / 255.0;
             if grain > 1e-4 {
@@ -704,13 +783,13 @@ pub fn tonemap_and_downsample_rgba8(
                 let g_off = (ign * 2.0 - 1.0) * grain * 0.22 * luma_w.clamp(0.2, 1.0);
                 rgb = rgb.add(Vec3::splat(g_off));
             }
-            let o = (y * width + x) * 4;
-            out[o] = linear_to_srgb_u8((rgb.x + dither).clamp(0.0, 1.0));
-            out[o + 1] = linear_to_srgb_u8((rgb.y + dither).clamp(0.0, 1.0));
-            out[o + 2] = linear_to_srgb_u8((rgb.z + dither).clamp(0.0, 1.0));
-            out[o + 3] = (a * 255.0).round().clamp(0.0, 255.0) as u8;
+            let o = x * 4;
+            dst_row[o] = linear_to_srgb_u8((rgb.x + dither).clamp(0.0, 1.0));
+            dst_row[o + 1] = linear_to_srgb_u8((rgb.y + dither).clamp(0.0, 1.0));
+            dst_row[o + 2] = linear_to_srgb_u8((rgb.z + dither).clamp(0.0, 1.0));
+            dst_row[o + 3] = (a * 255.0).round().clamp(0.0, 255.0) as u8;
         }
-    }
+    });
 
     if apply_fxaa && eff_ssaa == 1 {
         apply_fxaa_rgba8(&mut out, width, height);

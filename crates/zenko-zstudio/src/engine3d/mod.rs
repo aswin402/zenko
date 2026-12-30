@@ -44,9 +44,11 @@ pub use cad_ops::{
     SemanticSelector3D, apply_mesh_ops, build_iso_thread_mesh, build_loft_mesh,
     build_nurbs_tube_mesh, build_sweep_mesh, select_edges, select_faces,
 };
+pub use constants::MAX_3D_FUSED_OUTPUTS;
 pub use csg_exact::{boolean_batch_subtract_exact, boolean_csg_exact, simplify_coplanar_poly};
 pub use dsl::{CompiledDsl3D, compile_zstudio_dsl};
 pub use environment::{DfgLut, Environment3DSpec, EnvironmentPreset3D, EquirectHdr};
+pub use geometry::{SHOWCASE_PRIMITIVES, resolve_showcase_primitive};
 pub use invariants::{
     AssemblyContactKind, AssemblyLintReport, MeshInvariants, PairClearanceReport,
     PartFeatureReport, SectionSliceReport, SymmetryReport, WallThicknessStats,
@@ -1647,7 +1649,7 @@ fn combine_separate_orm_maps(
             let uv = Vec2::new(u, v);
             let ao = ao_map.map_or(1.0, |m| m.sample_bilinear(uv)[0]);
             let r = rough_map.map_or(1.0, |m| m.sample_bilinear(uv)[0]);
-            let me = metal_map.map_or(0.0, |m| m.sample_bilinear(uv)[0]);
+            let me = metal_map.map_or(1.0, |m| m.sample_bilinear(uv)[0]);
             pixels.push([ao.clamp(0.0, 1.0), r.clamp(0.04, 1.0), me.clamp(0.0, 1.0), 1.0]);
         }
     }
@@ -1878,6 +1880,7 @@ pub(crate) fn flatten_object_aabb_t0(obj: &Object3D) -> Option<(Vec3, Vec3)> {
         theme,
         0,
         "aabb_probe",
+        true,
         &mut meshes,
         &mut tv,
         &mut tt,
@@ -1941,6 +1944,7 @@ fn flatten_scene3d(
             theme,
             0,
             &format!("obj_{idx}"),
+            false,
             &mut meshes,
             &mut total_verts,
             &mut total_tris,
@@ -2168,6 +2172,7 @@ fn flatten_object_recursive(
     theme: &DocumentTheme,
     depth: usize,
     fallback_name: &str,
+    skip_materials: bool,
     out_meshes: &mut Vec<WorldMesh>,
     total_verts: &mut usize,
     total_tris: &mut usize,
@@ -2257,7 +2262,11 @@ fn flatten_object_recursive(
         instances.push((parent_xform.mul(base_local), None));
     }
 
-    let mut mat = resolve_material(&obj.material, theme);
+    let mut mat = if skip_materials {
+        resolve_material(&Material3D::default(), theme)
+    } else {
+        resolve_material(&obj.material, theme)
+    };
     if let Some(mov) = mixer.materials.get(node_name) {
         if let Some(op) = mov.opacity {
             mat.opacity = op;
@@ -2326,7 +2335,8 @@ fn flatten_object_recursive(
                 let dist = cam_eye_hint.sub(world_center).length();
                 built = apply_lod_if_needed(built, dist, &obj.lod_levels);
             }
-            if let Some(ref stack) = obj.texture_stack
+            if !skip_materials
+                && let Some(ref stack) = obj.texture_stack
                 && !stack.layers.is_empty()
                 && let Ok((baked_set, eff_mesh)) = compose_texture_stack(&built, None, None, stack)
             {
@@ -2440,6 +2450,7 @@ fn flatten_object_recursive(
                 theme,
                 depth + 1,
                 &format!("{node_name}_c{c_idx}"),
+                skip_materials,
                 out_meshes,
                 total_verts,
                 total_tris,

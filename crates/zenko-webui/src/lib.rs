@@ -1904,7 +1904,7 @@ mod tests {
                 .get("primitives")
                 .and_then(|v| v.as_array())
                 .map(|a| a.len()),
-            Some(4),
+            Some(zenko_zstudio::SHOWCASE_PRIMITIVES.len()),
             "GET /api/zstudio/material/presets must expose showcase primitives"
         );
         assert_eq!(

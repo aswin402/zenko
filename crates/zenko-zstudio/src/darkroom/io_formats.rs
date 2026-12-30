@@ -46,6 +46,8 @@ fn decode_png_linear_f32(bytes: &[u8]) -> ZStudioResult<LinearImageF32> {
     let mut reader = decoder
         .read_info()
         .map_err(|e| ZStudioError::render(format!("PNG decode error: {e}")))?;
+    let header_info = reader.info();
+    validate_darkroom_dims(header_info.width, header_info.height)?;
     let Some(buf_size) = reader.output_buffer_size() else {
         return Err(ZStudioError::render("PNG output buffer size overflow"));
     };
@@ -562,6 +564,11 @@ pub fn decode_tiff_linear_f32(bytes: &[u8]) -> ZStudioResult<LinearImageF32> {
     }
 
     let mut raw = Vec::new();
+    let max_raw_bytes = (width as u64)
+        .saturating_mul(height as u64)
+        .saturating_mul(spp as u64)
+        .saturating_mul(((bps / 8) as u64).max(1))
+        .saturating_add(4096);
     for (&off, &len) in strip_offsets.iter().zip(strip_counts.iter()) {
         let start = off as usize;
         let end = start.saturating_add(len as usize);
@@ -569,11 +576,20 @@ pub fn decode_tiff_linear_f32(bytes: &[u8]) -> ZStudioResult<LinearImageF32> {
             .get(start..end)
             .ok_or_else(|| ZStudioError::render("TIFF strip out of bounds"))?;
         match compression {
-            1 => raw.extend_from_slice(slice),
+            1 => {
+                if (raw.len() as u64).saturating_add(slice.len() as u64) > max_raw_bytes {
+                    return Err(ZStudioError::render("TIFF uncompressed payload exceeds image bounds"));
+                }
+                raw.extend_from_slice(slice);
+            }
             8 | 32946 => {
-                let mut dec = ZlibDecoder::new(slice);
+                let remaining = max_raw_bytes.saturating_sub(raw.len() as u64);
+                let mut dec = ZlibDecoder::new(slice).take(remaining.saturating_add(1));
                 dec.read_to_end(&mut raw)
                     .map_err(|e| ZStudioError::render(format!("TIFF deflate decode error: {e}")))?;
+                if (raw.len() as u64) > max_raw_bytes {
+                    return Err(ZStudioError::render("TIFF deflate payload exceeded image bounds"));
+                }
             }
             other => {
                 return Err(ZStudioError::render(format!(

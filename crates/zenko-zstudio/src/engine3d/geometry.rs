@@ -97,6 +97,73 @@ impl RawMesh {
     }
 }
 
+/// Centralized declarative studio showcase primitive descriptors (shared across CLI tools and WebUI).
+pub const SHOWCASE_PRIMITIVES: &[(&str, &str)] = &[
+    ("material_ball", "Material Ball"),
+    ("rounded_cube", "Rounded Cube"),
+    ("cloth_drape", "Cloth Drape"),
+    ("sphere", "Studio Sphere"),
+    ("torus", "Studio Torus"),
+    ("box", "Beveled Box"),
+];
+
+/// Resolves a showcase primitive slug to its canonical slug and watertight bake-ready `Primitive3D`.
+pub fn resolve_showcase_primitive(name: Option<&str>) -> (&'static str, Primitive3D) {
+    let key = name
+        .map(|s| s.trim().to_ascii_lowercase().replace('-', "_"))
+        .unwrap_or_default();
+    match key.as_str() {
+        "rounded_cube" | "round_box" => (
+            "rounded_cube",
+            Primitive3D::RoundedCube {
+                size: [1.5, 1.5, 1.5],
+                radius: 0.18,
+                segments: 8,
+            },
+        ),
+        "cloth_drape" | "cloth" => (
+            "cloth_drape",
+            Primitive3D::ClothDrape {
+                width: 2.0,
+                depth: 2.0,
+                subdivisions: 36,
+                folds: 9,
+            },
+        ),
+        "sphere" => (
+            "sphere",
+            Primitive3D::Sphere {
+                radius: 0.95,
+                segments: 48,
+                rings: 32,
+            },
+        ),
+        "torus" => (
+            "torus",
+            Primitive3D::Torus {
+                major_radius: 0.85,
+                minor_radius: 0.30,
+                radial_segments: 40,
+                tubular_segments: 24,
+            },
+        ),
+        "box" | "cube" => (
+            "box",
+            Primitive3D::Box {
+                size: [1.5, 1.5, 1.5],
+                bevel: 0.12,
+            },
+        ),
+        _ => (
+            "material_ball",
+            Primitive3D::MaterialBall {
+                radius: 1.0,
+                segments: 44,
+            },
+        ),
+    }
+}
+
 pub fn build_primitive_mesh(prim: &Primitive3D) -> RawMesh {
     match prim {
         Primitive3D::Box { size, bevel } => build_box_mesh(*size, *bevel),

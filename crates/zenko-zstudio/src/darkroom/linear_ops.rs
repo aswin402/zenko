@@ -573,12 +573,12 @@ pub fn gaussian_blur_linear_f32(img: &mut LinearImageF32, radius: f32) {
     }
 }
 
-fn box_blur_h_f32(src: &[[f32; 4]], dst: &mut [[f32; 4]], w: usize, h: usize, r: usize) {
+fn box_blur_h_f32(src: &[[f32; 4]], dst: &mut [[f32; 4]], w: usize, _h: usize, r: usize) {
     let inv_diam = 1.0 / ((r * 2 + 1) as f64);
-    for y in 0..h {
-        let row = y * w;
-        let first = src[row];
-        let last = src[row + w - 1];
+    crate::darkroom::par_for_rows(dst, w, 128, |y, dst_row| {
+        let srow = &src[y * w..(y + 1) * w];
+        let first = srow[0];
+        let last = srow[w - 1];
         let mut acc = [
             f64::from(first[0]) * (r as f64 + 1.0),
             f64::from(first[1]) * (r as f64 + 1.0),
@@ -586,66 +586,74 @@ fn box_blur_h_f32(src: &[[f32; 4]], dst: &mut [[f32; 4]], w: usize, h: usize, r:
             f64::from(first[3]) * (r as f64 + 1.0),
         ];
         for x in 1..=r {
-            let p = src[row + x.min(w - 1)];
+            let p = srow[x.min(w - 1)];
             for c in 0..4 {
                 acc[c] += f64::from(p[c]);
             }
         }
-        for x in 0..w {
-            dst[row + x] = [
+        for (x, slot) in dst_row.iter_mut().enumerate() {
+            *slot = [
                 (acc[0] * inv_diam) as f32,
                 (acc[1] * inv_diam) as f32,
                 (acc[2] * inv_diam) as f32,
                 (acc[3] * inv_diam) as f32,
             ];
-            let add_p = if x + r + 1 < w {
-                src[row + x + r + 1]
-            } else {
-                last
-            };
-            let sub_p = if x >= r { src[row + x - r] } else { first };
+            let add_p = if x + r + 1 < w { srow[x + r + 1] } else { last };
+            let sub_p = if x >= r { srow[x - r] } else { first };
             for c in 0..4 {
                 acc[c] += f64::from(add_p[c]) - f64::from(sub_p[c]);
             }
         }
-    }
+    });
 }
 
 fn box_blur_v_f32(src: &[[f32; 4]], dst: &mut [[f32; 4]], w: usize, h: usize, r: usize) {
     let inv_diam = 1.0 / ((r * 2 + 1) as f64);
-    for x in 0..w {
-        let first = src[x];
-        let last = src[(h - 1) * w + x];
-        let mut acc = [
-            f64::from(first[0]) * (r as f64 + 1.0),
-            f64::from(first[1]) * (r as f64 + 1.0),
-            f64::from(first[2]) * (r as f64 + 1.0),
-            f64::from(first[3]) * (r as f64 + 1.0),
-        ];
-        for y in 1..=r {
-            let p = src[y.min(h - 1) * w + x];
-            for c in 0..4 {
-                acc[c] += f64::from(p[c]);
+    crate::darkroom::par_for_row_bands(dst, w, 128, |y_start, band| {
+        let band_rows = band.len() / w;
+        if band_rows == 0 {
+            return;
+        }
+        let mut col_sum = vec![[0.0_f64; 4]; w];
+        for dy in -(r as isize)..=(r as isize) {
+            let cy = (y_start as isize + dy).clamp(0, (h - 1) as isize) as usize;
+            let srow = &src[cy * w..(cy + 1) * w];
+            for x in 0..w {
+                for c in 0..4 {
+                    col_sum[x][c] += f64::from(srow[x][c]);
+                }
             }
         }
-        for y in 0..h {
-            dst[y * w + x] = [
-                (acc[0] * inv_diam) as f32,
-                (acc[1] * inv_diam) as f32,
-                (acc[2] * inv_diam) as f32,
-                (acc[3] * inv_diam) as f32,
+        let first_dst = &mut band[0..w];
+        for x in 0..w {
+            first_dst[x] = [
+                (col_sum[x][0] * inv_diam) as f32,
+                (col_sum[x][1] * inv_diam) as f32,
+                (col_sum[x][2] * inv_diam) as f32,
+                (col_sum[x][3] * inv_diam) as f32,
             ];
-            let add_p = if y + r + 1 < h {
-                src[(y + r + 1) * w + x]
-            } else {
-                last
-            };
-            let sub_p = if y >= r { src[(y - r) * w + x] } else { first };
-            for c in 0..4 {
-                acc[c] += f64::from(add_p[c]) - f64::from(sub_p[c]);
+        }
+        for dy in 1..band_rows {
+            let y = y_start + dy;
+            let add_y = (y + r).min(h - 1);
+            let sub_y = y.saturating_sub(r + 1);
+            let add_row = &src[add_y * w..(add_y + 1) * w];
+            let sub_row = &src[sub_y * w..(sub_y + 1) * w];
+            let dst_row = &mut band[dy * w..(dy + 1) * w];
+            for x in 0..w {
+                let s = &mut col_sum[x];
+                for c in 0..4 {
+                    s[c] += f64::from(add_row[x][c]) - f64::from(sub_row[x][c]);
+                }
+                dst_row[x] = [
+                    (s[0] * inv_diam) as f32,
+                    (s[1] * inv_diam) as f32,
+                    (s[2] * inv_diam) as f32,
+                    (s[3] * inv_diam) as f32,
+                ];
             }
         }
-    }
+    });
 }
 
 pub fn unsharp_mask_linear_f32(
@@ -678,30 +686,33 @@ pub fn unsharp_mask_linear_f32(
 
 pub fn apply_vignette_linear_f32(img: &mut LinearImageF32, strength: f32, softness: f32) {
     let st = strength.clamp(0.0, 1.0);
+    if st <= 1e-4 {
+        return;
+    }
     let soft = softness.clamp(0.05, 1.0);
     let cx = img.width as f32 * 0.5;
     let cy = img.height as f32 * 0.5;
     let inv_rx = 1.0 / cx.max(1.0);
     let inv_ry = 1.0 / cy.max(1.0);
     let inner = (1.0 - soft).clamp(0.0, 0.95);
-    let denom = (1.42 - inner).max(0.05);
+    let inv_denom = 1.0 / (1.42 - inner).max(0.05);
+    let w = img.width as usize;
 
-    for y in 0..img.height {
+    crate::darkroom::par_for_rows(&mut img.pixels, w, 128, |y, row| {
         let ny = (y as f32 + 0.5 - cy) * inv_ry;
-        let row = (y as usize) * (img.width as usize);
-        for x in 0..img.width {
+        let ny2 = ny * ny;
+        for (x, p) in row.iter_mut().enumerate() {
             let nx = (x as f32 + 0.5 - cx) * inv_rx;
-            let d = nx.hypot(ny);
-            let t = ((d - inner) / denom).clamp(0.0, 1.0);
+            let d = (nx * nx + ny2).sqrt();
+            let t = ((d - inner) * inv_denom).clamp(0.0, 1.0);
             let smooth = t * t * (3.0 - 2.0 * t);
             let factor = (1.0 - st * smooth).max(0.0);
             let lin_factor = factor * factor;
-            let p = &mut img.pixels[row + (x as usize)];
             p[0] *= lin_factor;
             p[1] *= lin_factor;
             p[2] *= lin_factor;
         }
-    }
+    });
 }
 
 pub fn apply_film_grain_linear_f32(img: &mut LinearImageF32, amount: f32, seed: u64) {

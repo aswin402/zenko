@@ -424,7 +424,8 @@ pub fn compile_svg_dom_to_commands(
         color: Rgba8::from_rgb(theme.ink_primary),
         ..Default::default()
     };
-    let root_style = derive_style(svg_root, &base_style, &defs, theme);
+    let root_attrs = collect_effective_attrs(svg_root, &defs);
+    let root_style = derive_style_from_attrs(&root_attrs, &base_style, theme);
     for child in &svg_root.children {
         emit_dom_node(child, &root_style, &defs, theme, opacity, 0, out_cmds);
     }
@@ -760,13 +761,11 @@ fn collect_effective_attrs(node: &DomNode, defs: &SvgDefs<'_>) -> HashMap<String
     merged
 }
 
-fn derive_style(
-    node: &DomNode,
+fn derive_style_from_attrs(
+    attrs: &HashMap<String, String>,
     parent: &InheritedStyle,
-    defs: &SvgDefs<'_>,
     theme: &DocumentTheme,
 ) -> InheritedStyle {
-    let attrs = collect_effective_attrs(node, defs);
     let mut st = parent.clone();
 
     if let Some(c_str) = attrs.get("color")
@@ -834,6 +833,8 @@ fn derive_style(
     st
 }
 
+const MAX_SVG_EMITTED_CMDS: usize = 16_384;
+
 fn emit_dom_node(
     node: &DomNode,
     parent_style: &InheritedStyle,
@@ -843,7 +844,7 @@ fn emit_dom_node(
     depth: usize,
     out: &mut Vec<DrawCmd>,
 ) {
-    if depth >= MAX_SVG_DOM_DEPTH {
+    if depth >= MAX_SVG_DOM_DEPTH || out.len() >= MAX_SVG_EMITTED_CMDS {
         return;
     }
     match node.tag.as_str() {
@@ -863,7 +864,7 @@ fn emit_dom_node(
         return;
     }
 
-    let style = derive_style(node, parent_style, defs, theme);
+    let style = derive_style_from_attrs(&attrs, parent_style, theme);
     let node_op = attrs
         .get("opacity")
         .and_then(|s| s.parse::<f32>().ok())

@@ -13,7 +13,7 @@ use super::material_graph::{
 use super::math::{Vec2, Vec3, build_onb, srgb_u8_to_linear};
 use super::mesh_baker::{
     BakedMeshMaps, DilationMap, MAX_BAKE_DIM, MIN_BAKE_DIM, MeshBakeConfig, MeshBakeMapKind,
-    UvGBuffer, WeldedVertexGroups, bake_mesh_maps, build_across_seam_pairs, detect_uv_seams,
+    UvGBuffer, WeldedVertexGroups, build_across_seam_pairs, detect_uv_seams,
     pull_push_pad_plane,
 };
 use super::pbr_extra::Texture2D;
@@ -674,119 +674,170 @@ fn histogram_scan(val: f32, position: f32, contrast: f32) -> f32 {
     ((val - (center - range * 0.5)) / range).clamp(0.0, 1.0)
 }
 
-/// Samples a seamless `PlaneF32` at a 3D surface point using ANY of the 7 `ProjectionMode3D`s!
-#[inline]
-fn sample_plane_projected(
-    plane: &PlaneF32,
-    proj: ProjectionMode3D,
-    uv_xf: UvTransform2D,
-    uv: Vec2,
-    pos: Vec3,
-    nrm: Vec3,
-    aabb_center: Vec3,
-    aabb_extent: Vec3,
-) -> ([f32; 4], f32) {
-    match proj {
-        ProjectionMode3D::Uv => (plane.sample_bilinear_wrap(uv_xf.apply(uv).x, uv_xf.apply(uv).y), 1.0),
-        ProjectionMode3D::Triplanar {
-            scale,
-            sharpness,
-            offset,
-        } => {
-            let p = pos.sub(Vec3::from_array(offset)).scale(scale.max(0.05) * 0.5);
-            let sh = sharpness.clamp(1.0, 16.0);
-            let an = nrm.abs();
-            let wx = an.x.powf(sh);
-            let wy = an.y.powf(sh);
-            let wz = an.z.powf(sh);
-            let inv = 1.0 / (wx + wy + wz).max(1e-5);
-            let ux = uv_xf.apply(Vec2::new(p.z, p.y));
-            let uy = uv_xf.apply(Vec2::new(p.x, p.z));
-            let uz = uv_xf.apply(Vec2::new(p.x, p.y));
-            let cx = plane.sample_bilinear_wrap(ux.x, ux.y);
-            let cy = plane.sample_bilinear_wrap(uy.x, uy.y);
-            let cz = plane.sample_bilinear_wrap(uz.x, uz.y);
-            let mut out = [0.0_f32; 4];
-            for k in 0..4 {
-                out[k] = (cx[k] * wx + cy[k] * wy + cz[k] * wz) * inv;
+/// Pre-resolved surface projection sample plan so multi-channel `MaterialGraph` layers compute
+/// projected coordinates & triplanar blend weights ONCE per texel instead of 5 separate times!
+enum ProjectedSampleCoords {
+    Single { uv: Vec2, fade: f32 },
+    Triplanar { ux: Vec2, uy: Vec2, uz: Vec2, wx: f32, wy: f32, wz: f32 },
+}
+
+impl ProjectedSampleCoords {
+    #[inline]
+    fn compute(
+        proj: ProjectionMode3D,
+        uv_xf: UvTransform2D,
+        uv: Vec2,
+        pos: Vec3,
+        nrm: Vec3,
+        aabb_center: Vec3,
+        aabb_extent: Vec3,
+    ) -> Self {
+        match proj {
+            ProjectionMode3D::Uv => Self::Single {
+                uv: uv_xf.apply(uv),
+                fade: 1.0,
+            },
+            ProjectionMode3D::Triplanar {
+                scale,
+                sharpness,
+                offset,
+            } => {
+                let p = pos.sub(Vec3::from_array(offset)).scale(scale.max(0.05) * 0.5);
+                let sh = sharpness.clamp(1.0, 16.0);
+                let an = nrm.abs();
+                let wx = an.x.powf(sh);
+                let wy = an.y.powf(sh);
+                let wz = an.z.powf(sh);
+                let inv = 1.0 / (wx + wy + wz).max(1e-5);
+                Self::Triplanar {
+                    ux: uv_xf.apply(Vec2::new(p.z, p.y)),
+                    uy: uv_xf.apply(Vec2::new(p.x, p.z)),
+                    uz: uv_xf.apply(Vec2::new(p.x, p.y)),
+                    wx: wx * inv,
+                    wy: wy * inv,
+                    wz: wz * inv,
+                }
             }
-            (out, 1.0)
+            ProjectionMode3D::Planar {
+                origin,
+                direction,
+                up,
+                size,
+                backface_fade,
+            } => {
+                let fwd = Vec3::from_array(direction).normalize();
+                let up_raw = Vec3::from_array(up);
+                let right_raw = fwd.cross(up_raw);
+                let (right, up_v) = if right_raw.len_sq() > 1e-6 {
+                    let r = right_raw.normalize();
+                    (r, r.cross(fwd).normalize())
+                } else {
+                    build_onb(fwd)
+                };
+                let rel = pos.sub(Vec3::from_array(origin));
+                let u = rel.dot(right) / size[0].abs().max(1e-4) + 0.5;
+                let v = rel.dot(up_v) / size[1].abs().max(1e-4) + 0.5;
+                let facing = nrm.dot(fwd.scale(-1.0)).max(nrm.dot(fwd));
+                let fade = if backface_fade > 1e-4 {
+                    ((facing - 0.1) / backface_fade.max(0.05)).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                Self::Single {
+                    uv: uv_xf.apply(Vec2::new(u, v)),
+                    fade,
+                }
+            }
+            ProjectionMode3D::Cylindrical {
+                axis,
+                scale_u,
+                scale_v,
+            } => {
+                let rel = pos.sub(aabb_center);
+                let (a, b, h, span) = match axis {
+                    0 => (rel.y, rel.z, rel.x, aabb_extent.x.max(1e-4)),
+                    2 => (rel.x, rel.y, rel.z, aabb_extent.z.max(1e-4)),
+                    _ => (rel.x, rel.z, rel.y, aabb_extent.y.max(1e-4)),
+                };
+                let u = (b.atan2(a) / TAU + 0.5) * scale_u.max(0.05);
+                let v = (h / span + 0.5) * scale_v.max(0.05);
+                Self::Single {
+                    uv: uv_xf.apply(Vec2::new(u, v)),
+                    fade: 1.0,
+                }
+            }
+            ProjectionMode3D::Spherical { scale_u, scale_v } => {
+                let d = pos.sub(aabb_center).normalize();
+                let u = (d.z.atan2(d.x) / TAU + 0.5) * scale_u.max(0.05);
+                let v = (d.y.clamp(-1.0, 1.0).acos() / PI) * scale_v.max(0.05);
+                Self::Single {
+                    uv: uv_xf.apply(Vec2::new(u, v)),
+                    fade: 1.0,
+                }
+            }
+            ProjectionMode3D::Box6 { scale, offset } => {
+                let p = pos.sub(Vec3::from_array(offset)).scale(scale.max(0.05) * 0.5);
+                let an = nrm.abs();
+                let proj_uv = if an.x >= an.y && an.x >= an.z {
+                    Vec2::new(p.z * nrm.x.signum(), p.y)
+                } else if an.y >= an.x && an.y >= an.z {
+                    Vec2::new(p.x, p.z * nrm.y.signum())
+                } else {
+                    Vec2::new(p.x * nrm.z.signum(), p.y)
+                };
+                Self::Single {
+                    uv: uv_xf.apply(proj_uv),
+                    fade: 1.0,
+                }
+            }
+            ProjectionMode3D::Warp {
+                scale,
+                warp_strength,
+                warp_freq,
+                seed,
+            } => {
+                let wp = pos.scale(warp_freq.max(0.1));
+                let dx = (fbm3(seed, wp) - 0.5) * warp_strength;
+                let dy =
+                    (fbm3(seed.wrapping_add(97), wp.add(Vec3::splat(7.3))) - 0.5) * warp_strength;
+                Self::Single {
+                    uv: uv_xf.apply(Vec2::new(uv.x * scale + dx, uv.y * scale + dy)),
+                    fade: 1.0,
+                }
+            }
         }
-        ProjectionMode3D::Planar {
-            origin,
-            direction,
-            up,
-            size,
-            backface_fade,
-        } => {
-            let fwd = Vec3::from_array(direction).normalize();
-            let up_raw = Vec3::from_array(up);
-            let right_raw = fwd.cross(up_raw);
-            let (right, up_v) = if right_raw.len_sq() > 1e-6 {
-                let r = right_raw.normalize();
-                (r, r.cross(fwd).normalize())
-            } else {
-                build_onb(fwd)
-            };
-            let rel = pos.sub(Vec3::from_array(origin));
-            let u = rel.dot(right) / size[0].abs().max(1e-4) + 0.5;
-            let v = rel.dot(up_v) / size[1].abs().max(1e-4) + 0.5;
-            let facing = nrm.dot(fwd.scale(-1.0)).max(nrm.dot(fwd));
-            let fade = if backface_fade > 1e-4 {
-                ((facing - 0.1) / backface_fade.max(0.05)).clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
-            let xuv = uv_xf.apply(Vec2::new(u, v));
-            (plane.sample_bilinear_wrap(xuv.x, xuv.y), fade)
+    }
+
+    #[inline]
+    fn fade(&self) -> f32 {
+        match *self {
+            Self::Single { fade, .. } => fade,
+            Self::Triplanar { .. } => 1.0,
         }
-        ProjectionMode3D::Cylindrical {
-            axis,
-            scale_u,
-            scale_v,
-        } => {
-            let rel = pos.sub(aabb_center);
-            let (a, b, h, span) = match axis {
-                0 => (rel.y, rel.z, rel.x, aabb_extent.x.max(1e-4)),
-                2 => (rel.x, rel.y, rel.z, aabb_extent.z.max(1e-4)),
-                _ => (rel.x, rel.z, rel.y, aabb_extent.y.max(1e-4)),
-            };
-            let u = (b.atan2(a) / TAU + 0.5) * scale_u.max(0.05);
-            let v = (h / span + 0.5) * scale_v.max(0.05);
-            let xuv = uv_xf.apply(Vec2::new(u, v));
-            (plane.sample_bilinear_wrap(xuv.x, xuv.y), 1.0)
-        }
-        ProjectionMode3D::Spherical { scale_u, scale_v } => {
-            let d = pos.sub(aabb_center).normalize();
-            let u = (d.z.atan2(d.x) / TAU + 0.5) * scale_u.max(0.05);
-            let v = (d.y.clamp(-1.0, 1.0).acos() / PI) * scale_v.max(0.05);
-            let xuv = uv_xf.apply(Vec2::new(u, v));
-            (plane.sample_bilinear_wrap(xuv.x, xuv.y), 1.0)
-        }
-        ProjectionMode3D::Box6 { scale, offset } => {
-            let p = pos.sub(Vec3::from_array(offset)).scale(scale.max(0.05) * 0.5);
-            let an = nrm.abs();
-            let proj_uv = if an.x >= an.y && an.x >= an.z {
-                Vec2::new(p.z * nrm.x.signum(), p.y)
-            } else if an.y >= an.x && an.y >= an.z {
-                Vec2::new(p.x, p.z * nrm.y.signum())
-            } else {
-                Vec2::new(p.x * nrm.z.signum(), p.y)
-            };
-            let xuv = uv_xf.apply(proj_uv);
-            (plane.sample_bilinear_wrap(xuv.x, xuv.y), 1.0)
-        }
-        ProjectionMode3D::Warp {
-            scale,
-            warp_strength,
-            warp_freq,
-            seed,
-        } => {
-            let wp = pos.scale(warp_freq.max(0.1));
-            let dx = (fbm3(seed, wp) - 0.5) * warp_strength;
-            let dy = (fbm3(seed.wrapping_add(97), wp.add(Vec3::splat(7.3))) - 0.5) * warp_strength;
-            let xuv = uv_xf.apply(Vec2::new(uv.x * scale + dx, uv.y * scale + dy));
-            (plane.sample_bilinear_wrap(xuv.x, xuv.y), 1.0)
+    }
+
+    #[inline]
+    fn sample(&self, plane: &PlaneF32) -> [f32; 4] {
+        match *self {
+            Self::Single { uv, .. } => plane.sample_bilinear_wrap(uv.x, uv.y),
+            Self::Triplanar {
+                ux,
+                uy,
+                uz,
+                wx,
+                wy,
+                wz,
+            } => {
+                let cx = plane.sample_bilinear_wrap(ux.x, ux.y);
+                let cy = plane.sample_bilinear_wrap(uy.x, uy.y);
+                let cz = plane.sample_bilinear_wrap(uz.x, uz.y);
+                [
+                    cx[0] * wx + cy[0] * wy + cz[0] * wz,
+                    cx[1] * wx + cy[1] * wy + cz[1] * wz,
+                    cx[2] * wx + cy[2] * wy + cz[2] * wz,
+                    cx[3] * wx + cy[3] * wy + cz[3] * wz,
+                ]
+            }
         }
     }
 }
@@ -836,7 +887,8 @@ impl CurvaturePyramid {
     }
 }
 
-/// Evaluates UV-space uphill DDA dripping rust streaks along the 3D gravity axis (`axis`: 0/1/2)!
+/// Evaluates UV-space uphill DDA dripping rust streaks along the 3D gravity axis (`axis`: 0/1/2)
+/// with precomputed step-fade LUT (zero inner-loop `powf`) and bounded row parallelism!
 fn eval_dripping_rust_mask(
     gbuf: &UvGBuffer,
     ao_plane: &PlaneF32,
@@ -852,96 +904,102 @@ fn eval_dripping_rust_mask(
     let n = w * h;
     let ax = usize::from(axis.min(2));
     let lo_ax = gbuf.aabb_min.axis(ax);
-    let span_ax = (gbuf.aabb_max.axis(ax) - lo_ax).max(1e-5);
+    let inv_span_ax = 1.0 / (gbuf.aabb_max.axis(ax) - lo_ax).max(1e-5);
 
-    // 1. Seed rust inside occluded crevices + 3D grunge breakup
+    // 1. Seed rust inside occluded crevices + 3D grunge breakup (parallel per row)
     let mut field = vec![0.0_f32; n];
-    for idx in 0..n {
-        if !gbuf.valid[idx] {
-            continue;
+    crate::darkroom::par_for_rows(&mut field, w, 64, |y, dst_row| {
+        let row = y * w;
+        for (x, slot) in dst_row.iter_mut().enumerate() {
+            let idx = row + x;
+            if !gbuf.valid[idx] {
+                continue;
+            }
+            let occ = ao_plane.pixels[idx][0];
+            let base = RUST_FLOOR + RUST_GAIN * (RUST_OCCLUSION - occ).max(0.0).powf(RUST_POWER);
+            let gr = (fbm3(seed, gbuf.pos[idx].scale(4.5)) - 0.5) * 0.38;
+            *slot = (base + gr).clamp(0.0, 1.5);
         }
-        let occ = ao_plane.pixels[idx][0];
-        let base = RUST_FLOOR + RUST_GAIN * (RUST_OCCLUSION - occ).max(0.0).powf(RUST_POWER);
-        let gr = (fbm3(seed, gbuf.pos[idx].scale(4.5)) - 0.5) * 0.38;
-        field[idx] = (base + gr).clamp(0.0, 1.5);
-    }
+    });
 
     let blur_sig = (w.max(h) as f32 / 2048.0 * 14.0).clamp(0.6, 8.0);
     let spread_field = gaussian_blur_plane_f32(&field, w, h, blur_sig);
 
-    // 2. Compute world-height coordinate per texel & trace uphill along UV gradient of world `axis`!
+    // 2. Precompute per-step fade LUT & trace uphill along UV gradient of world `axis` in parallel!
     let samples = drips_samples.clamp(4, 32) as usize;
     let reach = drips_intensity.clamp(0.0, 2.0) * DRIP_LENGTH_2K * (w.max(h) as f32 / 2048.0);
-    let mut dripped = spread_field.clone();
+    let mut fade_lut = [0.0_f32; 33];
+    for (s, slot) in fade_lut.iter_mut().enumerate().take(samples + 1).skip(1) {
+        let frac = s as f32 / samples as f32;
+        *slot = (1.0 - DRIP_FADE * frac.powf(DRIP_FADE_POWER)).max(0.0);
+    }
 
-    if reach > 0.5 {
-        for y in 0..h {
-            for x in 0..w {
-                let idx = y * w + x;
-                if !gbuf.valid[idx] {
-                    continue;
-                }
-                let h_c = (gbuf.pos[idx].axis(ax) - lo_ax) / span_ax;
+    let mut out = vec![0.0_f32; n];
+    let spread_ref: &[f32] = &spread_field;
+    let inv_samples = reach / samples as f32;
+    let wi = w as i32;
+    let hi = h as i32;
+    crate::darkroom::par_for_rows(&mut out, w, 64, |y, dst_row| {
+        let row = y * w;
+        for (x, slot) in dst_row.iter_mut().enumerate() {
+            let idx = row + x;
+            if !gbuf.valid[idx] {
+                continue;
+            }
+            let mut best = spread_ref[idx];
+            if reach > 0.5 {
+                let h_c = (gbuf.pos[idx].axis(ax) - lo_ax) * inv_span_ax;
                 let h_l = if x > 0 && gbuf.valid[idx - 1] {
-                    (gbuf.pos[idx - 1].axis(ax) - lo_ax) / span_ax
+                    (gbuf.pos[idx - 1].axis(ax) - lo_ax) * inv_span_ax
                 } else {
                     h_c
                 };
                 let h_r = if x + 1 < w && gbuf.valid[idx + 1] {
-                    (gbuf.pos[idx + 1].axis(ax) - lo_ax) / span_ax
+                    (gbuf.pos[idx + 1].axis(ax) - lo_ax) * inv_span_ax
                 } else {
                     h_c
                 };
                 let h_u = if y > 0 && gbuf.valid[idx - w] {
-                    (gbuf.pos[idx - w].axis(ax) - lo_ax) / span_ax
+                    (gbuf.pos[idx - w].axis(ax) - lo_ax) * inv_span_ax
                 } else {
                     h_c
                 };
                 let h_d = if y + 1 < h && gbuf.valid[idx + w] {
-                    (gbuf.pos[idx + w].axis(ax) - lo_ax) / span_ax
+                    (gbuf.pos[idx + w].axis(ax) - lo_ax) * inv_span_ax
                 } else {
                     h_c
                 };
                 let dx = h_r - h_l;
                 let dy = h_d - h_u;
-                let glen = dx.hypot(dy);
-                if glen <= 1e-6 {
-                    continue;
-                }
-                let ux = dx / glen;
-                let uy = dy / glen;
-
-                let mut best = spread_field[idx];
-                for s in 1..=samples {
-                    let frac = s as f32 / samples as f32;
-                    let sx = (x as f32 + ux * reach * frac).round() as i32;
-                    let sy = (y as f32 + uy * reach * frac).round() as i32;
-                    if sx < 0 || sx >= w as i32 || sy < 0 || sy >= h as i32 {
-                        break;
+                let glen2 = dx * dx + dy * dy;
+                if glen2 > 1e-12 {
+                    let inv_g = glen2.sqrt().recip() * inv_samples;
+                    let step_x = dx * inv_g;
+                    let step_y = dy * inv_g;
+                    let xf = x as f32;
+                    let yf = y as f32;
+                    for s in 1..=samples {
+                        let sf = s as f32;
+                        let sx = (xf + step_x * sf).round() as i32;
+                        let sy = (yf + step_y * sf).round() as i32;
+                        if sx < 0 || sx >= wi || sy < 0 || sy >= hi {
+                            break;
+                        }
+                        let sidx = sy as usize * w + sx as usize;
+                        if !gbuf.valid[sidx] {
+                            break;
+                        }
+                        let candidate = spread_ref[sidx] * fade_lut[s];
+                        if candidate > best {
+                            best = candidate;
+                        }
                     }
-                    let sidx = sy as usize * w + sx as usize;
-                    if !gbuf.valid[sidx] {
-                        break;
-                    }
-                    let fade = (1.0 - DRIP_FADE * frac.powf(DRIP_FADE_POWER)).max(0.0);
-                    best = best.max(spread_field[sidx] * fade);
                 }
-                dripped[idx] = best;
             }
+            *slot = histogram_scan(best.clamp(0.0, 1.0), spreading, contrast);
         }
-    }
-
-    dripped
-        .into_iter()
-        .enumerate()
-        .map(|(i, v)| {
-            if gbuf.valid[i] {
-                histogram_scan(v.clamp(0.0, 1.0), spreading, contrast)
-            } else {
-                0.0
-            }
-        })
-        .collect()
+    });
+    out
 }
 
 /// Computes exact Euclidean distance inward from UV island boundaries (with a 1px virtual border)
@@ -1008,6 +1066,34 @@ fn expand_symmetry_points(pt: Vec3, sym: SymmetryMode3D) -> Vec<Vec3> {
                     _ => Vec3::new(rel.x * co + rel.z * s, rel.y, -rel.x * s + rel.z * co),
                 };
                 out.push(c.add(rot));
+            }
+            out
+        }
+    }
+}
+
+/// Expands a 3D direction vector under Mirror/Radial symmetry (linear transform only; zero translation!).
+fn expand_symmetry_directions(dir: Vec3, sym: SymmetryMode3D) -> Vec<Vec3> {
+    match sym {
+        SymmetryMode3D::None => vec![dir],
+        SymmetryMode3D::Mirror { axis, .. } => {
+            let mut m = dir.to_array();
+            let ax = usize::from(axis.min(2));
+            m[ax] = -m[ax];
+            vec![dir, Vec3::from_array(m)]
+        }
+        SymmetryMode3D::Radial { axis, count, .. } => {
+            let n = usize::from(count.clamp(2, 16));
+            let mut out = Vec::with_capacity(n);
+            for k in 0..n {
+                let ang = (k as f32 / n as f32) * TAU;
+                let (s, co) = ang.sin_cos();
+                let rot = match axis {
+                    0 => Vec3::new(dir.x, dir.y * co - dir.z * s, dir.y * s + dir.z * co),
+                    2 => Vec3::new(dir.x * co - dir.y * s, dir.x * s + dir.y * co, dir.z),
+                    _ => Vec3::new(dir.x * co + dir.z * s, dir.y, -dir.x * s + dir.z * co),
+                };
+                out.push(rot);
             }
             out
         }
@@ -1084,12 +1170,43 @@ struct AnchorSnapshot {
 struct EvalContext<'a> {
     gbuf: &'a UvGBuffer,
     baked: &'a BakedMeshMaps,
-    curv_pyr: &'a CurvaturePyramid,
+    curv_pyr: Option<&'a CurvaturePyramid>,
     aabb_center: Vec3,
     aabb_extent: Vec3,
     mat_cache: MaterialCookCache,
     anchors: BTreeMap<String, AnchorSnapshot>,
     layer_counter: usize,
+}
+
+#[derive(Default)]
+struct StackBakeRequirements {
+    need_curvature: bool,
+    need_thickness: bool,
+    need_material_id: bool,
+}
+
+fn collect_stack_requirements(layers: &[TextureLayer3D], req: &mut StackBakeRequirements, depth: usize) {
+    if depth > MAX_TEXTURE_STACK_DEPTH {
+        return;
+    }
+    for layer in layers {
+        if !layer.visible || layer.opacity <= 1e-4 {
+            continue;
+        }
+        for m in &layer.masks {
+            match m {
+                SmartMaskOp::EdgeWear { .. } | SmartMaskOp::CavityDirt { .. } => {
+                    req.need_curvature = true;
+                }
+                SmartMaskOp::ThicknessMask { .. } => req.need_thickness = true,
+                SmartMaskOp::MaterialIdMask { .. } => req.need_material_id = true,
+                _ => {}
+            }
+        }
+        if let TextureLayerKind::Group { children } = &layer.kind {
+            collect_stack_requirements(children, req, depth + 1);
+        }
+    }
 }
 
 fn combine_mask_val(cur: f32, val: f32, mode: MaskCombineMode) -> f32 {
@@ -1134,22 +1251,38 @@ fn evaluate_smart_masks(
                 let sigma_2k = 4.6 * edges_smoothness.clamp(0.0, 2.0);
                 let g_amt = grunge_amount.clamp(0.0, 1.0);
                 let g_sc = grunge_scale.clamp(0.25, 32.0);
-                for idx in 0..n {
-                    if !ctx.gbuf.valid[idx] {
-                        acc[idx] = 0.0;
-                        continue;
+                let cutoff = -0.35 + 1.25 * ao_masking.clamp(0.0, 1.0);
+                let lvl = *level;
+                let cont = *contrast;
+                let sd = *seed;
+                let comb = *combine;
+                let gbuf = ctx.gbuf;
+                let cpyr = ctx.curv_pyr;
+                crate::darkroom::par_for_rows(&mut acc, w, 64, |y, row| {
+                    let base = y * w;
+                    for (x, slot) in row.iter_mut().enumerate() {
+                        let idx = base + x;
+                        if !gbuf.valid[idx] {
+                            *slot = 0.0;
+                            continue;
+                        }
+                        let (raw_c, blur_c) = cpyr.map_or((0.0, 0.0), |p| {
+                            (p.raw_dev[idx], p.sample_at_sigma_2k(idx, sigma_2k))
+                        });
+                        let edges = (0.5 * raw_c + 0.5 * blur_c).max(0.0) * 3.2;
+                        let occ = ao_plane.map_or(1.0, |p| p.pixels[idx][0]);
+                        let open = ((occ - cutoff) * (1.0 / 0.55) + 0.5).clamp(0.0, 1.0);
+                        let gr = if g_amt > 1e-4 {
+                            (fbm3(sd, gbuf.pos[idx].scale(g_sc)) - 0.5) * 2.0
+                        } else {
+                            0.0
+                        };
+                        let signal = (edges * open * (1.0 + 0.15 * g_amt) + 0.22 * g_amt * gr)
+                            .clamp(0.0, 1.0);
+                        let m = histogram_scan(signal, lvl, cont);
+                        *slot = combine_mask_val(*slot, m, comb);
                     }
-                    let raw_c = ctx.curv_pyr.raw_dev[idx];
-                    let blur_c = ctx.curv_pyr.sample_at_sigma_2k(idx, sigma_2k);
-                    let edges = (0.5 * raw_c + 0.5 * blur_c).max(0.0) * 3.2;
-                    let occ = ao_plane.map_or(1.0, |p| p.pixels[idx][0]);
-                    let cutoff = -0.35 + 1.25 * ao_masking.clamp(0.0, 1.0);
-                    let open = ((occ - cutoff) / 0.55 + 0.5).clamp(0.0, 1.0);
-                    let gr = (fbm3(*seed, ctx.gbuf.pos[idx].scale(g_sc)) - 0.5) * 2.0;
-                    let signal = (edges * open * (1.0 + 0.15 * g_amt) + 0.22 * g_amt * gr).clamp(0.0, 1.0);
-                    let m = histogram_scan(signal, *level, *contrast);
-                    acc[idx] = combine_mask_val(acc[idx], m, *combine);
-                }
+                });
             }
             SmartMaskOp::CavityDirt {
                 level,
@@ -1162,23 +1295,38 @@ fn evaluate_smart_masks(
             } => {
                 let g_amt = grunge_amount.clamp(0.0, 1.0);
                 let g_sc = grunge_scale.clamp(0.25, 32.0);
-                for idx in 0..n {
-                    if !ctx.gbuf.valid[idx] {
-                        acc[idx] = 0.0;
-                        continue;
+                let emask = edges_masking.clamp(0.0, 1.5) * 1.4;
+                let lvl = *level;
+                let cont = *contrast;
+                let sd = *seed;
+                let comb = *combine;
+                let gbuf = ctx.gbuf;
+                let cpyr = ctx.curv_pyr;
+                crate::darkroom::par_for_rows(&mut acc, w, 64, |y, row| {
+                    let base = y * w;
+                    for (x, slot) in row.iter_mut().enumerate() {
+                        let idx = base + x;
+                        if !gbuf.valid[idx] {
+                            *slot = 0.0;
+                            continue;
+                        }
+                        let occ = ao_plane.map_or(1.0, |p| p.pixels[idx][0]);
+                        let dev = cpyr.map_or(0.0, |p| p.sample_at_sigma_2k(idx, 1.49));
+                        let gr = if g_amt > 1e-4 {
+                            (fbm3(sd, gbuf.pos[idx].scale(g_sc)) - 0.5) * 2.0
+                        } else {
+                            0.0
+                        };
+                        let signal = (0.68 * (0.92 - occ).max(0.0)
+                            - emask * dev.max(0.0)
+                            + 0.75 * (-dev).max(0.0)
+                            + 0.22 * g_amt
+                            + 0.18 * g_amt * gr)
+                            .clamp(0.0, 1.0);
+                        let m = histogram_scan(signal, lvl, cont);
+                        *slot = combine_mask_val(*slot, m, comb);
                     }
-                    let occ = ao_plane.map_or(1.0, |p| p.pixels[idx][0]);
-                    let dev = ctx.curv_pyr.sample_at_sigma_2k(idx, 1.49);
-                    let gr = (fbm3(*seed, ctx.gbuf.pos[idx].scale(g_sc)) - 0.5) * 2.0;
-                    let signal = (0.68 * (0.92 - occ).max(0.0)
-                        - edges_masking.clamp(0.0, 1.5) * 1.4 * dev.max(0.0)
-                        + 0.75 * (-dev).max(0.0)
-                        + 0.22 * g_amt
-                        + 0.18 * g_amt * gr)
-                        .clamp(0.0, 1.0);
-                    let m = histogram_scan(signal, *level, *contrast);
-                    acc[idx] = combine_mask_val(acc[idx], m, *combine);
-                }
+                });
             }
             SmartMaskOp::TopDown {
                 direction,
@@ -1190,21 +1338,35 @@ fn evaluate_smart_masks(
                 combine,
             } => {
                 let dir = Vec3::from_array(*direction).normalize();
-                let soft = softness.clamp(0.01, 1.0);
-                let span_y = ctx.aabb_extent.y.max(1e-4);
-                for idx in 0..n {
-                    if !ctx.gbuf.valid[idx] {
-                        acc[idx] = 0.0;
-                        continue;
+                let inv_soft = 1.0 / softness.clamp(0.01, 1.0);
+                let inv_span_y = 1.0 / ctx.aabb_extent.y.max(1e-4);
+                let nb = noise_breakup.clamp(0.0, 1.0);
+                let thresh = threshold.clamp(0.0, 1.0);
+                let hb = *height_bias;
+                let sd = *seed;
+                let comb = *combine;
+                let gbuf = ctx.gbuf;
+                crate::darkroom::par_for_rows(&mut acc, w, 64, |y, row| {
+                    let base = y * w;
+                    for (x, slot) in row.iter_mut().enumerate() {
+                        let idx = base + x;
+                        if !gbuf.valid[idx] {
+                            *slot = 0.0;
+                            continue;
+                        }
+                        let align = gbuf.normal[idx].dot(dir) * 0.5 + 0.5;
+                        let h_rel = (gbuf.pos[idx].y - gbuf.aabb_min.y) * inv_span_y;
+                        let n_val = if nb > 1e-4 {
+                            (fbm3(sd, gbuf.pos[idx].scale(4.0)) - 0.5) * nb
+                        } else {
+                            0.0
+                        };
+                        let signal = align + hb * (h_rel - 0.5) + n_val;
+                        let t = ((signal - thresh) * inv_soft + 0.5).clamp(0.0, 1.0);
+                        let m = t * t * (3.0 - 2.0 * t);
+                        *slot = combine_mask_val(*slot, m, comb);
                     }
-                    let align = ctx.gbuf.normal[idx].dot(dir) * 0.5 + 0.5;
-                    let h_rel = (ctx.gbuf.pos[idx].y - ctx.gbuf.aabb_min.y) / span_y;
-                    let n_val = (fbm3(*seed, ctx.gbuf.pos[idx].scale(4.0)) - 0.5) * noise_breakup.clamp(0.0, 1.0);
-                    let signal = align + height_bias * (h_rel - 0.5) + n_val;
-                    let t = ((signal - threshold.clamp(0.0, 1.0)) / soft + 0.5).clamp(0.0, 1.0);
-                    let m = t * t * (3.0 - 2.0 * t);
-                    acc[idx] = combine_mask_val(acc[idx], m, *combine);
-                }
+                });
             }
             SmartMaskOp::DrippingRust {
                 spreading,
@@ -1321,15 +1483,24 @@ fn evaluate_smart_masks(
                 combine,
             } => {
                 let sc = scale.clamp(0.2, 64.0);
-                for idx in 0..n {
-                    if !ctx.gbuf.valid[idx] {
-                        acc[idx] = 0.0;
-                        continue;
+                let bal = *balance;
+                let cont = *contrast;
+                let sd = *seed;
+                let comb = *combine;
+                let gbuf = ctx.gbuf;
+                crate::darkroom::par_for_rows(&mut acc, w, 64, |y, row| {
+                    let base = y * w;
+                    for (x, slot) in row.iter_mut().enumerate() {
+                        let idx = base + x;
+                        if !gbuf.valid[idx] {
+                            *slot = 0.0;
+                            continue;
+                        }
+                        let v = fbm3(sd, gbuf.pos[idx].scale(sc));
+                        let m = histogram_scan(v, bal, cont);
+                        *slot = combine_mask_val(*slot, m, comb);
                     }
-                    let v = fbm3(*seed, ctx.gbuf.pos[idx].scale(sc));
-                    let m = histogram_scan(v, *balance, *contrast);
-                    acc[idx] = combine_mask_val(acc[idx], m, *combine);
-                }
+                });
             }
             SmartMaskOp::Levels {
                 in_low,
@@ -1464,9 +1635,19 @@ fn apply_layer_recursive(
             let blended = blend_rgb3(layer.blend_mode, buf.base_color[idx], child_buf.base_color[idx]);
             for k in 0..3 {
                 buf.base_color[idx][k] = buf.base_color[idx][k] * (1.0 - m) + blended[k] * m;
-                buf.normal[idx][k] = buf.normal[idx][k] * (1.0 - m) + child_buf.normal[idx][k] * m;
                 buf.emissive[idx][k] = buf.emissive[idx][k] * (1.0 - m) + child_buf.emissive[idx][k] * m;
             }
+            let rnm = combine_tangent_normals(
+                buf.normal[idx],
+                child_buf.normal[idx],
+                NormalCombineMode::Rnm,
+                1.0,
+            );
+            let nx = (buf.normal[idx][0] * (1.0 - m) + rnm[0] * m) * 2.0 - 1.0;
+            let ny = (buf.normal[idx][1] * (1.0 - m) + rnm[1] * m) * 2.0 - 1.0;
+            let nz = ((buf.normal[idx][2] * (1.0 - m) + rnm[2] * m) * 2.0 - 1.0).max(0.05);
+            let inv_l = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-6).recip();
+            buf.normal[idx] = [nx * inv_l * 0.5 + 0.5, ny * inv_l * 0.5 + 0.5, nz * inv_l * 0.5 + 0.5];
             buf.roughness[idx] = buf.roughness[idx] * (1.0 - m) + child_buf.roughness[idx] * m;
             buf.metallic[idx] = buf.metallic[idx] * (1.0 - m) + child_buf.metallic[idx] * m;
             buf.height[idx] = blend_height_channel(buf.height[idx], child_buf.height[idx], m, layer.height_blend);
@@ -1646,18 +1827,24 @@ fn apply_layer_recursive(
         TextureLayerKind::MaterialGraph { height_scale, .. } => {
             if let Some(ref baked_mat) = cooked_mat {
                 let h_sc = height_scale.clamp(0.0, 2.0);
+                let inv_w = 1.0 / wf;
+                let inv_h = 1.0 / hf;
                 for idx in 0..n {
                     if !ctx.gbuf.valid[idx] {
                         continue;
                     }
+                    let base_m = smart_mask[idx] * opacity;
+                    if base_m <= 1e-4 {
+                        continue;
+                    }
                     let x = idx % w;
                     let y = idx / w;
-                    let uv = Vec2::new((x as f32 + 0.5) / wf, (y as f32 + 0.5) / hf);
+                    let uv = Vec2::new((x as f32 + 0.5) * inv_w, (y as f32 + 0.5) * inv_h);
                     let pos = ctx.gbuf.pos[idx];
                     let nrm = ctx.gbuf.normal[idx];
 
-                    let (bc, fade) = sample_plane_projected(
-                        &baked_mat.base_color,
+                    // Compute projected UV / triplanar weights ONCE per texel instead of 5x!
+                    let coords = ProjectedSampleCoords::compute(
                         layer.projection,
                         layer.uv_transform,
                         uv,
@@ -1666,55 +1853,20 @@ fn apply_layer_recursive(
                         ctx.aabb_center,
                         ctx.aabb_extent,
                     );
-                    let (rg, _) = sample_plane_projected(
-                        &baked_mat.roughness,
-                        layer.projection,
-                        layer.uv_transform,
-                        uv,
-                        pos,
-                        nrm,
-                        ctx.aabb_center,
-                        ctx.aabb_extent,
-                    );
-                    let (mt, _) = sample_plane_projected(
-                        &baked_mat.metallic,
-                        layer.projection,
-                        layer.uv_transform,
-                        uv,
-                        pos,
-                        nrm,
-                        ctx.aabb_center,
-                        ctx.aabb_extent,
-                    );
-                    let (hg, _) = sample_plane_projected(
-                        &baked_mat.height,
-                        layer.projection,
-                        layer.uv_transform,
-                        uv,
-                        pos,
-                        nrm,
-                        ctx.aabb_center,
-                        ctx.aabb_extent,
-                    );
-                    let (nm, _) = sample_plane_projected(
-                        &baked_mat.normal,
-                        layer.projection,
-                        layer.uv_transform,
-                        uv,
-                        pos,
-                        nrm,
-                        ctx.aabb_center,
-                        ctx.aabb_extent,
-                    );
+                    let bc = coords.sample(&baked_mat.base_color);
+                    let hg = coords.sample(&baked_mat.height);
                     let hv = (0.5 + (hg[0] - 0.5) * h_sc).clamp(0.0, 1.0);
 
-                    let mut m = smart_mask[idx] * opacity * fade * bc[3];
+                    let mut m = base_m * coords.fade() * bc[3];
                     if let Some(hm) = layer.height_mask {
                         m *= eval_height_combination_mask(buf.height[idx], hv, hm);
                     }
                     if m <= 1e-4 {
                         continue;
                     }
+                    let rg = coords.sample(&baked_mat.roughness);
+                    let mt = coords.sample(&baked_mat.metallic);
+                    let nm = coords.sample(&baked_mat.normal);
                     let blended = blend_rgb3(layer.blend_mode, buf.base_color[idx], [bc[0], bc[1], bc[2]]);
                     for k in 0..3 {
                         buf.base_color[idx][k] = buf.base_color[idx][k] * (1.0 - m) + blended[k] * m;
@@ -1757,8 +1909,28 @@ fn apply_layer_recursive(
             let half_d = depth.abs().max(0.05) * 0.5;
 
             let orig_list = expand_symmetry_points(Vec3::from_array(*origin), *symmetry);
-            let dir_list = expand_symmetry_points(Vec3::from_array(*direction), *symmetry);
-            let up_list = expand_symmetry_points(Vec3::from_array(*up), *symmetry);
+            let dir_list = expand_symmetry_directions(Vec3::from_array(*direction), *symmetry);
+            let up_list = expand_symmetry_directions(Vec3::from_array(*up), *symmetry);
+            // Precompute orthonormal projector frames once per symmetry instance (instead of per texel!)
+            let frames: Vec<(Vec3, Vec3, Vec3, Vec3)> = (0..orig_list.len())
+                .map(|s_i| {
+                    let o_v = orig_list[s_i];
+                    let fwd = dir_list
+                        .get(s_i)
+                        .copied()
+                        .unwrap_or(Vec3::new(0.0, 0.0, 1.0))
+                        .normalize();
+                    let up_raw = up_list.get(s_i).copied().unwrap_or(Vec3::UP);
+                    let r_raw = fwd.cross(up_raw);
+                    let (right, up_v) = if r_raw.len_sq() > 1e-6 {
+                        let r = r_raw.normalize();
+                        (r, r.cross(fwd).normalize())
+                    } else {
+                        build_onb(fwd)
+                    };
+                    (o_v, fwd, right, up_v)
+                })
+                .collect();
 
             for idx in 0..n {
                 if !ctx.gbuf.valid[idx] {
@@ -1769,17 +1941,7 @@ fn apply_layer_recursive(
                 let mut best_alpha = 0.0_f32;
                 let mut best_rgb = rgb_tint;
 
-                for s_i in 0..orig_list.len() {
-                    let o_v = orig_list[s_i];
-                    let fwd = dir_list.get(s_i).copied().unwrap_or(Vec3::new(0.0, 0.0, 1.0)).normalize();
-                    let up_raw = up_list.get(s_i).copied().unwrap_or(Vec3::UP);
-                    let r_raw = fwd.cross(up_raw);
-                    let (right, up_v) = if r_raw.len_sq() > 1e-6 {
-                        let r = r_raw.normalize();
-                        (r, r.cross(fwd).normalize())
-                    } else {
-                        build_onb(fwd)
-                    };
+                for &(o_v, fwd, right, up_v) in &frames {
                     let rel = wp.sub(o_v);
                     let dz = rel.dot(fwd);
                     if dz.abs() > half_d {
@@ -1980,21 +2142,48 @@ pub fn compose_texture_stack(
     let dim = spec.size.clamp(MIN_BAKE_DIM, MAX_BAKE_DIM) as usize;
     let (gbuf, eff_mesh) = UvGBuffer::rasterize(mesh, dim, dim);
 
-    // Auto-bake required mesh maps if caller did not pass a pre-baked set of matching size!
+    // Build reusable 3D across-seam padding + 8-neighbor dilation ONCE and share with mesh baker!
+    let aabb_center = gbuf.aabb_min.add(gbuf.aabb_max).scale(0.5);
+    let aabb_extent = gbuf.aabb_max.sub(gbuf.aabb_min).max(Vec3::splat(1e-4));
+    let diag = aabb_extent.len_sq().sqrt().max(1e-4);
+    let groups = WeldedVertexGroups::build(&eff_mesh.vertices, (diag * 1e-4).max(1e-5));
+    let seams = detect_uv_seams(&eff_mesh, &groups);
+    let seam_pairs = build_across_seam_pairs(&seams, &gbuf.valid, dim, dim, 3);
+    let dilation = DilationMap::build(
+        &gbuf.valid,
+        dim,
+        dim,
+        if spec.padding_px == 0 {
+            None
+        } else {
+            Some(spec.padding_px)
+        },
+    );
+
+    // Inspect active layers once so we only bake maps & curvature pyramids actually required!
+    let mut req = StackBakeRequirements::default();
+    collect_stack_requirements(&spec.layers, &mut req, 0);
+
     let owned_bake: Option<BakedMeshMaps> = match pre_baked {
         Some(b) if b.width == dim && b.height == dim => None,
         _ => {
+            let mut needed_maps = vec![
+                MeshBakeMapKind::TangentNormal,
+                MeshBakeMapKind::AmbientOcclusion,
+            ];
+            if req.need_curvature {
+                needed_maps.push(MeshBakeMapKind::Curvature);
+            }
+            if req.need_thickness {
+                needed_maps.push(MeshBakeMapKind::Thickness);
+            }
+            if req.need_material_id {
+                needed_maps.push(MeshBakeMapKind::MaterialId);
+            }
             let bake_cfg = MeshBakeConfig {
                 width: dim as u32,
                 height: dim as u32,
-                maps: vec![
-                    MeshBakeMapKind::TangentNormal,
-                    MeshBakeMapKind::AmbientOcclusion,
-                    MeshBakeMapKind::Curvature,
-                    MeshBakeMapKind::Position,
-                    MeshBakeMapKind::Thickness,
-                    MeshBakeMapKind::MaterialId,
-                ],
+                maps: needed_maps,
                 ao_samples: 16,
                 thickness_samples: 12,
                 padding_px: spec.padding_px,
@@ -2002,7 +2191,16 @@ pub fn compose_texture_stack(
                 directx_y: false,
                 ..Default::default()
             };
-            Some(bake_mesh_maps(&eff_mesh, None, face_ids, &bake_cfg)?)
+            Some(super::mesh_baker::bake_mesh_maps_precomputed(
+                &eff_mesh,
+                &gbuf,
+                &seam_pairs,
+                seams.len(),
+                &dilation,
+                None,
+                face_ids,
+                &bake_cfg,
+            )?)
         }
     };
     let baked = match pre_baked {
@@ -2029,14 +2227,12 @@ pub fn compose_texture_stack(
         .get(&MeshBakeMapKind::AmbientOcclusion)
         .map_or(&default_ao, Arc::as_ref);
 
-    let curv_pyr = CurvaturePyramid::build(curv_ref);
-    let aabb_center = gbuf.aabb_min.add(gbuf.aabb_max).scale(0.5);
-    let aabb_extent = gbuf.aabb_max.sub(gbuf.aabb_min).max(Vec3::splat(1e-4));
+    let curv_pyr_owned = req.need_curvature.then(|| CurvaturePyramid::build(curv_ref));
 
     let mut ctx = EvalContext {
         gbuf: &gbuf,
         baked,
-        curv_pyr: &curv_pyr,
+        curv_pyr: curv_pyr_owned.as_ref(),
         aabb_center,
         aabb_extent,
         mat_cache: MaterialCookCache::default(),
@@ -2049,23 +2245,27 @@ pub fn compose_texture_stack(
         apply_layer_recursive(layer, &mut buf, &mut ctx, 0)?;
     }
 
-    // Height-to-Normal RNM Auto-Propagation across all covered texels!
+    // Height-to-Normal RNM Auto-Propagation across all covered texels (parallel per row)!
     let h2n_strength = spec.height_to_normal_strength.clamp(0.0, 20.0);
     if h2n_strength > 1e-3 {
-        let mut h_norm = vec![[0.5_f32, 0.5, 1.0]; dim * dim];
-        for y in 0..dim {
+        let height_ref: &[f32] = &buf.height;
+        let gbuf_ref = &gbuf;
+        let dx_y = spec.directx_y;
+        crate::darkroom::par_for_rows(&mut buf.normal, dim, 64, |y, dst_row| {
             let ym = y.saturating_sub(1);
             let yp = (y + 1).min(dim - 1);
-            for x in 0..dim {
-                let idx = y * dim + x;
-                if !gbuf.valid[idx] {
+            let row = y * dim;
+            for (x, nrm_slot) in dst_row.iter_mut().enumerate() {
+                let idx = row + x;
+                if !gbuf_ref.valid[idx] {
                     continue;
                 }
                 let xm = x.saturating_sub(1);
                 let xp = (x + 1).min(dim - 1);
+                let h0 = height_ref[idx];
                 let h_at = |tx: usize, ty: usize| -> f32 {
                     let i = ty * dim + tx;
-                    if gbuf.valid[i] { buf.height[i] } else { buf.height[idx] }
+                    if gbuf_ref.valid[i] { height_ref[i] } else { h0 }
                 };
                 let tl = h_at(xm, ym);
                 let tc = h_at(x, ym);
@@ -2075,44 +2275,26 @@ pub fn compose_texture_stack(
                 let bl = h_at(xm, yp);
                 let bc = h_at(x, yp);
                 let br = h_at(xp, yp);
-                let dx = (3.0 * tr + 10.0 * mr + 3.0 * br - 3.0 * tl - 10.0 * ml - 3.0 * bl) / 32.0;
-                let dy = (3.0 * bl + 10.0 * bc + 3.0 * br - 3.0 * tl - 10.0 * tc - 3.0 * tr) / 32.0;
+                let dx =
+                    (3.0 * tr + 10.0 * mr + 3.0 * br - 3.0 * tl - 10.0 * ml - 3.0 * bl) * (1.0 / 32.0);
+                let dy =
+                    (3.0 * bl + 10.0 * bc + 3.0 * br - 3.0 * tl - 10.0 * tc - 3.0 * tr) * (1.0 / 32.0);
                 let n = Vec3::new(-dx * h2n_strength, dy * h2n_strength, 1.0).normalize();
-                h_norm[idx] = [n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, n.z * 0.5 + 0.5];
+                let h_norm = [n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, n.z * 0.5 + 0.5];
+                let combined =
+                    combine_tangent_normals(*nrm_slot, h_norm, NormalCombineMode::Rnm, 1.0);
+                *nrm_slot = if dx_y {
+                    [combined[0], 1.0 - combined[1], combined[2]]
+                } else {
+                    combined
+                };
             }
-        }
-        for idx in 0..(dim * dim) {
-            if !gbuf.valid[idx] {
-                continue;
-            }
-            let combined = combine_tangent_normals(buf.normal[idx], h_norm[idx], NormalCombineMode::Rnm, 1.0);
-            buf.normal[idx] = if spec.directx_y {
-                [combined[0], 1.0 - combined[1], combined[2]]
-            } else {
-                combined
-            };
-        }
+        });
     } else if spec.directx_y {
         for nrm in &mut buf.normal {
             nrm[1] = 1.0 - nrm[1];
         }
     }
-
-    // Build reusable 3D across-seam padding + 8-neighbor dilation for every final PBR plane!
-    let diag = aabb_extent.len_sq().sqrt().max(1e-4);
-    let groups = WeldedVertexGroups::build(&eff_mesh.vertices, (diag * 1e-4).max(1e-5));
-    let seams = detect_uv_seams(&eff_mesh, &groups);
-    let seam_pairs = build_across_seam_pairs(&seams, &gbuf.valid, dim, dim, 3);
-    let dilation = DilationMap::build(
-        &gbuf.valid,
-        dim,
-        dim,
-        if spec.padding_px == 0 {
-            None
-        } else {
-            Some(spec.padding_px)
-        },
-    );
 
     let pad_plane = |plane: &mut PlaneF32| {
         let mut filled = gbuf.valid.clone();

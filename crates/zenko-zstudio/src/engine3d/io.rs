@@ -1649,26 +1649,42 @@ pub(crate) fn import_glb_scene_parts(bytes: &[u8]) -> ZStudioResult<Vec<Imported
             if let Some(idx_acc) = prim["indices"].as_u64().map(|v| v as usize)
                 && let Some((i_off, _, i_count, comp)) = read_accessor_span(idx_acc)
             {
-                let mut raw_idx = Vec::with_capacity(i_count);
-                for k in 0..i_count {
+                let elem_bytes = match comp {
+                    5121 => 1usize,
+                    5123 => 2usize,
+                    5125 => 4usize,
+                    _ => 0usize,
+                };
+                let max_in_bin = if elem_bytes > 0 && i_off <= bin.len() {
+                    (bin.len() - i_off) / elem_bytes
+                } else {
+                    0
+                };
+                let safe_count = i_count.min(max_in_bin).min(MAX_3D_TRIANGLES * 3);
+                let mut raw_idx = Vec::with_capacity(safe_count);
+                for k in 0..safe_count {
                     let val = match comp {
                         5121 => bin.get(i_off + k).map(|&b| u32::from(b)),
                         5123 => read_u16_le(bin, i_off + k * 2).map(u32::from),
                         5125 => read_u32_le(bin, i_off + k * 4),
                         _ => None,
                     };
-                    if let Some(iv) = val
-                        && (iv as usize) < part_mesh.vertices.len()
-                    {
+                    if let Some(iv) = val {
                         raw_idx.push(iv);
                     }
                 }
+                let vlen = part_mesh.vertices.len();
                 for tri in raw_idx.chunks_exact(3) {
                     if total_tris >= MAX_3D_TRIANGLES {
                         break;
                     }
-                    part_mesh.indices.push([tri[0], tri[1], tri[2]]);
-                    total_tris += 1;
+                    if (tri[0] as usize) < vlen
+                        && (tri[1] as usize) < vlen
+                        && (tri[2] as usize) < vlen
+                    {
+                        part_mesh.indices.push([tri[0], tri[1], tri[2]]);
+                        total_tris += 1;
+                    }
                 }
             } else {
                 for k in (0..part_mesh.vertices.len()).step_by(3) {
@@ -1788,9 +1804,14 @@ fn read_gltf_accessor_f32_flat(
         .map(|s| s as usize)
         .filter(|&s| s > 0)
         .unwrap_or(comp_bytes * num_comps);
-
-    let mut out = Vec::with_capacity(count * num_comps);
-    for i in 0..count {
+    if base_off > bin.len() || stride == 0 {
+        return None;
+    }
+    let max_in_bin = (bin.len() - base_off) / stride + 1;
+    let safe_count = count.min(max_in_bin).min(MAX_3D_TRIANGLES * 3);
+    let cap = safe_count.checked_mul(num_comps)?;
+    let mut out = Vec::with_capacity(cap);
+    for i in 0..safe_count {
         let elem = base_off + i * stride;
         for c in 0..num_comps {
             let off = elem + c * comp_bytes;
@@ -2013,7 +2034,7 @@ pub fn import_glb_skeletons(bytes: &[u8]) -> ZStudioResult<Vec<Skeleton3D>> {
             let parent = node_parent
                 .get(&ni)
                 .and_then(|pni| node_to_bone.get(pni).copied());
-            let (t, _q, s) = node
+            let (t, q, s) = node
                 .map(parse_gltf_node_matrix)
                 .unwrap_or(Mat4::IDENTITY)
                 .decompose_trs();
@@ -2021,6 +2042,7 @@ pub fn import_glb_skeletons(bytes: &[u8]) -> ZStudioResult<Vec<Skeleton3D>> {
                 name,
                 parent,
                 rest_position: t.to_array(),
+                rest_rotation_deg: Mat4::quat_to_euler_deg(q),
                 rest_scale: s.to_array(),
                 ..Default::default()
             });

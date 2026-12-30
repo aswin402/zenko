@@ -165,6 +165,29 @@ impl DfgLut {
         c00.lerp(c10, tx).lerp(c01.lerp(c11, tx), ty)
     }
 
+    /// Combined Fdez-Agüera (2019) Multi-Scattering IBL + direct BRDF compensation from a SINGLE
+    /// DFG LUT sample (`(spec_ibl_w, kd_ms, direct_ms_comp)` — halves per-pixel DFG LUT lookups).
+    #[inline]
+    pub fn eval_multiscatter_all(&self, ndotv: f32, roughness: f32, f0: Vec3) -> (Vec3, Vec3, Vec3) {
+        let dfg = self.sample(ndotv, roughness);
+        let f_ss = f0.scale(dfg.x).add(Vec3::splat(dfg.y));
+        let e_ss = (dfg.x + dfg.y).clamp(0.05, 1.0);
+        let e_ms = (1.0 - e_ss).max(0.0);
+        let f_avg = f0.add(Vec3::ONE.sub(f0).scale(1.0 / 21.0));
+        let denom = Vec3::ONE.sub(f_avg.scale(e_ms));
+        let f_ms = Vec3::new(
+            (e_ms * f_ss.x * f_avg.x) / denom.x.max(1e-4),
+            (e_ms * f_ss.y * f_avg.y) / denom.y.max(1e-4),
+            (e_ms * f_ss.z * f_avg.z) / denom.z.max(1e-4),
+        );
+        let total_spec = f_ss.add(f_ms);
+        let kd = Vec3::ONE.sub(total_spec).max(Vec3::ZERO);
+        let e_direct = e_ss.max(0.15);
+        let extra = (1.0 / e_direct - 1.0).clamp(0.0, 2.0);
+        let ms_comp = Vec3::ONE.add(f0.scale(extra));
+        (total_spec, kd, ms_comp)
+    }
+
     /// Fdez-Agüera (2019) Multi-Scattering GGX IBL Specular & Diffuse Weight Factors.
     /// Returns `(total_spec_weight, energy_conserved_diffuse_weight)` so rough metals pass the
     /// White Furnace Test instead of darkening.
@@ -411,13 +434,30 @@ struct CubeMip {
 }
 
 /// 6-face prefiltered HDR cubemap with `PMREM_MIP_LEVELS` GGX-convolved roughness mip levels.
+/// Procedural environment mips are shared via a bounded 8-entry cache (`Arc<Vec<CubeMip>>`) so
+/// repeated stills and multi-frame 3D animations reuse prefiltered GGX cubemaps at O(1) cost.
 pub struct PmremCubemap {
-    mips: Vec<CubeMip>,
+    mips: std::sync::Arc<Vec<CubeMip>>,
     intensity: f32,
     bg_intensity: f32,
     bg_blurriness: f32,
     inv_rot: Mat4,
     pub sun_dir: Vec3,
+}
+
+fn procedural_pmrem_cache_key(
+    preset: EnvironmentPreset3D,
+    elev_rad: f32,
+    azim_rad: f32,
+    turbidity: f32,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (preset as u8).hash(&mut h);
+    elev_rad.to_bits().hash(&mut h);
+    azim_rad.to_bits().hash(&mut h);
+    turbidity.to_bits().hash(&mut h);
+    h.finish()
 }
 
 impl PmremCubemap {
@@ -455,13 +495,60 @@ impl PmremCubemap {
             .unwrap_or(desc.default_turbidity)
             .clamp(1.0, 12.0);
 
+        let inv_rot = if let Some([rx, ry, rz]) = spec.rotation_xyz_deg {
+            Mat4::from_rot_z(-rz.to_radians())
+                .mul(Mat4::from_rot_x(-rx.to_radians()))
+                .mul(Mat4::from_rot_y(-ry.to_radians()))
+        } else {
+            Mat4::from_rot_y(-spec.rotation_deg.to_radians())
+        };
+        let intensity = spec.intensity.clamp(0.0, 8.0);
+        let bg_intensity = spec.background_intensity.unwrap_or(intensity).clamp(0.0, 8.0);
+
+        // Reuse bounded 8-entry GGX PMREM cache for procedural environments (zero per-frame rebuild!).
+        static PROC_CACHE: OnceLock<std::sync::Mutex<Vec<(u64, std::sync::Arc<Vec<CubeMip>>)>>> =
+            OnceLock::new();
+        let proc_key = if decoded_hdr.is_none() {
+            let k = procedural_pmrem_cache_key(spec.preset, elev, azim, turbidity);
+            if let Ok(guard) = PROC_CACHE.get_or_init(|| std::sync::Mutex::new(Vec::new())).lock()
+                && let Some((_, cached_mips)) = guard.iter().find(|(ck, _)| *ck == k)
+            {
+                return Self {
+                    mips: std::sync::Arc::clone(cached_mips),
+                    intensity,
+                    bg_intensity,
+                    bg_blurriness: spec.background_blurriness.clamp(0.0, 1.0),
+                    inv_rot,
+                    sun_dir,
+                };
+            }
+            Some(k)
+        } else {
+            None
+        };
+
         let base_size = PMREM_BASE_SIZE;
         let mut base_faces = vec![Vec3::ZERO; 6 * base_size * base_size];
         let face_len = base_size * base_size;
 
+        // Pre-normalize static softbox panel directions once instead of per cubemap texel.
+        let norm_panels: Vec<(Vec3, f32, f32, Vec3)> = desc
+            .softboxes
+            .iter()
+            .map(|p| {
+                (
+                    Vec3::from_array(p.dir).normalize(),
+                    p.cos_outer,
+                    p.cos_inner,
+                    Vec3::from_array(p.radiance),
+                )
+            })
+            .collect();
+
         // Populate base 64x64 mip across 6 faces in parallel
         std::thread::scope(|scope| {
             let hdr_ref = decoded_hdr.as_ref();
+            let panels_ref = norm_panels.as_slice();
             for (face, face_slice) in base_faces.chunks_exact_mut(face_len).enumerate() {
                 scope.spawn(move || {
                     for y in 0..base_size {
@@ -472,7 +559,9 @@ impl PmremCubemap {
                             let dir = cube_face_uv_to_dir(face, u, v);
                             face_slice[row + x] = match hdr_ref {
                                 Some(h) => h.sample_dir(dir),
-                                None => eval_procedural_environment(desc, dir, sun_dir, turbidity),
+                                None => eval_procedural_environment(
+                                    desc, dir, sun_dir, turbidity, panels_ref,
+                                ),
                             };
                         }
                     }
@@ -497,18 +586,19 @@ impl PmremCubemap {
             });
         }
 
-        let inv_rot = if let Some([rx, ry, rz]) = spec.rotation_xyz_deg {
-            Mat4::from_rot_z(-rz.to_radians())
-                .mul(Mat4::from_rot_x(-rx.to_radians()))
-                .mul(Mat4::from_rot_y(-ry.to_radians()))
-        } else {
-            Mat4::from_rot_y(-spec.rotation_deg.to_radians())
-        };
-        let intensity = spec.intensity.clamp(0.0, 8.0);
-        let bg_intensity = spec.background_intensity.unwrap_or(intensity).clamp(0.0, 8.0);
+        let mips_arc = std::sync::Arc::new(mips);
+        if let Some(k) = proc_key
+            && let Ok(mut guard) =
+                PROC_CACHE.get_or_init(|| std::sync::Mutex::new(Vec::new())).lock()
+        {
+            if guard.len() >= 8 {
+                guard.remove(0);
+            }
+            guard.push((k, std::sync::Arc::clone(&mips_arc)));
+        }
 
         Self {
-            mips,
+            mips: mips_arc,
             intensity,
             bg_intensity,
             bg_blurriness: spec.background_blurriness.clamp(0.0, 1.0),
@@ -615,6 +705,7 @@ fn eval_procedural_environment(
     dir: Vec3,
     sun_dir: Vec3,
     turbidity: f32,
+    norm_panels: &[(Vec3, f32, f32, Vec3)],
 ) -> Vec3 {
     let zenith = Vec3::from_array(desc.zenith_rgb);
     let horizon = Vec3::from_array(desc.horizon_rgb);
@@ -644,12 +735,11 @@ fn eval_procedural_environment(
         horizon.scale(0.65).lerp(ground, g_blend)
     };
 
-    for panel in desc.softboxes {
-        let pdir = Vec3::from_array(panel.dir).normalize();
+    for &(pdir, cos_outer, cos_inner, radiance) in norm_panels {
         let alignment = dir.dot(pdir);
-        let mask = smoothstep(panel.cos_outer, panel.cos_inner, alignment);
+        let mask = smoothstep(cos_outer, cos_inner, alignment);
         if mask > 1e-4 {
-            rad = rad.add(Vec3::from_array(panel.radiance).scale(mask));
+            rad = rad.add(radiance.scale(mask));
         }
     }
     rad

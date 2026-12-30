@@ -18,8 +18,9 @@ use crate::jail::{
 use async_trait::async_trait;
 use chrono::Utc;
 use serde_json::{Value, json};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
@@ -39,21 +40,21 @@ use zenko_zcraft::constants::{
 use zenko_zstudio::{
     AudioAutomationCurve, AudioEnvelopeCurve, AudioFadeCurve, AudioFxOp, AudioMixBus, AudioMixClip,
     AudioMixSpec, AudioMixTrack, AudioTrackRole, Axis3D, BLEND_MODE_NAMES, BROADCAST_SAMPLE_RATE,
-    BlendMode, BrandKitSpec, CANVAS_PRESETS, CaptionStyle, CinemaFxOp, DEFAULT_MIN_SHOT_SEC,
-    DEFAULT_SCENE_CUT_THRESHOLD, DEFAULT_SPOT_WELD_EPS, DEFAULT_STUDIO_AUDIO_RATE,
-    DIAGRAM_KIND_NAMES, DeckToVideoOptions, DiagramSpec, Export3DFormat, ExportPackPreset,
-    HtmlCompileOptions, HtmlRenderEngineMode, ImageStackMode, ImageTraceOptions, LinearImageF32,
-    MATERIAL_PRESET_NAMES, MAX_ANIM_FRAMES, MaskSpec, Material3D, MaterialGraphSpec,
+    BlendMode, BrandKitSpec, CANVAS_PRESETS, CaptionStyle, CinemaFxOp, CompiledDsl3D,
+    DEFAULT_MIN_SHOT_SEC, DEFAULT_SCENE_CUT_THRESHOLD, DEFAULT_SPOT_WELD_EPS,
+    DEFAULT_STUDIO_AUDIO_RATE, DIAGRAM_KIND_NAMES, DeckToVideoOptions, DiagramSpec,
+    Export3DFormat, ExportPackPreset, HtmlCompileOptions, HtmlRenderEngineMode, ImageStackMode,
+    ImageTraceOptions, LinearImageF32, MATERIAL_PRESET_NAMES, MAX_3D_FUSED_OUTPUTS, MAX_ANIM_DIM,
+    MAX_ANIM_FRAMES, MAX_CANVAS_DIM, MIN_CANVAS_DIM, MaskSpec, Material3D, MaterialGraphSpec,
     MeshBakeConfig, MeshBakeMapKind, MulticamAngle, MulticamSwitch, NleAdjustmentClip, NleClip,
     NleColorGrade, NleEditOp, NleEditSpec, NleOverlay, NleVideoTrack, Object3D, PHOTO_LUT_PRESETS,
     PanoramaLayout, PhotoDocumentSpec, PhotoLayerNode, PhotoOp, Primitive3D, ProjectPatchOp,
-    ProxyPolicy, SOUNDTRACK_KINDS, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS, STUDIO_RECIPES,
-    STUDIO_TEMPLATES, STUDIO_VIDEO_FORMATS, SafeZoneProfile, Scene3DSessionStore, Scene3DSpec,
-    Scene3DTxOp, SceneTransitionKind, SfxEvent, SfxKind, SoundtrackKind, StudioAnimFormat,
-    StudioCanvasSpec, StudioImageFormat, StudioMotionSpec, StudioPhotoSpec, StudioProjectFile,
-    StudioProjectPayload, StudioVideoFormat, SvgOptimizeOptions, Texture2D, TextureLayer3D,
-    TextureLayerKind, TextureStackSpec, VideoEncoderMode,
-    ZStudioError, align_transcript_to_forced_words, analyze_part_features,
+    ProxyPolicy, SHOWCASE_PRIMITIVES, SOUNDTRACK_KINDS, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS,
+    STUDIO_RECIPES, STUDIO_TEMPLATES, STUDIO_VIDEO_FORMATS, SafeZoneProfile, Scene3DSessionStore,
+    Scene3DSpec, Scene3DTxOp, SceneTransitionKind, SfxEvent, SfxKind, SoundtrackKind,
+    StudioAnimFormat, StudioCanvasSpec, StudioImageFormat, StudioMotionSpec, StudioPhotoSpec,
+    StudioProjectFile, StudioProjectPayload, StudioVideoFormat, SvgOptimizeOptions, Texture2D,
+    TextureLayer3D, TextureLayerKind, TextureStackSpec, VideoEncoderMode, ZStudioError, align_transcript_to_forced_words, analyze_part_features,
     analyze_reference_gif_bytes, analyze_reference_rgba_sequence, analyze_wav_audio,
     apply_brand_kit_to_motion, apply_nle_edit_ops, apply_photo_pipeline_f32,
     apply_project_patches, audit_3d_print_dfm, bake_mesh_maps, bake_ops_to_cube_lut,
@@ -79,7 +80,8 @@ use zenko_zstudio::{
     render_motion_storyboard_with_safe_zone, render_nle_edit, render_photo_document,
     render_scene3d_to_pixmap, render_scene3d_to_png, render_scene3d_to_rgba8, render_scopes_rgba,
     render_snapshot_frames, render_studio_animation, render_studio_diagram, render_studio_scene,
-    render_studio_template, render_studio_video, resolve_canvas_preset, rgba8_to_premul_pixmap,
+    render_studio_template, render_studio_video, resolve_canvas_preset,
+    resolve_showcase_primitive, rgba8_to_premul_pixmap,
     sanitize_slug, section_slice_mesh, serialize_srt, split_text_to_caption_cues,
     sync_audio_gcc_phat, synthesize_soundtrack_wav, trace_image_to_svg, wav_duration_sec,
     words_to_caption_cues, wrap_html_for_browser_capture,
@@ -131,6 +133,8 @@ impl Tool for ZStudioTool {
         let presets: Vec<&str> = CANVAS_PRESETS.iter().map(|p| p.id).collect();
         let templates: Vec<&str> = STUDIO_TEMPLATES.iter().map(|t| t.id).collect();
         let themes: Vec<&str> = DOCUMENT_THEMES.iter().map(|t| t.id).collect();
+        let showcase_primitives: Vec<&str> = SHOWCASE_PRIMITIVES.iter().map(|p| p.0).collect();
+        let pack_presets: Vec<&str> = ExportPackPreset::ALL.iter().map(|p| p.1).collect();
         let props: serde_json::Map<String, Value> = [
             ("action", json!({ "type": "string", "enum": ZSTUDIO_ACTIONS, "description": "Studio action: `list_templates`, `list_presets`, `list_recipes`, `render_template`, `render_recipe`, `render_html`, `create_diagram`, `create_svg`, `create_image`, `create_3d`, `create_material`, `bake_mesh`, `texture_3d`, `edit_image`, `patch_project`, `render_storyboard`, `snapshot_frames`, `compare_renders`, `create_animation`, `create_video`, `edit_video`, `deck_to_video`, `website_to_video`, `brand_kit`, `synthesize_voice`, `analyze_audio`, `mix_audio`, `probe_media`, or `analyze_reference`." })),
             ("texture_stack", json!({ "type": "object", "description": "Multi-layer 3D PBR texture stack (`name`, `size`, `height_to_normal_strength`, `layers`: [{`kind`: `fill|procedural|material_graph|decal|paint_strokes|group|anchor`, `projection`, `blend_mode`, `height_blend`, `height_mask`, `masks`: [`edge_wear|cavity_dirt|top_down|dripping_rust|uv_border_distance|material_id_mask|thickness_mask|anchor_micro_detail|grunge_noise|levels`]}]) for `texture_3d`." })),
@@ -138,7 +142,7 @@ impl Tool for ZStudioTool {
             ("mesh_path", json!({ "type": "string", "description": "Workspace or `hub:` `.glb`/`.obj`/`.stl` low-poly mesh path for `bake_mesh`." })),
             ("high_poly_path", json!({ "type": "string", "description": "Optional workspace or `hub:` high-poly `.glb`/`.obj`/`.stl` mesh path for High->Low cage baking in `bake_mesh`." })),
             ("high_poly_script", json!({ "type": "string", "description": "Optional `ZStudio-Pipe` DSL script generating an inline high-poly target mesh for `bake_mesh`." })),
-            ("primitive", json!({ "type": "string", "enum": ["material_ball", "rounded_cube", "cloth_drape", "sphere", "torus", "box"], "description": "Built-in studio showcase primitive shorthand for `bake_mesh` when no `mesh_path` or `script` is given." })),
+            ("primitive", json!({ "type": "string", "enum": showcase_primitives, "description": "Built-in studio showcase primitive shorthand for `bake_mesh` when no `mesh_path` or `script` is given." })),
             ("bake_maps", json!({ "type": "array", "items": { "type": "string", "enum": ["normal", "world_normal", "ao", "bent_normal", "curvature", "thickness", "position", "height", "id"] }, "description": "Mesh maps to bake in `bake_mesh` (default `[\"normal\", \"ao\", \"curvature\", \"position\"]`)." })),
             ("bake_size", json!({ "type": "integer", "description": "Baked map resolution (`32..=2048`, default `512`) for `bake_mesh`." })),
             ("ao_samples", json!({ "type": "integer", "description": "Hemisphere QMC ray count (`4..=64`, default `24`) for AO & BentNormal in `bake_mesh`." })),
@@ -151,7 +155,7 @@ impl Tool for ZStudioTool {
             ("material_preset", json!({ "type": "string", "enum": MATERIAL_PRESET_NAMES, "description": "Built-in procedural PBR material preset slug for `create_material` or `create_3d` (`brushed_steel`, `worn_painted_metal`, `oxidized_copper`, `brushed_gold`, `carbon_fiber`, `anodized_aluminum`, `oak_wood`, `brick_mortar`, `weathered_concrete`, `mossy_cobblestone`, `pebbled_leather`, `woven_fabric`, `ceramic_tile`, `hammered_iron`)." })),
             ("material_graph", json!({ "type": "object", "description": "Declarative procedural PBR node DAG (`name`, `size`, `seed`, `nodes`: [{`id`, `op`, ...}], `outputs`: {`base_color`, `roughness`, `metallic`, `height`, `normal`, `ao`, `emissive`, `opacity`}) for `create_material`." })),
             ("photo_path", json!({ "type": "string", "description": "Optional workspace or `hub:` photograph path for `create_material` Photo-to-PBR extraction (auto delighting, seamless tiling, height/normal/roughness/AO derivation)." })),
-            ("pack_preset", json!({ "type": "string", "enum": ["gltf_orm", "unreal_orm_dx", "unity_hdrp_mask_map", "unity_urp_metallic_smoothness", "blender_principled", "godot_orm", "open_pbr_separate", "material_x139"], "description": "Target engine texture channel-packing preset for `create_material` (default `gltf_orm`; `material_x139` also emits MaterialX 1.39 OpenPBR `.mtlx`)." })),
+            ("pack_preset", json!({ "type": "string", "enum": pack_presets, "description": "Target engine texture channel-packing preset for `create_material` (default `gltf_orm`; `material_x139` also emits MaterialX 1.39 OpenPBR `.mtlx`)." })),
             ("material_size", json!({ "type": "integer", "description": "Output map resolution (`32..=2048`, default `512`) for `create_material`." })),
             ("material_seed", json!({ "type": "integer", "description": "Deterministic PRNG seed for `create_material` procedural noise/scatter graphs (default `42`)." })),
             ("bit_depth_16", json!({ "type": "boolean", "description": "Encode linear data maps (height/normal/ORM) as true 16-bit PNGs in `create_material` (default `false`, 8-bit Bayer-dithered)." })),
@@ -684,12 +688,13 @@ async fn handle_create_scene(
             obj.remove(key);
         }
     }
-    let spec: StudioCanvasSpec = serde_json::from_value(scene_val).map_err(|e| {
+    let mut spec: StudioCanvasSpec = serde_json::from_value(scene_val).map_err(|e| {
         ZStudioError::invalid_arg(
             format!("invalid studio scene specification: {e}"),
             "Provide `root` and/or `layers` with valid `SceneNode` kinds (`row`, `column`, `grid`, `card`, `text`, `star`, `polygon`, `variable_stroke`, `text_outline`, `mesh_gradient`, `svg_embed`, etc.).",
         )
     })?;
+    jail_canvas_scene3d_paths(ctx, &mut spec)?;
     let stem = spec.title.as_deref().unwrap_or("studio").to_string();
     let fmt = if matches!(default_fmt, StudioImageFormat::Svg) {
         StudioImageFormat::Svg
@@ -1808,6 +1813,7 @@ async fn handle_create_video(
     args: &Value,
 ) -> std::result::Result<ToolOutput, ZStudioError> {
     let mut spec = parse_motion_spec(args)?;
+    jail_motion_scene3d_paths(ctx, &mut spec)?;
     if let Some(brand) = load_optional_brand_kit(ctx, args).await? {
         apply_brand_kit_to_motion(&mut spec, &brand);
     }
@@ -1985,6 +1991,38 @@ async fn load_optional_brand_kit(
     Ok(Some(kit))
 }
 
+fn is_non_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                // CGNAT 100.64.0.0/10, benchmark 198.18.0.0/15, reserved 240.0.0.0/4
+                || (a == 100 && (64..=127).contains(&b))
+                || (a == 198 && (18..=19).contains(&b))
+                || a >= 240
+                || a == 0
+        }
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_non_public_ip(IpAddr::V4(mapped));
+            }
+            let seg0 = v6.segments()[0];
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg0 & 0xfe00) == 0xfc00 // ULA fc00::/7
+                || (seg0 & 0xffc0) == 0xfe80 // link-local fe80::/10
+                || (seg0 & 0xffc0) == 0xfec0 // deprecated site-local
+        }
+    }
+}
+
 fn validate_public_http_url(raw: &str) -> std::result::Result<url::Url, ZStudioError> {
     let parsed = url::Url::parse(raw.trim()).map_err(|e| {
         ZStudioError::invalid_arg(
@@ -1998,24 +2036,17 @@ fn validate_public_http_url(raw: &str) -> std::result::Result<url::Url, ZStudioE
             "Use a public web URL.",
         ));
     }
-    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    let host_raw = parsed.host_str().unwrap_or("");
+    let host = host_raw
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
     let blocked = host.is_empty()
         || host == "localhost"
+        || host.ends_with(".localhost")
         || host.ends_with(".local")
         || host.ends_with(".internal")
-        || host == "127.0.0.1"
-        || host == "::1"
-        || host == "[::1]"
-        || host == "0.0.0.0"
-        || host.starts_with("10.")
-        || host.starts_with("192.168.")
-        || host.starts_with("169.254.")
-        || (host.starts_with("172.")
-            && host
-                .split('.')
-                .nth(1)
-                .and_then(|o| o.parse::<u8>().ok())
-                .is_some_and(|n| (16..=31).contains(&n)));
+        || host.parse::<IpAddr>().is_ok_and(is_non_public_ip);
     if blocked {
         return Err(ZStudioError::invalid_arg(
             format!("refusing private/loopback URL host `{host}`"),
@@ -2025,31 +2056,71 @@ fn validate_public_http_url(raw: &str) -> std::result::Result<url::Url, ZStudioE
     Ok(parsed)
 }
 
+fn public_http_client() -> std::result::Result<&'static reqwest::Client, ZStudioError> {
+    static CLIENT: OnceLock<std::result::Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(10))
+                .redirect(reqwest::redirect::Policy::none())
+                .user_agent("Zenko-ZStudio/1.0 (+https://github.com/aswin402/zenko)")
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(|e| ZStudioError::render(format!("HTTP client init failed: {e}")))
+}
+
 async fn fetch_public_html_capped(raw_url: &str) -> std::result::Result<String, ZStudioError> {
-    let parsed = validate_public_http_url(raw_url)?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::limited(4))
-        .user_agent("Zenko-ZStudio/1.0 (+https://github.com/aswin402/zenko)")
-        .build()
-        .map_err(|e| ZStudioError::render(format!("HTTP client init failed: {e}")))?;
-    let resp = client
-        .get(parsed)
-        .send()
-        .await
-        .map_err(|e| ZStudioError::render(format!("failed to fetch URL: {e}")))?;
+    const MAX_REDIRECTS: usize = 4;
+    const MAX_HTML_BYTES: usize = 512 * 1024;
+    let client = public_http_client()?;
+    let mut current = validate_public_http_url(raw_url)?;
+    let mut resp = None;
+    for _ in 0..=MAX_REDIRECTS {
+        let r = client
+            .get(current.clone())
+            .send()
+            .await
+            .map_err(|e| ZStudioError::render(format!("failed to fetch URL: {e}")))?;
+        if r.status().is_redirection() {
+            let loc = r
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| ZStudioError::render("HTTP redirect missing Location header"))?;
+            let next = current
+                .join(loc)
+                .map_err(|e| ZStudioError::render(format!("invalid redirect URL: {e}")))?;
+            current = validate_public_http_url(next.as_str())?;
+            continue;
+        }
+        resp = Some(r);
+        break;
+    }
+    let mut resp = resp.ok_or_else(|| ZStudioError::render("too many HTTP redirects"))?;
     if !resp.status().is_success() {
         return Err(ZStudioError::render(format!(
             "URL returned HTTP {}",
             resp.status()
         )));
     }
-    let bytes = resp
-        .bytes()
+    let mut buf = Vec::with_capacity(16 * 1024);
+    while let Some(chunk) = resp
+        .chunk()
         .await
-        .map_err(|e| ZStudioError::render(format!("failed reading HTTP body: {e}")))?;
-    let capped = &bytes[..bytes.len().min(512 * 1024)];
-    Ok(String::from_utf8_lossy(capped).into_owned())
+        .map_err(|e| ZStudioError::render(format!("failed reading HTTP body: {e}")))?
+    {
+        let remaining = MAX_HTML_BYTES.saturating_sub(buf.len());
+        if remaining == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+        if buf.len() >= MAX_HTML_BYTES {
+            break;
+        }
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
 async fn handle_brand_kit(
@@ -2410,6 +2481,7 @@ async fn handle_snapshot_frames(
     }
 
     let mut spec = parse_motion_spec(args)?;
+    jail_motion_scene3d_paths(ctx, &mut spec)?;
     if let Some(brand) = load_optional_brand_kit(ctx, args).await? {
         apply_brand_kit_to_motion(&mut spec, &brand);
     }
@@ -3897,7 +3969,8 @@ async fn handle_create_animation(
     ctx: &ToolContext,
     args: &Value,
 ) -> std::result::Result<ToolOutput, ZStudioError> {
-    let spec = parse_motion_spec(args)?;
+    let mut spec = parse_motion_spec(args)?;
+    jail_motion_scene3d_paths(ctx, &mut spec)?;
     let fmt = resolve_anim_format(args, StudioAnimFormat::Webp);
     let stem = spec.title.as_deref().unwrap_or("animation").to_string();
 
@@ -3949,6 +4022,7 @@ async fn handle_render_storyboard(
     args: &Value,
 ) -> std::result::Result<ToolOutput, ZStudioError> {
     let mut spec = parse_motion_spec(args)?;
+    jail_motion_scene3d_paths(ctx, &mut spec)?;
     if let Some(brand) = load_optional_brand_kit(ctx, args).await? {
         apply_brand_kit_to_motion(&mut spec, &brand);
     }
@@ -4876,11 +4950,45 @@ async fn write_project_file_atomic(
     let serialized = serde_json::to_string_pretty(file)
         .map_err(|e| ZStudioError::encode(format!("project JSON serialization failed: {e}")))?;
     let len = serialized.len();
-    tokio::fs::write(path, serialized.as_bytes()).await?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("project");
+    let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{}.{nanos}", std::process::id()));
+    let mut tmp = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .await?;
+    if let Err(err) = async {
+        tmp.write_all(serialized.as_bytes()).await?;
+        tmp.flush().await
+    }
+    .await
+    {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(err.into());
+    }
+    drop(tmp);
+    if let Err(err) = tokio::fs::rename(&tmp_path, path).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(err.into());
+    }
     Ok(len)
 }
 
 async fn read_project_file(path: &Path) -> std::result::Result<StudioProjectFile, ZStudioError> {
+    let meta = tokio::fs::metadata(path).await?;
+    if meta.len() > MAX_DOC_FILE_BYTES {
+        return Err(ZStudioError::invalid_arg(
+            "project file exceeds 32 MiB limit",
+            "Keep `.zstudio.json` projects under 32 MiB.",
+        ));
+    }
     let bytes = tokio::fs::read(path).await?;
     if bytes.len() as u64 > MAX_DOC_FILE_BYTES {
         return Err(ZStudioError::invalid_arg(
@@ -4906,7 +5014,8 @@ async fn render_project_payload(
     match &file.project {
         StudioProjectPayload::Canvas(spec) => {
             let fmt = resolve_format(args, StudioImageFormat::Png);
-            let spec_owned = spec.clone();
+            let mut spec_owned = spec.clone();
+            jail_canvas_scene3d_paths(ctx, &mut spec_owned)?;
             let (bytes, receipt) =
                 tokio::task::spawn_blocking(move || render_studio_scene(&spec_owned, fmt))
                     .await
@@ -4973,6 +5082,7 @@ async fn render_project_payload(
         }
         StudioProjectPayload::Motion(spec) => {
             let mut motion_spec = spec.clone();
+            jail_motion_scene3d_paths(ctx, &mut motion_spec)?;
             let raw_fmt = args
                 .get("format")
                 .and_then(Value::as_str)
@@ -6533,6 +6643,7 @@ const OBJECT3D_WRAPPER_KEYS: &[&str] = &[
     "geometry",
     "material",
     "position",
+    "pivot",
     "rotation_deg",
     "scale",
     "spin_deg_per_sec",
@@ -6541,8 +6652,18 @@ const OBJECT3D_WRAPPER_KEYS: &[&str] = &[
     "bob_phase",
     "sway_deg",
     "sway_freq",
+    "keyframes",
+    "loop_mode",
     "pattern_linear",
     "pattern_radial",
+    "instances",
+    "scatter",
+    "skeleton",
+    "skin_weights",
+    "morph_targets",
+    "morph_weights",
+    "lod_levels",
+    "texture_stack",
     "visible",
     "children",
 ];
@@ -6556,6 +6677,7 @@ const MATERIAL3D_SHORTHAND_KEYS: &[&str] = &[
     "emissive_strength",
     "opacity",
     "clearcoat",
+    "clearcoat_roughness",
     "rim_strength",
     "flat_shading",
     "double_sided",
@@ -6566,6 +6688,11 @@ const MATERIAL3D_SHORTHAND_KEYS: &[&str] = &[
     "thickness",
     "attenuation_color",
     "attenuation_distance",
+    "dispersion",
+    "anisotropy",
+    "anisotropy_rotation_deg",
+    "specular_intensity",
+    "specular_color",
     "sheen",
     "sheen_roughness",
     "sheen_color",
@@ -6576,6 +6703,24 @@ const MATERIAL3D_SHORTHAND_KEYS: &[&str] = &[
     "subsurface_color",
     "bump_strength",
     "triplanar",
+    "alpha_cutoff",
+    "shadow_catcher",
+    "unlit",
+    "base_color_map_path",
+    "normal_map_path",
+    "normal_scale",
+    "metallic_roughness_map_path",
+    "roughness_map_path",
+    "metallic_map_path",
+    "ao_map_path",
+    "emissive_map_path",
+    "height_map_path",
+    "height_scale",
+    "uv_transform",
+    "material_preset",
+    "material_graph",
+    "material_seed",
+    "material_size",
 ];
 
 fn normalize_object3d_shorthand(obj: &mut Value) {
@@ -6708,7 +6853,7 @@ async fn handle_create_3d(
                 .filter_map(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .take(zenko_zstudio::engine3d::constants::MAX_3D_FUSED_OUTPUTS)
+                .take(MAX_3D_FUSED_OUTPUTS)
                 .map(ToOwned::to_owned)
                 .collect()
         })
@@ -6998,6 +7143,9 @@ async fn handle_create_3d(
         });
     }
 
+    // Jail every external 2D PBR map path BEFORE any transactional update or strict flattening!
+    jail_scene3d_spec_paths(ctx, &mut spec)?;
+
     // Compile `ZStudio-Pipe` script and/or apply transactional CoW scene update
     let delete_parts: Vec<String> = args
         .get("delete_parts")
@@ -7020,10 +7168,13 @@ async fn handle_create_3d(
             || !delete_parts.is_empty();
         let (merged_spec, lint) = scenes_3d.with_scene(&session_scene_key, |sc| {
             let lint = if should_eval {
-                let compiled = match script_opt {
+                let mut compiled = match script_opt {
                     Some(src) => Some(compile_zstudio_dsl(src, &sc.owned_parts_map())?),
                     None => None,
                 };
+                if let Some(ref mut comp) = compiled {
+                    jail_compiled_dsl_paths(ctx, comp)?;
+                }
                 let override_ref = if !spec.objects.is_empty() || !spec.part_animations.is_empty() {
                     Some(&spec)
                 } else {
@@ -7056,6 +7207,7 @@ async fn handle_create_3d(
     } else if let Some(src) = script_opt {
         let compiled = compile_zstudio_dsl(src, &std::collections::BTreeMap::new())?;
         spec = compiled.into_scene_spec(spec);
+        jail_scene3d_spec_paths(ctx, &mut spec)?;
         if strict {
             let flat = flatten_scene3d_public(&spec, time_sec, theme)?;
             let lint = lint_assembly(&flat.meshes);
@@ -7076,8 +7228,8 @@ async fn handle_create_3d(
         ));
     }
 
-    // Jail every external 2D PBR map path inside the 3D object tree so untrusted paths cannot escape workspace/hub!
-    jail_scene3d_material_paths(ctx, &mut spec.objects)?;
+    // Re-jail merged spec defensively before rendering/exporting.
+    jail_scene3d_spec_paths(ctx, &mut spec)?;
 
     let preset = args
         .get("preset")
@@ -7088,13 +7240,15 @@ async fn handle_create_3d(
         .and_then(Value::as_u64)
         .map(|v| v as u32)
         .or_else(|| preset.map(|p| p.width))
-        .unwrap_or(1280);
+        .unwrap_or(1280)
+        .clamp(MIN_CANVAS_DIM, MAX_CANVAS_DIM);
     let height = args
         .get("height")
         .and_then(Value::as_u64)
         .map(|v| v as u32)
         .or_else(|| preset.map(|p| p.height))
-        .unwrap_or(720);
+        .unwrap_or(720)
+        .clamp(MIN_CANVAS_DIM, MAX_CANVAS_DIM);
     let stem = args
         .get("title")
         .and_then(Value::as_str)
@@ -7397,6 +7551,8 @@ async fn handle_create_3d(
 
     // 2. Animated 3D Video / GIF / APNG Turntable or Keyframed Render
     if matches!(inferred_ext.as_str(), "mp4" | "webm" | "gif" | "apng") {
+        let width = width.clamp(MIN_CANVAS_DIM, MAX_ANIM_DIM);
+        let height = height.clamp(MIN_CANVAS_DIM, MAX_ANIM_DIM);
         let fps = args
             .get("fps")
             .and_then(Value::as_u64)
@@ -7694,19 +7850,31 @@ fn jail_material_map_slot(ctx: &ToolContext, slot: &mut Option<String>, field: &
     Ok(())
 }
 
+fn jail_material_paths(
+    ctx: &ToolContext,
+    mat: &mut Material3D,
+) -> std::result::Result<(), ZStudioError> {
+    jail_material_map_slot(ctx, &mut mat.base_color_map_path, "base_color_map_path")?;
+    jail_material_map_slot(ctx, &mut mat.normal_map_path, "normal_map_path")?;
+    jail_material_map_slot(
+        ctx,
+        &mut mat.metallic_roughness_map_path,
+        "metallic_roughness_map_path",
+    )?;
+    jail_material_map_slot(ctx, &mut mat.roughness_map_path, "roughness_map_path")?;
+    jail_material_map_slot(ctx, &mut mat.metallic_map_path, "metallic_map_path")?;
+    jail_material_map_slot(ctx, &mut mat.ao_map_path, "ao_map_path")?;
+    jail_material_map_slot(ctx, &mut mat.emissive_map_path, "emissive_map_path")?;
+    jail_material_map_slot(ctx, &mut mat.height_map_path, "height_map_path")?;
+    Ok(())
+}
+
 fn jail_scene3d_material_paths(
     ctx: &ToolContext,
     objects: &mut [Object3D],
 ) -> std::result::Result<(), ZStudioError> {
     for obj in objects {
-        jail_material_map_slot(ctx, &mut obj.material.base_color_map_path, "base_color_map_path")?;
-        jail_material_map_slot(ctx, &mut obj.material.normal_map_path, "normal_map_path")?;
-        jail_material_map_slot(ctx, &mut obj.material.metallic_roughness_map_path, "metallic_roughness_map_path")?;
-        jail_material_map_slot(ctx, &mut obj.material.roughness_map_path, "roughness_map_path")?;
-        jail_material_map_slot(ctx, &mut obj.material.metallic_map_path, "metallic_map_path")?;
-        jail_material_map_slot(ctx, &mut obj.material.ao_map_path, "ao_map_path")?;
-        jail_material_map_slot(ctx, &mut obj.material.emissive_map_path, "emissive_map_path")?;
-        jail_material_map_slot(ctx, &mut obj.material.height_map_path, "height_map_path")?;
+        jail_material_paths(ctx, &mut obj.material)?;
         if let Some(ref mut stack) = obj.texture_stack {
             jail_texture_stack_paths(ctx, &mut stack.layers)?;
         }
@@ -7715,6 +7883,45 @@ fn jail_scene3d_material_paths(
         }
     }
     Ok(())
+}
+
+fn jail_scene3d_spec_paths(
+    ctx: &ToolContext,
+    spec: &mut Scene3DSpec,
+) -> std::result::Result<(), ZStudioError> {
+    jail_scene3d_material_paths(ctx, &mut spec.objects)?;
+    for decal in &mut spec.decals {
+        jail_material_paths(ctx, &mut decal.material)?;
+    }
+    Ok(())
+}
+
+fn jail_compiled_dsl_paths(
+    ctx: &ToolContext,
+    compiled: &mut CompiledDsl3D,
+) -> std::result::Result<(), ZStudioError> {
+    for obj in compiled.named_parts.values_mut() {
+        jail_scene3d_material_paths(ctx, std::slice::from_mut(obj))?;
+    }
+    jail_scene3d_material_paths(ctx, &mut compiled.anonymous_parts)?;
+    for decal in &mut compiled.decals {
+        jail_material_paths(ctx, &mut decal.material)?;
+    }
+    Ok(())
+}
+
+fn jail_canvas_scene3d_paths(
+    ctx: &ToolContext,
+    spec: &mut StudioCanvasSpec,
+) -> std::result::Result<(), ZStudioError> {
+    spec.visit_viewport_3d_mut(|s3d| jail_scene3d_spec_paths(ctx, s3d))
+}
+
+fn jail_motion_scene3d_paths(
+    ctx: &ToolContext,
+    spec: &mut StudioMotionSpec,
+) -> std::result::Result<(), ZStudioError> {
+    spec.visit_viewport_3d_mut(|s3d| jail_scene3d_spec_paths(ctx, s3d))
 }
 
 fn jail_texture_stack_paths(
@@ -7736,18 +7943,7 @@ fn jail_texture_stack_paths(
 }
 
 fn parse_export_pack_preset(raw: Option<&str>) -> ExportPackPreset {
-    match raw.unwrap_or("gltf_orm").trim().to_ascii_lowercase().replace('-', "_").as_str() {
-        "unreal_orm_dx" | "unreal" | "ue5" => ExportPackPreset::UnrealOrmDx,
-        "unity_hdrp_mask_map" | "unity_hdrp" | "hdrp" => ExportPackPreset::UnityHdrpMaskMap,
-        "unity_urp_metallic_smoothness" | "unity_urp" | "urp" => {
-            ExportPackPreset::UnityUrpMetallicSmoothness
-        }
-        "blender_principled" | "blender" => ExportPackPreset::BlenderPrincipled,
-        "godot_orm" | "godot" => ExportPackPreset::GodotOrm,
-        "open_pbr_separate" | "open_pbr" | "separate" => ExportPackPreset::OpenPbrSeparate,
-        "material_x139" | "materialx" | "mtlx" => ExportPackPreset::MaterialX139,
-        _ => ExportPackPreset::GltfOrm,
-    }
+    ExportPackPreset::from_name(raw.unwrap_or("gltf_orm"))
 }
 
 /// Pure-Rust MaterialCraft + Photo-to-PBR authoring action (`create_material`):
@@ -7765,21 +7961,13 @@ async fn handle_create_material(
             "list" | "list_presets" | "presets"
         )
     {
+        let pack_presets: Vec<&str> = ExportPackPreset::ALL.iter().map(|p| p.1).collect();
         return Ok(ToolOutput::ok(
             json!({
                 "success": true,
                 "action": "create_material",
                 "presets": MATERIAL_PRESET_NAMES,
-                "pack_presets": [
-                    "gltf_orm",
-                    "unreal_orm_dx",
-                    "unity_hdrp_mask_map",
-                    "unity_urp_metallic_smoothness",
-                    "blender_principled",
-                    "godot_orm",
-                    "open_pbr_separate",
-                    "material_x139"
-                ],
+                "pack_presets": pack_presets,
             })
             .to_string(),
         ));
@@ -8298,6 +8486,25 @@ async fn handle_bake_mesh(
         ..Default::default()
     };
 
+    let low_dsl_spec = match low_script.as_deref() {
+        Some(src) => {
+            let compiled = compile_zstudio_dsl(src, &std::collections::BTreeMap::new())?;
+            let mut spec = compiled.into_scene_spec(Scene3DSpec::default());
+            jail_scene3d_spec_paths(ctx, &mut spec)?;
+            Some(spec)
+        }
+        None => None,
+    };
+    let high_dsl_spec = match high_script.as_deref() {
+        Some(src) => {
+            let compiled = compile_zstudio_dsl(src, &std::collections::BTreeMap::new())?;
+            let mut spec = compiled.into_scene_spec(Scene3DSpec::default());
+            jail_scene3d_spec_paths(ctx, &mut spec)?;
+            Some(spec)
+        }
+        None => None,
+    };
+
     let (
         bake_name,
         width,
@@ -8313,46 +8520,12 @@ async fn handle_bake_mesh(
             let m = load_raw_mesh_from_bytes(&bytes, &ext)?;
             let ids = vec![1u32; m.indices.len()];
             (m, ids, stem)
-        } else if let Some(ref src) = low_script {
-            let compiled = compile_zstudio_dsl(src, &std::collections::BTreeMap::new())?;
-            let spec = compiled.into_scene_spec(Scene3DSpec::default());
-            let flat = flatten_scene3d_public(&spec, 0.0, theme)?;
+        } else if let Some(ref spec) = low_dsl_spec {
+            let flat = flatten_scene3d_public(spec, 0.0, theme)?;
             let (m, ids) = flatten_meshes_to_raw_with_ids(&flat);
             (m, ids, "script_mesh".to_string())
         } else {
-            let slug = primitive_slug.as_deref().unwrap_or("material_ball");
-            let prim = match slug.to_ascii_lowercase().as_str() {
-                "rounded_cube" | "round_box" => Primitive3D::RoundedCube {
-                    size: [1.5, 1.5, 1.5],
-                    radius: 0.18,
-                    segments: 8,
-                },
-                "cloth_drape" | "cloth" => Primitive3D::ClothDrape {
-                    width: 2.0,
-                    depth: 2.0,
-                    subdivisions: 40,
-                    folds: 9,
-                },
-                "sphere" => Primitive3D::Sphere {
-                    radius: 1.0,
-                    segments: 36,
-                    rings: 24,
-                },
-                "torus" => Primitive3D::Torus {
-                    major_radius: 1.0,
-                    minor_radius: 0.35,
-                    radial_segments: 24,
-                    tubular_segments: 48,
-                },
-                "box" => Primitive3D::Box {
-                    size: [1.5, 1.5, 1.5],
-                    bevel: 0.08,
-                },
-                _ => Primitive3D::MaterialBall {
-                    radius: 1.0,
-                    segments: 48,
-                },
-            };
+            let (slug, prim) = resolve_showcase_primitive(primitive_slug.as_deref());
             let spec = Scene3DSpec {
                 objects: vec![Object3D {
                     id: Some(slug.to_string()),
@@ -8368,10 +8541,8 @@ async fn handle_bake_mesh(
 
         let high_raw = if let Some((bytes, ext)) = high_bytes_opt {
             Some(load_raw_mesh_from_bytes(&bytes, &ext)?)
-        } else if let Some(ref src) = high_script {
-            let compiled = compile_zstudio_dsl(src, &std::collections::BTreeMap::new())?;
-            let spec = compiled.into_scene_spec(Scene3DSpec::default());
-            let flat = flatten_scene3d_public(&spec, 0.0, theme)?;
+        } else if let Some(ref spec) = high_dsl_spec {
+            let flat = flatten_scene3d_public(spec, 0.0, theme)?;
             let (m, _) = flatten_meshes_to_raw_with_ids(&flat);
             Some(m)
         } else {
@@ -8665,6 +8836,16 @@ async fn handle_texture_3d(
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
 
+    let dsl_spec_opt = match script_opt.as_deref() {
+        Some(src) => {
+            let compiled = compile_zstudio_dsl(src, &std::collections::BTreeMap::new())?;
+            let mut spec = compiled.into_scene_spec(Scene3DSpec::default());
+            jail_scene3d_spec_paths(ctx, &mut spec)?;
+            Some(spec)
+        }
+        None => None,
+    };
+
     let (
         mat_name,
         map_w,
@@ -8678,41 +8859,11 @@ async fn handle_texture_3d(
             let m = load_raw_mesh_from_bytes(&bytes, &ext)?;
             let ids = vec![1u32; m.indices.len()];
             (m, ids)
-        } else if let Some(ref src) = script_opt {
-            let compiled = compile_zstudio_dsl(src, &std::collections::BTreeMap::new())?;
-            let spec = compiled.into_scene_spec(Scene3DSpec::default());
-            let flat = flatten_scene3d_public(&spec, 0.0, theme)?;
+        } else if let Some(ref spec) = dsl_spec_opt {
+            let flat = flatten_scene3d_public(spec, 0.0, theme)?;
             flatten_meshes_to_raw_with_ids(&flat)
         } else {
-            let slug = prim_slug.as_deref().unwrap_or("material_ball");
-            let prim = match slug.to_ascii_lowercase().as_str() {
-                "rounded_cube" | "round_box" => Primitive3D::RoundedCube {
-                    size: [1.5, 1.5, 1.5],
-                    radius: 0.18,
-                    segments: 8,
-                },
-                "cloth_drape" | "cloth" => Primitive3D::ClothDrape {
-                    width: 2.0,
-                    depth: 2.0,
-                    subdivisions: 40,
-                    folds: 9,
-                },
-                "sphere" => Primitive3D::Sphere {
-                    radius: 1.0,
-                    segments: 36,
-                    rings: 24,
-                },
-                "torus" => Primitive3D::Torus {
-                    major_radius: 1.0,
-                    minor_radius: 0.35,
-                    radial_segments: 24,
-                    tubular_segments: 48,
-                },
-                _ => Primitive3D::MaterialBall {
-                    radius: 1.0,
-                    segments: 48,
-                },
-            };
+            let (slug, prim) = resolve_showcase_primitive(prim_slug.as_deref());
             let spec = Scene3DSpec {
                 objects: vec![Object3D {
                     id: Some(slug.to_string()),

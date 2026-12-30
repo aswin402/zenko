@@ -184,13 +184,19 @@ fn rasterize_depth_tri(v0: Vec3, v1: Vec3, v2: Vec3, size: usize, depth: &mut [f
     if min_x > max_x || min_y > max_y {
         return;
     }
+    let start_px = min_x as f32 + 0.5;
+    let start_py = min_y as f32 + 0.5;
+    let dw0_dx = (v2.y - v1.y) * inv_area;
+    let dw0_dy = (v1.x - v2.x) * inv_area;
+    let dw1_dx = (v0.y - v2.y) * inv_area;
+    let dw1_dy = (v2.x - v0.x) * inv_area;
+    let mut row_w0 = edge_fn_2d(v1.x, v1.y, v2.x, v2.y, start_px, start_py) * inv_area;
+    let mut row_w1 = edge_fn_2d(v2.x, v2.y, v0.x, v0.y, start_px, start_py) * inv_area;
     for y in min_y..=max_y {
-        let py = y as f32 + 0.5;
         let row = y * size;
+        let mut w0 = row_w0;
+        let mut w1 = row_w1;
         for x in min_x..=max_x {
-            let px = x as f32 + 0.5;
-            let w0 = edge_fn_2d(v1.x, v1.y, v2.x, v2.y, px, py) * inv_area;
-            let w1 = edge_fn_2d(v2.x, v2.y, v0.x, v0.y, px, py) * inv_area;
             let w2 = 1.0 - w0 - w1;
             if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
                 let z = w0 * v0.z + w1 * v1.z + w2 * v2.z;
@@ -198,7 +204,11 @@ fn rasterize_depth_tri(v0: Vec3, v1: Vec3, v2: Vec3, size: usize, depth: &mut [f
                     depth[row + x] = z;
                 }
             }
+            w0 += dw0_dx;
+            w1 += dw1_dx;
         }
+        row_w0 += dw0_dy;
+        row_w1 += dw1_dy;
     }
 }
 
@@ -594,7 +604,8 @@ fn shade_fragment_full(
                 n
             };
             let refl_dir = v.scale(-1.0).reflect(spec_n).normalize();
-            let (spec_ibl_w, kd_ms) = DfgLut::global().eval_multiscatter_ibl(ndotv, rough, f0);
+            let (spec_ibl_w, kd_ms, ms_comp) =
+                DfgLut::global().eval_multiscatter_all(ndotv, rough, f0);
             let kd_ibl = kd_ms.scale((1.0 - metallic) * (1.0 - mat.transmission));
             let env_diff = sctx.env.sample_diffuse(n);
             let mut env_spec = sctx.env.sample_specular(refl_dir, rough);
@@ -664,7 +675,6 @@ fn shade_fragment_full(
             }
 
             // 2. Direct Analytic Lights (Directional, Point, Spot, RectArea LTC, Hemisphere, Ambient)
-            let ms_comp = DfgLut::global().direct_multiscatter_compensation(ndotv, rough, f0);
             let mut lo = Vec3::ZERO;
             for light in sctx.lights {
                 match light {
@@ -846,7 +856,13 @@ fn shade_fragment_full(
                 }
             }
 
-            let rim = (1.0 - ndotv).powf(3.2) * mat.rim_strength * 0.22;
+            let rim = if mat.rim_strength > 1e-4 {
+                let x = 1.0 - ndotv;
+                // x^3.25 closely approximates x^3.2 with zero `powf` calls
+                (x * x * x * x.sqrt().sqrt()) * mat.rim_strength * 0.22
+            } else {
+                0.0
+            };
             (ambient.add(lo).add(Vec3::splat(rim)).add(emissive), eff_alpha)
         }
     }
@@ -1426,7 +1442,8 @@ fn render_tiled_raster(
         }
     }
 
-    // Painter's back-to-front depth sort for translucent & shadow-catcher triangles
+    // Front-to-back sort for opaque triangles + Painter's back-to-front sort for translucent ones.
+    opaque_tris.sort_unstable_by(|a, b| a.avg_z.total_cmp(&b.avg_z));
     trans_tris.sort_unstable_by(|a, b| b.avg_z.total_cmp(&a.avg_z));
     let mut screen_tris = opaque_tris;
     screen_tris.extend(trans_tris);
@@ -1486,6 +1503,12 @@ fn render_tiled_raster(
                 let mut t_alpha = [1.0_f32; TILE_PIXELS];
                 let mut t_depth = [1.0_f32; TILE_PIXELS];
                 let mut t_nbuf = [Vec3::ZERO; TILE_PIXELS];
+                // L1-resident visibility buffer: defers full PBR shading for opaque non-cutout
+                // triangles until the single winning frontmost fragment per pixel is known (0 overdraw!).
+                let mut t_vis_tri = [u32::MAX; TILE_PIXELS];
+                let mut t_vis_b0 = [0.0_f32; TILE_PIXELS];
+                let mut t_vis_b1 = [0.0_f32; TILE_PIXELS];
+                let has_clips = !spec.clipping_planes.is_empty();
 
                 for ty in ty_start..ty_end {
                     let y0 = ty * TILE_SIZE;
@@ -1506,6 +1529,7 @@ fn render_tiled_raster(
                                 let idx = trow + lx;
                                 t_depth[idx] = 1.0;
                                 t_nbuf[idx] = Vec3::ZERO;
+                                t_vis_tri[idx] = u32::MAX;
                                 if spec.transparent_bg {
                                     t_hdr[idx] = Vec3::ZERO;
                                     t_alpha[idx] = 0.0;
@@ -1520,9 +1544,17 @@ fn render_tiled_raster(
                             }
                         }
 
-                        for &tri_id in &bins_ref[ty * tiles_x + tx] {
+                        let bin = &bins_ref[ty * tiles_x + tx];
+                        // Pass 1: Visibility rasterization for opaque non-cutout triangles (zero shading!)
+                        let mut any_deferred = false;
+                        let mut any_direct = false;
+                        for &tri_id in bin {
                             let st = &tris_ref[tri_id as usize];
                             let mat = &sctx.meshes[st.mesh_idx].material;
+                            if st.is_translucent || mat.alpha_cutoff.is_some() {
+                                any_direct = true;
+                                continue;
+                            }
                             let bx0 = st.min_x.max(x0);
                             let bx1 = st.max_x.min(x1 - 1);
                             let by0 = st.min_y.max(y0);
@@ -1530,7 +1562,6 @@ fn render_tiled_raster(
                             if bx0 > bx1 || by0 > by1 {
                                 continue;
                             }
-
                             let start_px = bx0 as f32 + 0.5;
                             let start_py = by0 as f32 + 0.5;
                             let mut row_b0 =
@@ -1541,8 +1572,7 @@ fn render_tiled_raster(
                                     * st.inv_area;
 
                             for gy in by0..=by1 {
-                                let ly = gy - y0;
-                                let trow = ly * TILE_SIZE;
+                                let trow = (gy - y0) * TILE_SIZE;
                                 let mut b0 = row_b0;
                                 let mut b1 = row_b1;
                                 for gx in bx0..=bx1 {
@@ -1554,81 +1584,26 @@ fn render_tiled_raster(
                                         let z = b0 * st.sz[0] + b1 * st.sz[1] + b2 * st.sz[2];
                                         let tidx = trow + (gx - x0);
                                         if z >= 0.0 && z <= 1.0 && z < t_depth[tidx] {
-                                            let pw0 = b0 * st.inv_w[0];
-                                            let pw1 = b1 * st.inv_w[1];
-                                            let pw2 = b2 * st.inv_w[2];
-                                            let inv_sum = 1.0 / (pw0 + pw1 + pw2).max(1e-8);
-                                            let k0 = pw0 * inv_sum;
-                                            let k1 = pw1 * inv_sum;
-                                            let k2 = pw2 * inv_sum;
-
-                                            let wp = st.wp[0]
-                                                .scale(k0)
-                                                .add(st.wp[1].scale(k1))
-                                                .add(st.wp[2].scale(k2));
-                                            if spec.clipping_planes.is_empty()
-                                                || !point_clipped_by_planes(
-                                                    wp,
-                                                    &spec.clipping_planes,
-                                                )
-                                            {
-                                                let wn = st.wn[0]
-                                                    .scale(k0)
-                                                    .add(st.wn[1].scale(k1))
-                                                    .add(st.wn[2].scale(k2))
-                                                    .scale(st.n_sign)
-                                                    .normalize();
-                                                let wt = [
-                                                    st.wt[0][0] * k0
-                                                        + st.wt[1][0] * k1
-                                                        + st.wt[2][0] * k2,
-                                                    st.wt[0][1] * k0
-                                                        + st.wt[1][1] * k1
-                                                        + st.wt[2][1] * k2,
-                                                    st.wt[0][2] * k0
-                                                        + st.wt[1][2] * k1
-                                                        + st.wt[2][2] * k2,
-                                                    st.wt[0][3],
-                                                ];
-                                                let uv = Vec2::new(
-                                                    st.uv[0].x * k0
-                                                        + st.uv[1].x * k1
-                                                        + st.uv[2].x * k2,
-                                                    st.uv[0].y * k0
-                                                        + st.uv[1].y * k1
-                                                        + st.uv[2].y * k2,
-                                                );
-                                                let view_dir = cam.eye.sub(wp).normalize();
-                                                let (shaded, eff_alpha) = shade_fragment_full(
-                                                    sctx,
-                                                    mat,
-                                                    wp,
-                                                    wn,
-                                                    wt,
-                                                    uv,
-                                                    view_dir,
-                                                    gx as u32,
-                                                    gy as u32,
-                                                    true,
-                                                );
-
-                                                if eff_alpha <= 1e-4 {
-                                                    // Discarded cutout (`alpha_cutoff`) or unshadowed `shadow_catcher`
-                                                } else if st.is_translucent {
-                                                    let op = eff_alpha.clamp(0.0, 1.0);
-                                                    t_hdr[tidx] = t_hdr[tidx]
-                                                        .scale(1.0 - op)
-                                                        .add(shaded.scale(op));
-                                                    t_alpha[tidx] = (t_alpha[tidx]
-                                                        + op * (1.0 - t_alpha[tidx]))
-                                                        .clamp(0.0, 1.0);
-                                                } else {
-                                                    t_depth[tidx] = z;
-                                                    t_hdr[tidx] = shaded;
-                                                    t_alpha[tidx] = 1.0;
-                                                    t_nbuf[tidx] = wn;
+                                            if has_clips {
+                                                let pw0 = b0 * st.inv_w[0];
+                                                let pw1 = b1 * st.inv_w[1];
+                                                let pw2 = b2 * st.inv_w[2];
+                                                let inv_sum = 1.0 / (pw0 + pw1 + pw2).max(1e-8);
+                                                let wp = st.wp[0]
+                                                    .scale(pw0 * inv_sum)
+                                                    .add(st.wp[1].scale(pw1 * inv_sum))
+                                                    .add(st.wp[2].scale(pw2 * inv_sum));
+                                                if point_clipped_by_planes(wp, &spec.clipping_planes) {
+                                                    b0 += st.db0_dx;
+                                                    b1 += st.db1_dx;
+                                                    continue;
                                                 }
                                             }
+                                            t_depth[tidx] = z;
+                                            t_vis_tri[tidx] = tri_id;
+                                            t_vis_b0[tidx] = b0;
+                                            t_vis_b1[tidx] = b1;
+                                            any_deferred = true;
                                         }
                                     }
                                     b0 += st.db0_dx;
@@ -1636,6 +1611,196 @@ fn render_tiled_raster(
                                 }
                                 row_b0 += st.db0_dy;
                                 row_b1 += st.db1_dy;
+                            }
+                        }
+
+                        // Pass 2: Shade ONLY the single winning opaque surface per pixel!
+                        if any_deferred {
+                            for ly in 0..th {
+                                let gy = y0 + ly;
+                                let trow = ly * TILE_SIZE;
+                                for lx in 0..tw {
+                                    let tidx = trow + lx;
+                                    let tri_id = t_vis_tri[tidx];
+                                    if tri_id == u32::MAX {
+                                        continue;
+                                    }
+                                    let st = &tris_ref[tri_id as usize];
+                                    let mat = &sctx.meshes[st.mesh_idx].material;
+                                    let b0 = t_vis_b0[tidx];
+                                    let b1 = t_vis_b1[tidx];
+                                    let b2 = 1.0 - b0 - b1;
+                                    let pw0 = b0 * st.inv_w[0];
+                                    let pw1 = b1 * st.inv_w[1];
+                                    let pw2 = b2 * st.inv_w[2];
+                                    let inv_sum = 1.0 / (pw0 + pw1 + pw2).max(1e-8);
+                                    let k0 = pw0 * inv_sum;
+                                    let k1 = pw1 * inv_sum;
+                                    let k2 = pw2 * inv_sum;
+                                    let wp = st.wp[0]
+                                        .scale(k0)
+                                        .add(st.wp[1].scale(k1))
+                                        .add(st.wp[2].scale(k2));
+                                    let wn = st.wn[0]
+                                        .scale(k0)
+                                        .add(st.wn[1].scale(k1))
+                                        .add(st.wn[2].scale(k2))
+                                        .scale(st.n_sign)
+                                        .normalize();
+                                    let wt = [
+                                        st.wt[0][0] * k0 + st.wt[1][0] * k1 + st.wt[2][0] * k2,
+                                        st.wt[0][1] * k0 + st.wt[1][1] * k1 + st.wt[2][1] * k2,
+                                        st.wt[0][2] * k0 + st.wt[1][2] * k1 + st.wt[2][2] * k2,
+                                        st.wt[0][3],
+                                    ];
+                                    let uv = Vec2::new(
+                                        st.uv[0].x * k0 + st.uv[1].x * k1 + st.uv[2].x * k2,
+                                        st.uv[0].y * k0 + st.uv[1].y * k1 + st.uv[2].y * k2,
+                                    );
+                                    let view_dir = cam.eye.sub(wp).normalize();
+                                    let (shaded, eff_alpha) = shade_fragment_full(
+                                        sctx,
+                                        mat,
+                                        wp,
+                                        wn,
+                                        wt,
+                                        uv,
+                                        view_dir,
+                                        (x0 + lx) as u32,
+                                        gy as u32,
+                                        true,
+                                    );
+                                    if eff_alpha > 1e-4 {
+                                        t_hdr[tidx] = shaded;
+                                        t_alpha[tidx] = 1.0;
+                                        t_nbuf[tidx] = wn;
+                                    }
+                                }
+                            }
+                        }
+
+                        // Pass 3: Direct shading for alpha-cutout and translucent/shadow-catcher triangles
+                        if any_direct {
+                            for &tri_id in bin {
+                                let st = &tris_ref[tri_id as usize];
+                                let mat = &sctx.meshes[st.mesh_idx].material;
+                                if !(st.is_translucent || mat.alpha_cutoff.is_some()) {
+                                    continue;
+                                }
+                                let bx0 = st.min_x.max(x0);
+                                let bx1 = st.max_x.min(x1 - 1);
+                                let by0 = st.min_y.max(y0);
+                                let by1 = st.max_y.min(y1 - 1);
+                                if bx0 > bx1 || by0 > by1 {
+                                    continue;
+                                }
+
+                                let start_px = bx0 as f32 + 0.5;
+                                let start_py = by0 as f32 + 0.5;
+                                let mut row_b0 = edge_fn_2d(
+                                    st.sx[1], st.sy[1], st.sx[2], st.sy[2], start_px, start_py,
+                                ) * st.inv_area;
+                                let mut row_b1 = edge_fn_2d(
+                                    st.sx[2], st.sy[2], st.sx[0], st.sy[0], start_px, start_py,
+                                ) * st.inv_area;
+
+                                for gy in by0..=by1 {
+                                    let ly = gy - y0;
+                                    let trow = ly * TILE_SIZE;
+                                    let mut b0 = row_b0;
+                                    let mut b1 = row_b1;
+                                    for gx in bx0..=bx1 {
+                                        let b2 = 1.0 - b0 - b1;
+                                        if b0 >= st.edge_eps[0]
+                                            && b1 >= st.edge_eps[1]
+                                            && b2 >= st.edge_eps[2]
+                                        {
+                                            let z = b0 * st.sz[0] + b1 * st.sz[1] + b2 * st.sz[2];
+                                            let tidx = trow + (gx - x0);
+                                            if z >= 0.0 && z <= 1.0 && z < t_depth[tidx] {
+                                                let pw0 = b0 * st.inv_w[0];
+                                                let pw1 = b1 * st.inv_w[1];
+                                                let pw2 = b2 * st.inv_w[2];
+                                                let inv_sum = 1.0 / (pw0 + pw1 + pw2).max(1e-8);
+                                                let k0 = pw0 * inv_sum;
+                                                let k1 = pw1 * inv_sum;
+                                                let k2 = pw2 * inv_sum;
+
+                                                let wp = st.wp[0]
+                                                    .scale(k0)
+                                                    .add(st.wp[1].scale(k1))
+                                                    .add(st.wp[2].scale(k2));
+                                                if !has_clips
+                                                    || !point_clipped_by_planes(
+                                                        wp,
+                                                        &spec.clipping_planes,
+                                                    )
+                                                {
+                                                    let wn = st.wn[0]
+                                                        .scale(k0)
+                                                        .add(st.wn[1].scale(k1))
+                                                        .add(st.wn[2].scale(k2))
+                                                        .scale(st.n_sign)
+                                                        .normalize();
+                                                    let wt = [
+                                                        st.wt[0][0] * k0
+                                                            + st.wt[1][0] * k1
+                                                            + st.wt[2][0] * k2,
+                                                        st.wt[0][1] * k0
+                                                            + st.wt[1][1] * k1
+                                                            + st.wt[2][1] * k2,
+                                                        st.wt[0][2] * k0
+                                                            + st.wt[1][2] * k1
+                                                            + st.wt[2][2] * k2,
+                                                        st.wt[0][3],
+                                                    ];
+                                                    let uv = Vec2::new(
+                                                        st.uv[0].x * k0
+                                                            + st.uv[1].x * k1
+                                                            + st.uv[2].x * k2,
+                                                        st.uv[0].y * k0
+                                                            + st.uv[1].y * k1
+                                                            + st.uv[2].y * k2,
+                                                    );
+                                                    let view_dir = cam.eye.sub(wp).normalize();
+                                                    let (shaded, eff_alpha) = shade_fragment_full(
+                                                        sctx,
+                                                        mat,
+                                                        wp,
+                                                        wn,
+                                                        wt,
+                                                        uv,
+                                                        view_dir,
+                                                        gx as u32,
+                                                        gy as u32,
+                                                        true,
+                                                    );
+
+                                                    if eff_alpha <= 1e-4 {
+                                                        // Discarded cutout (`alpha_cutoff`) or unshadowed `shadow_catcher`
+                                                    } else if st.is_translucent {
+                                                        let op = eff_alpha.clamp(0.0, 1.0);
+                                                        t_hdr[tidx] = t_hdr[tidx]
+                                                            .scale(1.0 - op)
+                                                            .add(shaded.scale(op));
+                                                        t_alpha[tidx] = (t_alpha[tidx]
+                                                            + op * (1.0 - t_alpha[tidx]))
+                                                            .clamp(0.0, 1.0);
+                                                    } else {
+                                                        t_depth[tidx] = z;
+                                                        t_hdr[tidx] = shaded;
+                                                        t_alpha[tidx] = 1.0;
+                                                        t_nbuf[tidx] = wn;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        b0 += st.db0_dx;
+                                        b1 += st.db1_dx;
+                                    }
+                                    row_b0 += st.db0_dy;
+                                    row_b1 += st.db1_dy;
+                                }
                             }
                         }
 

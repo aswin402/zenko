@@ -642,31 +642,13 @@ fn aabb_min_distance(lo_a: Vec3, hi_a: Vec3, lo_b: Vec3, hi_b: Vec3) -> f32 {
     (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
-/// Computes exact BVH-accelerated clearance / penetration between two parts.
-pub fn compute_part_clearance(mesh_a: &WorldMesh, mesh_b: &WorldMesh) -> PairClearanceReport {
-    let (lo_a, hi_a) = mesh_aabb(mesh_a);
-    let (lo_b, hi_b) = mesh_aabb(mesh_b);
-    let box_dist = aabb_min_distance(lo_a, hi_a, lo_b, hi_b);
-    if box_dist > ASSEMBLY_NEAR_GAP_TOL * 1.5 {
-        return PairClearanceReport {
-            part_a: mesh_a.name.clone(),
-            part_b: mesh_b.name.clone(),
-            signed_distance: box_dist,
-            status: AssemblyContactKind::Disjoint,
-        };
-    }
-
-    let raw_a = RawMesh {
-        vertices: mesh_a.vertices.clone(),
-        indices: mesh_a.indices.clone(),
-    };
-    let raw_b = RawMesh {
-        vertices: mesh_b.vertices.clone(),
-        indices: mesh_b.indices.clone(),
-    };
-    let bvh_a = MeshBvh::from_raw_mesh(&raw_a);
-    let bvh_b = MeshBvh::from_raw_mesh(&raw_b);
-
+fn compute_part_clearance_with_bvhs(
+    mesh_a: &WorldMesh,
+    bvh_a: &MeshBvh,
+    mesh_b: &WorldMesh,
+    bvh_b: &MeshBvh,
+    box_dist: f32,
+) -> PairClearanceReport {
     let mut min_sd = f32::INFINITY;
     let step_a = (mesh_a.vertices.len() / 64).max(1);
     for v in mesh_a.vertices.iter().step_by(step_a) {
@@ -696,6 +678,33 @@ pub fn compute_part_clearance(mesh_a: &WorldMesh, mesh_b: &WorldMesh) -> PairCle
         signed_distance: min_sd,
         status,
     }
+}
+
+/// Computes exact BVH-accelerated clearance / penetration between two parts.
+pub fn compute_part_clearance(mesh_a: &WorldMesh, mesh_b: &WorldMesh) -> PairClearanceReport {
+    let (lo_a, hi_a) = mesh_aabb(mesh_a);
+    let (lo_b, hi_b) = mesh_aabb(mesh_b);
+    let box_dist = aabb_min_distance(lo_a, hi_a, lo_b, hi_b);
+    if box_dist > ASSEMBLY_NEAR_GAP_TOL * 1.5 {
+        return PairClearanceReport {
+            part_a: mesh_a.name.clone(),
+            part_b: mesh_b.name.clone(),
+            signed_distance: box_dist,
+            status: AssemblyContactKind::Disjoint,
+        };
+    }
+
+    let raw_a = RawMesh {
+        vertices: mesh_a.vertices.clone(),
+        indices: mesh_a.indices.clone(),
+    };
+    let raw_b = RawMesh {
+        vertices: mesh_b.vertices.clone(),
+        indices: mesh_b.indices.clone(),
+    };
+    let bvh_a = MeshBvh::from_raw_mesh(&raw_a);
+    let bvh_b = MeshBvh::from_raw_mesh(&raw_b);
+    compute_part_clearance_with_bvhs(mesh_a, &bvh_a, mesh_b, &bvh_b, box_dist)
 }
 
 /// Runs Layer-A zero-ML craftsmanship & assembly contact-graph lint over a flattened 3D scene.
@@ -732,18 +741,41 @@ pub fn lint_assembly(meshes: &[WorldMesh]) -> AssemblyLintReport {
         }
     }
 
-    // Pairwise contact graph (bounded to O(N^2) with AABB early reject for assemblies <= 48 parts)
+    // Pairwise contact graph (O(N) lazy BVH build per colliding part — never rebuilt per pair!)
     let mut contact_pairs = Vec::new();
     let mut dsu = Dsu::new(n);
     if n >= 2 && n <= 48 {
         let aabbs: Vec<(Vec3, Vec3)> = real_meshes.iter().map(|m| mesh_aabb(m)).collect();
+        let mut bvh_cache: Vec<Option<MeshBvh>> = (0..n).map(|_| None).collect();
+        let get_or_build = |cache: &mut [Option<MeshBvh>], idx: usize| {
+            if cache[idx].is_none() {
+                let m = real_meshes[idx];
+                let raw = RawMesh {
+                    vertices: m.vertices.clone(),
+                    indices: m.indices.clone(),
+                };
+                cache[idx] = Some(MeshBvh::from_raw_mesh(&raw));
+            }
+        };
         for i in 0..n {
             for j in (i + 1)..n {
                 let d_box = aabb_min_distance(aabbs[i].0, aabbs[i].1, aabbs[j].0, aabbs[j].1);
                 if d_box > ASSEMBLY_NEAR_GAP_TOL * 1.5 {
                     continue;
                 }
-                let rep = compute_part_clearance(real_meshes[i], real_meshes[j]);
+                get_or_build(&mut bvh_cache, i);
+                get_or_build(&mut bvh_cache, j);
+                let (Some(bvh_i), Some(bvh_j)) = (bvh_cache[i].as_ref(), bvh_cache[j].as_ref())
+                else {
+                    continue;
+                };
+                let rep = compute_part_clearance_with_bvhs(
+                    real_meshes[i],
+                    bvh_i,
+                    real_meshes[j],
+                    bvh_j,
+                    d_box,
+                );
                 match rep.status {
                     AssemblyContactKind::Contact | AssemblyContactKind::Intersecting => {
                         dsu.union(i as u32, j as u32);

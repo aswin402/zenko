@@ -123,6 +123,8 @@ pub fn box_mean_f32(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
 }
 
 /// Separable 1D Gaussian blur on a single-channel `f32` plane.
+/// Parallel separable Gaussian blur over a scalar plane: exact kernel for small `sigma < 1.5`,
+/// O(1)/px 3-pass Kovesi sliding-window `f64` box-Gaussian for larger `sigma` (bounded multi-core).
 pub fn gaussian_blur_plane_f32(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
     if w == 0 || h == 0 || src.len() < w * h {
         return Vec::new();
@@ -130,6 +132,75 @@ pub fn gaussian_blur_plane_f32(src: &[f32], w: usize, h: usize, sigma: f32) -> V
     if !sigma.is_finite() || sigma <= 0.15 {
         return src[..w * h].to_vec();
     }
+    let n = w * h;
+    if sigma >= 1.5 && w >= 4 && h >= 4 {
+        // Kovesi 3-pass ideal box width: sqrt(12 * sigma^2 / 3 + 1) = sqrt(4 * sigma^2 + 1)
+        let wl = ((4.0 * sigma * sigma + 1.0).sqrt().floor() as usize).max(3);
+        let wl = if wl.is_multiple_of(2) { wl - 1 } else { wl };
+        let wu = wl + 2;
+        let m_ideal =
+            (12.0 * sigma * sigma - 3.0 * (wl * wl) as f32 - 12.0 * wl as f32 - 9.0)
+                / (-4.0 * wl as f32 - 4.0);
+        let m = (m_ideal.round() as i32).clamp(0, 3) as usize;
+        let radii = [
+            (if 0 < m { wl } else { wu } / 2).clamp(1, 96),
+            (if 1 < m { wl } else { wu } / 2).clamp(1, 96),
+            (if 2 < m { wl } else { wu } / 2).clamp(1, 96),
+        ];
+        let mut cur = src[..n].to_vec();
+        let mut tmp = vec![0.0_f32; n];
+        for r in radii {
+            let inv = 1.0_f64 / ((r * 2 + 1) as f64);
+            let cur_ref: &[f32] = &cur;
+            crate::darkroom::par_for_rows(&mut tmp, w, 128, |y, dst_row| {
+                let srow = &cur_ref[y * w..(y + 1) * w];
+                let mut sum = 0.0_f64;
+                for dx in -(r as isize)..=(r as isize) {
+                    sum += f64::from(srow[dx.clamp(0, (w - 1) as isize) as usize]);
+                }
+                dst_row[0] = (sum * inv) as f32;
+                for x in 1..w {
+                    let add_x = (x + r).min(w - 1);
+                    let sub_x = x.saturating_sub(r + 1);
+                    sum += f64::from(srow[add_x]) - f64::from(srow[sub_x]);
+                    dst_row[x] = (sum * inv) as f32;
+                }
+            });
+            let tmp_ref: &[f32] = &tmp;
+            crate::darkroom::par_for_row_bands(&mut cur, w, 128, |y_start, band| {
+                let band_rows = band.len() / w;
+                if band_rows == 0 {
+                    return;
+                }
+                let mut col_sum = vec![0.0_f64; w];
+                for dy in -(r as isize)..=(r as isize) {
+                    let cy = (y_start as isize + dy).clamp(0, (h - 1) as isize) as usize;
+                    let row = &tmp_ref[cy * w..(cy + 1) * w];
+                    for x in 0..w {
+                        col_sum[x] += f64::from(row[x]);
+                    }
+                }
+                let first_dst = &mut band[0..w];
+                for x in 0..w {
+                    first_dst[x] = (col_sum[x] * inv) as f32;
+                }
+                for dy in 1..band_rows {
+                    let y = y_start + dy;
+                    let add_y = (y + r).min(h - 1);
+                    let sub_y = y.saturating_sub(r + 1);
+                    let add_row = &tmp_ref[add_y * w..(add_y + 1) * w];
+                    let sub_row = &tmp_ref[sub_y * w..(sub_y + 1) * w];
+                    let dst_row = &mut band[dy * w..(dy + 1) * w];
+                    for x in 0..w {
+                        col_sum[x] += f64::from(add_row[x]) - f64::from(sub_row[x]);
+                        dst_row[x] = (col_sum[x] * inv) as f32;
+                    }
+                }
+            });
+        }
+        return cur;
+    }
+
     let radius = (sigma * 3.0).ceil().clamp(1.0, 96.0) as usize;
     let mut kernel = Vec::with_capacity(radius * 2 + 1);
     let inv_2s2 = 0.5 / (sigma * sigma);
@@ -144,35 +215,35 @@ pub fn gaussian_blur_plane_f32(src: &[f32], w: usize, h: usize, sigma: f32) -> V
         *k *= inv_sum;
     }
 
-    let mut tmp = vec![0.0_f32; w * h];
+    let mut tmp = vec![0.0_f32; n];
     let r_i = radius as i32;
     let w_max = (w as i32) - 1;
     let h_max = (h as i32) - 1;
-    for y in 0..h {
+    let k_ref: &[f32] = &kernel;
+    crate::darkroom::par_for_rows(&mut tmp, w, 128, |y, dst| {
         let row = &src[y * w..(y + 1) * w];
-        let dst = &mut tmp[y * w..(y + 1) * w];
         for x in 0..w {
             let xi = x as i32;
             let mut acc = 0.0_f32;
-            for (ki, &wt) in kernel.iter().enumerate() {
+            for (ki, &wt) in k_ref.iter().enumerate() {
                 let sx = (xi + ki as i32 - r_i).clamp(0, w_max) as usize;
                 acc += row[sx] * wt;
             }
             dst[x] = acc;
         }
-    }
-    let mut out = vec![0.0_f32; w * h];
-    for y in 0..h {
+    });
+    let mut out = vec![0.0_f32; n];
+    let tmp_ref: &[f32] = &tmp;
+    crate::darkroom::par_for_rows(&mut out, w, 128, |y, dst| {
         let yi = y as i32;
-        let dst = &mut out[y * w..(y + 1) * w];
-        for (ki, &wt) in kernel.iter().enumerate() {
+        for (ki, &wt) in k_ref.iter().enumerate() {
             let sy = (yi + ki as i32 - r_i).clamp(0, h_max) as usize;
-            let srow = &tmp[sy * w..(sy + 1) * w];
+            let srow = &tmp_ref[sy * w..(sy + 1) * w];
             for x in 0..w {
                 dst[x] += srow[x] * wt;
             }
         }
-    }
+    });
     out
 }
 

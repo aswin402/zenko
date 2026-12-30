@@ -3,7 +3,7 @@
 //! Spill Suppression — all operating in scene-referred 32-bit float linear light.
 
 use super::{
-    LinearImageF32, hue_distance_deg, linear_luma, linear_rgb_to_oklab, oklab_to_linear_rgb,
+    LinearImageF32, hue_distance_deg, linear_rgb_to_oklab, oklab_to_linear_rgb,
     oklab_to_oklch, oklch_to_oklab, smoothstep_f32, srgb_u8_to_linear,
 };
 use crate::constants::Rgba8;
@@ -64,6 +64,7 @@ impl Default for ToneRecoverySpec {
 
 /// Applies Lightroom/LightCraft-style tonal recovery & 4-region parametric curve while preserving
 /// OkLCh perceptual hue and gently protecting saturation in recovered highlights.
+/// Uses a 1025-entry sqrt-spaced luminance LUT + bounded row parallelism (zero per-pixel `powf`/`exp`).
 pub fn apply_tone_recovery_f32(img: &mut LinearImageF32, spec: &ToneRecoverySpec) {
     let hl = spec.highlights.clamp(-1.0, 1.0);
     let sh = spec.shadows.clamp(-1.0, 1.0);
@@ -75,17 +76,37 @@ pub fn apply_tone_recovery_f32(img: &mut LinearImageF32, spec: &ToneRecoverySpec
     let pl = spec.parametric_lights.clamp(-1.0, 1.0);
     let ph = spec.parametric_highlights.clamp(-1.0, 1.0);
 
+    if hl.abs() <= 1e-4
+        && sh.abs() <= 1e-4
+        && wh.abs() <= 1e-4
+        && bl.abs() <= 1e-4
+        && ps.abs() <= 1e-4
+        && pd.abs() <= 1e-4
+        && pl.abs() <= 1e-4
+        && ph.abs() <= 1e-4
+    {
+        return;
+    }
+
     let s0 = spec.splits[0].clamp(0.08, 0.40);
     let s1 = spec.splits[1].clamp(s0 + 0.08, 0.75);
     let s2 = spec.splits[2].clamp(s1 + 0.08, 0.92);
 
-    for p in &mut img.pixels {
-        let rgb = [p[0].max(0.0), p[1].max(0.0), p[2].max(0.0)];
-        let y = linear_luma(rgb);
-        // Work on perceptual tone proxy `t = y^(1/2.2)` so shadow/highlight masks match human vision
-        let t = y.clamp(0.0, 4.0).powf(1.0 / 2.2).clamp(0.0, 1.5);
+    // Precompute exact 1D gain & black-lift LUT indexed by `u = sqrt(y / 4.0) in [0, 1]`.
+    const LUT_STEPS: usize = 1024;
+    let mut gain_lut = [1.0_f32; LUT_STEPS + 1];
+    let mut lift_lut = [0.0_f32; LUT_STEPS + 1];
+    let has_lift = bl > 0.01;
+    let has_shoulder = hl < -0.05;
 
-        // Smooth tonal region weights calibrated to Lightroom/LightCraft ~2.2 EV linear response
+    let bell = |t: f32, center: f32, width: f32| -> f32 {
+        let d = (t - center) / width.max(0.06);
+        (-0.5 * d * d).exp()
+    };
+    for i in 0..=LUT_STEPS {
+        let u = (i as f32) / (LUT_STEPS as f32);
+        let y = 4.0 * u * u;
+        let t = y.powf(1.0 / 2.2).clamp(0.0, 1.5);
         let w_shadows = 1.0 - smoothstep_f32(0.05, 0.70, t);
         let w_highlights = smoothstep_f32(0.30, 0.95, t);
         let w_blacks = (1.0 - smoothstep_f32(0.0, 0.28, t)).powi(2);
@@ -95,46 +116,59 @@ pub fn apply_tone_recovery_f32(img: &mut LinearImageF32, spec: &ToneRecoverySpec
             + hl * 2.15 * w_highlights
             + bl * 1.05 * w_blacks
             + wh * 1.15 * w_whites;
+        let para_ev = ps * 0.70 * bell(t, s0 * 0.5, s0 * 0.55)
+            + pd * 0.65 * bell(t, 0.5 * (s0 + s1), (s1 - s0) * 0.65)
+            + pl * 0.65 * bell(t, 0.5 * (s1 + s2), (s2 - s1) * 0.65)
+            + ph * 0.70 * bell(t, 0.5 * (s2 + 1.0), (1.0 - s2) * 0.55);
 
-        // 4-region Gaussian-like parametric curve bell weights centered on the 4 tonal zones
-        let bell = |center: f32, width: f32| -> f32 {
-            let d = (t - center) / width.max(0.06);
-            (-0.5 * d * d).exp()
-        };
-        let para_ev = ps * 0.70 * bell(s0 * 0.5, s0 * 0.55)
-            + pd * 0.65 * bell(0.5 * (s0 + s1), (s1 - s0) * 0.65)
-            + pl * 0.65 * bell(0.5 * (s1 + s2), (s2 - s1) * 0.65)
-            + ph * 0.70 * bell(0.5 * (s2 + 1.0), (1.0 - s2) * 0.55);
-
-        let gain = 2.0_f32.powf((ev_shift + para_ev).clamp(-3.5, 3.5));
-
-        // Ratio-preserving scale maintains exact hue; soft shoulder avoids hard RGB channel clipping
-        let mut nr = rgb[0] * gain;
-        let mut ng = rgb[1] * gain;
-        let mut nb = rgb[2] * gain;
-
-        // Subtle shadow-black toe lift when `blacks > 0`
-        if bl > 0.01 {
-            let lift = bl * 0.035 * w_blacks;
-            nr += lift;
-            ng += lift;
-            nb += lift;
+        gain_lut[i] = 2.0_f32.powf((ev_shift + para_ev).clamp(-3.5, 3.5));
+        if has_lift {
+            lift_lut[i] = bl * 0.035 * w_blacks;
         }
-
-        // Smooth shoulder roll-off when recovering strong highlights so colors don't clip abruptly
-        let peak = nr.max(ng).max(nb);
-        if peak > 1.0 && hl < -0.05 {
-            let compress = 1.0 + (peak - 1.0) / (1.0 + (peak - 1.0) * (1.0 - hl));
-            let s = compress / peak;
-            nr *= s;
-            ng *= s;
-            nb *= s;
-        }
-
-        p[0] = nr.max(0.0);
-        p[1] = ng.max(0.0);
-        p[2] = nb.max(0.0);
     }
+
+    let w = img.width as usize;
+    let lut_max = LUT_STEPS as f32;
+    let shoulder_k = 1.0 - hl;
+    super::par_for_rows(&mut img.pixels, w, 128, |_, row| {
+        for p in row {
+            let r0 = p[0].max(0.0);
+            let g0 = p[1].max(0.0);
+            let b0 = p[2].max(0.0);
+            let y = 0.2126 * r0 + 0.7152 * g0 + 0.0722 * b0;
+            let u = (y * 0.25).clamp(0.0, 1.0).sqrt();
+            let pos = u * lut_max;
+            let idx = (pos as usize).min(LUT_STEPS - 1);
+            let frac = pos - (idx as f32);
+            let gain = gain_lut[idx] + (gain_lut[idx + 1] - gain_lut[idx]) * frac;
+
+            let mut nr = r0 * gain;
+            let mut ng = g0 * gain;
+            let mut nb = b0 * gain;
+
+            if has_lift {
+                let lift = lift_lut[idx] + (lift_lut[idx + 1] - lift_lut[idx]) * frac;
+                nr += lift;
+                ng += lift;
+                nb += lift;
+            }
+
+            if has_shoulder {
+                let peak = nr.max(ng).max(nb);
+                if peak > 1.0 {
+                    let compress = 1.0 + (peak - 1.0) / (1.0 + (peak - 1.0) * shoulder_k);
+                    let s = compress / peak;
+                    nr *= s;
+                    ng *= s;
+                    nb *= s;
+                }
+            }
+
+            p[0] = nr.max(0.0);
+            p[1] = ng.max(0.0);
+            p[2] = nb.max(0.0);
+        }
+    });
 }
 
 // ============================================================================
@@ -203,56 +237,76 @@ pub fn apply_hsl_mixer_f32(img: &mut LinearImageF32, spec: &HslColorMixerSpec) {
         spec.magenta,
     ];
     let vib = spec.skin_safe_vibrance.clamp(-1.0, 1.0);
+    let active: Vec<(f32, f32, f32, f32, f32)> = OKLCH_BAND_TABLE
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &(center, half_w))| {
+            let b = bands[idx];
+            let dh = b.hue_deg.clamp(-60.0, 60.0);
+            let ds = b.saturation.clamp(-1.0, 1.0);
+            let dl = b.luminance.clamp(-1.0, 1.0);
+            if dh.abs() > 1e-4 || ds.abs() > 1e-4 || dl.abs() > 1e-4 {
+                Some((center, half_w, dh, ds, dl))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if active.is_empty() && vib.abs() <= 1e-4 {
+        return;
+    }
 
-    for p in &mut img.pixels {
-        let lab = linear_rgb_to_oklab([p[0], p[1], p[2]]);
-        let [mut l, mut c, mut h] = oklab_to_oklch(lab);
+    let w = img.width as usize;
+    let active_ref = active.as_slice();
+    super::par_for_rows(&mut img.pixels, w, 128, |_, row| {
+        for p in row {
+            let lab = linear_rgb_to_oklab([p[0], p[1], p[2]]);
+            let [mut l, mut c, mut h] = oklab_to_oklch(lab);
 
-        // Chroma gate prevents shifting near-neutral grays into noisy color casts
-        let chroma_gate = smoothstep_f32(0.008, 0.045, c);
-        if chroma_gate > 1e-4 {
-            let mut dh = 0.0_f32;
-            let mut ds = 0.0_f32;
-            let mut dl = 0.0_f32;
-            let mut w_sum = 0.0_f32;
+            let chroma_gate = smoothstep_f32(0.008, 0.045, c);
+            if chroma_gate > 1e-4 && !active_ref.is_empty() {
+                let mut dh = 0.0_f32;
+                let mut ds = 0.0_f32;
+                let mut dl = 0.0_f32;
+                let mut w_sum = 0.0_f32;
 
-            for (idx, &(center, half_w)) in OKLCH_BAND_TABLE.iter().enumerate() {
-                let dist = hue_distance_deg(h, center);
-                if dist < half_w {
-                    let w = 0.5 * (1.0 + ((dist / half_w) * PI).cos());
-                    let b = bands[idx];
-                    dh += b.hue_deg.clamp(-60.0, 60.0) * w;
-                    ds += b.saturation.clamp(-1.0, 1.0) * w;
-                    dl += b.luminance.clamp(-1.0, 1.0) * w;
-                    w_sum += w;
+                for &(center, half_w, b_dh, b_ds, b_dl) in active_ref {
+                    let dist = hue_distance_deg(h, center);
+                    if dist < half_w {
+                        let wt = 0.5 * (1.0 + ((dist / half_w) * PI).cos());
+                        dh += b_dh * wt;
+                        ds += b_ds * wt;
+                        dl += b_dl * wt;
+                        w_sum += wt;
+                    }
+                }
+
+                if w_sum > 1e-5 {
+                    let inv_norm = 1.0 / w_sum.max(1.0);
+                    h = (h + (dh * inv_norm) * chroma_gate).rem_euclid(360.0);
+                    c = (c * (1.0 + (ds * inv_norm) * chroma_gate)).clamp(0.0, 0.42);
+                    l = (l + (dl * inv_norm) * 0.22 * chroma_gate * l * (1.0 - l).max(0.15))
+                        .clamp(0.0, 1.4);
                 }
             }
 
-            if w_sum > 1e-5 {
-                let norm = w_sum.max(1.0);
-                h = (h + (dh / norm) * chroma_gate).rem_euclid(360.0);
-                c = (c * (1.0 + (ds / norm) * chroma_gate)).clamp(0.0, 0.42);
-                l = (l + (dl / norm) * 0.22 * chroma_gate * l * (1.0 - l).max(0.15)).clamp(0.0, 1.4);
+            if vib.abs() > 1e-4 {
+                let skin_dist = hue_distance_deg(h, 56.0);
+                let skin_damp = if skin_dist < 24.0 {
+                    0.35 + 0.65 * (skin_dist / 24.0)
+                } else {
+                    1.0
+                };
+                let sat_room = (1.0 - (c / 0.28).clamp(0.0, 1.0)).max(0.15);
+                c = (c * (1.0 + vib * 0.75 * sat_room * skin_damp)).clamp(0.0, 0.42);
             }
-        }
 
-        // Skin-tone protected perceptual vibrance (protects OkLCh skin arc 42°..72°)
-        if vib.abs() > 1e-4 {
-            let skin_dist = hue_distance_deg(h, 56.0);
-            let skin_damp = if skin_dist < 24.0 {
-                0.35 + 0.65 * (skin_dist / 24.0)
-            } else {
-                1.0
-            };
-            let sat_room = (1.0 - (c / 0.28).clamp(0.0, 1.0)).max(0.15);
-            c = (c * (1.0 + vib * 0.75 * sat_room * skin_damp)).clamp(0.0, 0.42);
+            let out_rgb = oklab_to_linear_rgb(oklch_to_oklab([l, c, h]));
+            p[0] = out_rgb[0];
+            p[1] = out_rgb[1];
+            p[2] = out_rgb[2];
         }
-
-        let out_rgb = oklab_to_linear_rgb(oklch_to_oklab([l, c, h]));
-        p[0] = out_rgb[0];
-        p[1] = out_rgb[1];
-        p[2] = out_rgb[2];
-    }
+    });
 }
 
 // ============================================================================

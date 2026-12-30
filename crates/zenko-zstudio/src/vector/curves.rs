@@ -987,7 +987,8 @@ pub fn build_arrow_path(
     let nx = -uy;
     let ny = ux;
 
-    let hl = head_length.clamp(4.0, len * if double_headed { 0.45 } else { 0.85 });
+    let max_hl = (len * if double_headed { 0.45 } else { 0.85 }).max(1e-3);
+    let hl = head_length.clamp(4.0_f64.min(max_hl), max_hl);
     let sw = (shaft_width * 0.5).max(0.5);
     let hw = (head_width * 0.5).max(sw * 1.3);
 

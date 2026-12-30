@@ -91,6 +91,20 @@ impl StudioCanvasSpec {
     pub fn resolve_theme_ref(&self) -> &'static DocumentTheme {
         resolve_theme(self.theme.as_deref().or(Some(DEFAULT_DECK_THEME_ID)))
     }
+
+    /// Recursively visits every embedded `SceneNode::Viewport3D` inside `root` and `layers`.
+    pub fn visit_viewport_3d_mut<E, F>(&mut self, mut f: F) -> Result<(), E>
+    where
+        F: FnMut(&mut Scene3DSpec) -> Result<(), E>,
+    {
+        if let Some(root) = self.root.as_mut() {
+            root.visit_viewport_3d_mut(&mut f)?;
+        }
+        for layer in &mut self.layers {
+            layer.visit_viewport_3d_mut(&mut f)?;
+        }
+        Ok(())
+    }
 }
 
 /// Declarative canvas background style.
@@ -1047,6 +1061,54 @@ pub enum SceneNode {
         #[serde(default)]
         children: Vec<SceneNode>,
     },
+}
+
+impl SceneNode {
+    /// Recursively visits every `Viewport3D` descendant with bounded recursion depth.
+    pub fn visit_viewport_3d_mut<E, F>(&mut self, f: &mut F) -> Result<(), E>
+    where
+        F: FnMut(&mut Scene3DSpec) -> Result<(), E>,
+    {
+        self.visit_viewport_3d_mut_depth(f, 0)
+    }
+
+    fn visit_viewport_3d_mut_depth<E, F>(&mut self, f: &mut F, depth: usize) -> Result<(), E>
+    where
+        F: FnMut(&mut Scene3DSpec) -> Result<(), E>,
+    {
+        const MAX_SCENE_WALK_DEPTH: usize = 64;
+        if depth > MAX_SCENE_WALK_DEPTH {
+            return Ok(());
+        }
+        match self {
+            Self::Viewport3D { scene_3d, .. } => f(scene_3d),
+            Self::Row { children, .. }
+            | Self::Column { children, .. }
+            | Self::Grid { children, .. }
+            | Self::Stack { children, .. }
+            | Self::Card { children, .. }
+            | Self::MaskedGroup { children, .. }
+            | Self::DeviceMockup { children, .. }
+            | Self::TransformGroup { children, .. }
+            | Self::PerspectiveCard { children, .. } => {
+                for child in children {
+                    child.visit_viewport_3d_mut_depth(f, depth + 1)?;
+                }
+                Ok(())
+            }
+            Self::Repeater { child, .. } => child.visit_viewport_3d_mut_depth(f, depth + 1),
+            Self::TrackMatteGroup {
+                matte, children, ..
+            } => {
+                matte.visit_viewport_3d_mut_depth(f, depth + 1)?;
+                for child in children {
+                    child.visit_viewport_3d_mut_depth(f, depth + 1)?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

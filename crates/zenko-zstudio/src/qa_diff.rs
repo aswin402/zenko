@@ -247,10 +247,17 @@ pub fn render_snapshot_frames(
 fn crop_pixmap(pm: &Pixmap, x: u32, y: u32, w: u32, h: u32) -> ZStudioResult<Pixmap> {
     let src_w = u32::from(pm.width());
     let src_h = u32::from(pm.height());
+    if src_w == 0 || src_h == 0 {
+        return Err(ZStudioError::DimensionLimit {
+            message: "cannot crop empty pixmap".into(),
+        });
+    }
     let sx = x.min(src_w.saturating_sub(1));
     let sy = y.min(src_h.saturating_sub(1));
-    let cw = w.clamp(8, src_w.saturating_sub(sx).max(1));
-    let ch = h.clamp(8, src_h.saturating_sub(sy).max(1));
+    let max_w = src_w.saturating_sub(sx).max(1);
+    let max_h = src_h.saturating_sub(sy).max(1);
+    let cw = w.clamp(8.min(max_w), max_w);
+    let ch = h.clamp(8.min(max_h), max_h);
     let mut out = Pixmap::new(cw as u16, ch as u16);
     let src = pm.data_as_u8_slice();
     let dst = out.data_as_u8_slice_mut();
@@ -692,22 +699,22 @@ fn chi_square_dist(a: &[f64; 48], b: &[f64; 48]) -> f64 {
     acc * 0.5
 }
 
+const ASPECT_RATIO_LABELS: &[(f64, f64, &str)] = &[
+    (16.0 / 9.0, 0.12, "16:9"),
+    (9.0 / 16.0, 0.12, "9:16"),
+    (1.0, 0.08, "1:1"),
+    (4.0 / 3.0, 0.12, "4:3"),
+];
+
 fn classify_aspect_label(w: u32, h: u32) -> &'static str {
     if h == 0 {
         return "unknown";
     }
     let r = (w as f64) / (h as f64);
-    if (r - 16.0 / 9.0).abs() < 0.12 {
-        "16:9"
-    } else if (r - 9.0 / 16.0).abs() < 0.12 {
-        "9:16"
-    } else if (r - 1.0).abs() < 0.08 {
-        "1:1"
-    } else if (r - 4.0 / 3.0).abs() < 0.12 {
-        "4:3"
-    } else {
-        "custom"
-    }
+    ASPECT_RATIO_LABELS
+        .iter()
+        .find_map(|&(target, tol, label)| ((r - target).abs() < tol).then_some(label))
+        .unwrap_or("custom")
 }
 
 pub fn decode_png_to_rgba8(bytes: &[u8]) -> ZStudioResult<(u32, u32, Vec<u8>)> {
@@ -716,7 +723,12 @@ pub fn decode_png_to_rgba8(bytes: &[u8]) -> ZStudioResult<(u32, u32, Vec<u8>)> {
     let mut reader = decoder
         .read_info()
         .map_err(|e| ZStudioError::invalid_arg(format!("invalid PNG: {e}"), "Provide a valid PNG file."))?;
-    let mut buf = vec![0u8; reader.output_buffer_size().unwrap_or(0)];
+    let header_info = reader.info();
+    crate::darkroom::validate_darkroom_dims(header_info.width, header_info.height)?;
+    let Some(buf_size) = reader.output_buffer_size() else {
+        return Err(ZStudioError::render("PNG output buffer size overflow"));
+    };
+    let mut buf = vec![0u8; buf_size];
     let info = reader
         .next_frame(&mut buf)
         .map_err(|e| ZStudioError::render(format!("PNG frame decode failed: {e}")))?;

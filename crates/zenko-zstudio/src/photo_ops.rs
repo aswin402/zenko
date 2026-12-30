@@ -28,7 +28,6 @@ use crate::scene::ImageFit;
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 use vello_cpu::Pixmap;
-use vello_cpu::peniko::ImageAlphaType;
 use zenko_zcraft::constants::DocumentTheme;
 
 /// Straight (non-premultiplied) RGBA8 raster image buffer with hard safety bounds.
@@ -774,6 +773,8 @@ pub fn decode_image_rgba(bytes: &[u8]) -> ZStudioResult<RgbaImage> {
         let mut reader = decoder
             .read_info()
             .map_err(|e| ZStudioError::render(format!("PNG decode error: {e}")))?;
+        let header_info = reader.info();
+        validate_image_dims(header_info.width, header_info.height)?;
         let Some(buf_size) = reader.output_buffer_size() else {
             return Err(ZStudioError::render("PNG output buffer size overflow"));
         };
@@ -921,7 +922,23 @@ fn is_linear_darkroom_op(op: &PhotoOp) -> bool {
         | PhotoOp::CrystalGrain { .. }
         | PhotoOp::MaskedAdjust { .. }
         | PhotoOp::CinemaFx { .. }
-        | PhotoOp::HdrFuse { .. } => true,
+        | PhotoOp::HdrFuse { .. }
+        | PhotoOp::SmartCutout { .. }
+        | PhotoOp::ColorToAlpha { .. }
+        | PhotoOp::ContentAwareFill { .. }
+        | PhotoOp::PoissonClone { .. }
+        | PhotoOp::SeamCarve { .. }
+        | PhotoOp::FocusStack { .. }
+        | PhotoOp::ImageStack { .. }
+        | PhotoOp::PanoramaStitch { .. }
+        | PhotoOp::AutoScanCrop { .. }
+        | PhotoOp::Liquify { .. }
+        | PhotoOp::PuppetWarp { .. }
+        | PhotoOp::PerspectiveWarp { .. }
+        | PhotoOp::Relight3D { .. }
+        | PhotoOp::BlurGallery { .. }
+        | PhotoOp::ShadowsHighlights { .. }
+        | PhotoOp::Retouch { .. } => true,
         PhotoOp::ChromaKey { despill, .. } => *despill > 1e-4,
         _ => false,
     }
@@ -946,6 +963,73 @@ fn apply_ops_to_buf(
     Ok(buf)
 }
 
+/// Computes a 256-bin Rec.709 luminance histogram directly from `LinearImageF32` in parallel
+/// (zero temporary `RgbaImage` allocation or IGN dithering overhead).
+fn compute_histogram_linear(image: &LinearImageF32) -> ImageHistogram {
+    let total = (image.width as u64).saturating_mul(image.height as u64).max(1);
+    let threads = if image.pixels.len() < 32_768 {
+        1
+    } else {
+        std::thread::available_parallelism()
+            .map(|k| k.get())
+            .unwrap_or(1)
+            .clamp(1, crate::darkroom::MAX_STUDIO_WORKERS)
+    };
+    let accum = |slice: &[[f32; 4]]| -> ([u64; 256], f64, u64) {
+        let mut bins = [0u64; 256];
+        let mut luma_sum = 0.0_f64;
+        let mut transparent = 0u64;
+        for p in slice {
+            if p[3] < (16.0 / 255.0) {
+                transparent += 1;
+            }
+            let sr = crate::darkroom::linear_to_srgb(p[0]);
+            let sg = crate::darkroom::linear_to_srgb(p[1]);
+            let sb = crate::darkroom::linear_to_srgb(p[2]);
+            let l = (0.2126 * sr + 0.7152 * sg + 0.0722 * sb).clamp(0.0, 1.0);
+            let bin = ((l * 255.0 + 0.5) as usize).min(255);
+            bins[bin] += 1;
+            luma_sum += f64::from(l);
+        }
+        (bins, luma_sum, transparent)
+    };
+    let (luma_bins, luma_sum, transparent_count) = if threads <= 1 {
+        accum(&image.pixels)
+    } else {
+        let chunk = image.pixels.len().div_ceil(threads);
+        let parts: Vec<_> = std::thread::scope(|sc| {
+            let handles: Vec<_> = image
+                .pixels
+                .chunks(chunk)
+                .map(|sl| sc.spawn(move || accum(sl)))
+                .collect();
+            handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        });
+        let mut bins = [0u64; 256];
+        let mut sum = 0.0_f64;
+        let mut trans = 0u64;
+        for (b, s, t) in parts {
+            for i in 0..256 {
+                bins[i] += b[i];
+            }
+            sum += s;
+            trans += t;
+        }
+        (bins, sum, trans)
+    };
+
+    ImageHistogram {
+        width: image.width,
+        height: image.height,
+        mean_luma: ((luma_sum / (total as f64)) * 1000.0).round() as f32 / 1000.0,
+        p01_luma: histogram_percentile(&luma_bins, total, 0.01),
+        p50_luma: histogram_percentile(&luma_bins, total, 0.50),
+        p99_luma: histogram_percentile(&luma_bins, total, 0.99),
+        transparent_ratio: (((transparent_count as f64) / (total as f64)) * 1000.0).round() as f32
+            / 1000.0,
+    }
+}
+
 /// Applies an ordered list of non-destructive `PhotoOp` operations end-to-end in 32-bit float
 /// linear space (zero mid-pipeline 8-bit quantization across every op), returning full-precision
 /// `LinearImageF32` suitable for 16-bit PNG, 16/32f TIFF, Radiance `.hdr`, and live scopes.
@@ -954,19 +1038,19 @@ pub fn apply_photo_pipeline_f32(
     ops: &[PhotoOp],
     theme: &DocumentTheme,
 ) -> ZStudioResult<(LinearImageF32, PhotoEditReceipt)> {
-    let histogram_before = image.to_rgba8().compute_histogram();
+    let histogram_before = compute_histogram_linear(&image);
     for op in ops {
         image = apply_single_linear_op(image, op, theme)?;
     }
-    let scopes_after = Some(compute_photo_scopes(&image));
-    let histogram_after = image.to_rgba8().compute_histogram();
+    let (scopes_after_val, histogram_after) =
+        crate::darkroom::masking_hdr_scopes::compute_photo_scopes_and_histogram(&image);
     let receipt = PhotoEditReceipt {
         width: image.width,
         height: image.height,
         ops_applied: ops.len(),
         histogram_before,
         histogram_after,
-        scopes_after,
+        scopes_after: Some(scopes_after_val),
     };
     Ok((image, receipt))
 }
@@ -1806,21 +1890,12 @@ fn set_sat(c: (f32, f32, f32), s: f32) -> (f32, f32, f32) {
 
 #[inline]
 fn srgb_to_linear(u: f32) -> f32 {
-    if u <= 0.04045 {
-        u / 12.92
-    } else {
-        ((u + 0.055) / 1.055).powf(2.4)
-    }
+    crate::darkroom::srgb_to_linear(u)
 }
 
 #[inline]
 fn linear_to_srgb(u: f32) -> f32 {
-    let c = u.clamp(0.0, 1.0);
-    if c <= 0.0031308 {
-        c * 12.92
-    } else {
-        1.055 * c.powf(1.0 / 2.4) - 0.055
-    }
+    crate::darkroom::linear_to_srgb(u)
 }
 
 #[inline]
@@ -1996,11 +2071,11 @@ fn apply_levels_in_place(
     out_black: f32,
     out_white: f32,
 ) {
-    let ib = in_black.clamp(0.0, 0.99);
-    let iw = in_white.clamp(ib + 0.01, 1.0);
-    let inv_gamma = 1.0 / gamma.clamp(0.1, 10.0);
-    let ob = out_black.clamp(0.0, 1.0);
-    let ow = out_white.clamp(0.0, 1.0);
+    let ib = crate::darkroom::safe_clamp_f32(in_black, 0.0, 0.99);
+    let iw = crate::darkroom::safe_clamp_f32(in_white, ib + 0.01, 1.0);
+    let inv_gamma = 1.0 / crate::darkroom::safe_clamp_f32(gamma, 0.1, 10.0);
+    let ob = crate::darkroom::safe_clamp_f32(out_black, 0.0, 1.0);
+    let ow = crate::darkroom::safe_clamp_f32(out_white, 0.0, 1.0);
 
     let mut lut = [0u8; 256];
     for (i, slot) in lut.iter_mut().enumerate() {
@@ -2325,63 +2400,36 @@ impl Lut3D {
         let c000 = self.sample_grid(r0, g0, b0);
         let c111 = self.sample_grid(r1, g1, b1);
 
-        let (c_a, c_b, w0, wa, wb, w1) = if fr >= fg {
-            if fg >= fb {
-                (
-                    self.sample_grid(r1, g0, b0),
-                    self.sample_grid(r1, g1, b0),
-                    1.0 - fr,
-                    fr - fg,
-                    fg - fb,
-                    fb,
-                )
-            } else if fr >= fb {
-                (
-                    self.sample_grid(r1, g0, b0),
-                    self.sample_grid(r1, g0, b1),
-                    1.0 - fr,
-                    fr - fb,
-                    fb - fg,
-                    fg,
-                )
-            } else {
-                (
-                    self.sample_grid(r0, g0, b1),
-                    self.sample_grid(r1, g0, b1),
-                    1.0 - fb,
-                    fb - fr,
-                    fr - fg,
-                    fg,
-                )
-            }
-        } else if fb > fg {
-            (
-                self.sample_grid(r0, g0, b1),
-                self.sample_grid(r0, g1, b1),
-                1.0 - fb,
-                fb - fg,
-                fg - fr,
-                fr,
-            )
-        } else if fb > fr {
-            (
-                self.sample_grid(r0, g1, b0),
-                self.sample_grid(r0, g1, b1),
-                1.0 - fg,
-                fg - fb,
-                fb - fr,
-                fr,
-            )
-        } else {
-            (
-                self.sample_grid(r0, g1, b0),
-                self.sample_grid(r1, g1, b0),
-                1.0 - fg,
-                fg - fr,
-                fr - fb,
-                fb,
-            )
-        };
+        // Declarative 6-simplex tetrahedral lookup indexed by 3-bit comparison code:
+        // bit 2 = (fr >= fg), bit 1 = (fg >= fb), bit 0 = (fr >= fb).
+        // Each entry stores (order_hi, order_mid, order_lo) channel indices in {0=r, 1=g, 2=b}.
+        const SIMPLEX_ORDER: [[usize; 3]; 8] = [
+            [2, 1, 0], // 0b000: b > g > r
+            [2, 1, 0], // 0b001: impossible (fallback)
+            [1, 2, 0], // 0b010: g >= b > r
+            [1, 0, 2], // 0b011: g > r >= b
+            [2, 0, 1], // 0b100: b > r >= g
+            [0, 2, 1], // 0b101: r >= b > g
+            [0, 1, 2], // 0b110: impossible (fallback)
+            [0, 1, 2], // 0b111: r >= g >= b
+        ];
+        let code = (usize::from(fr >= fg) << 2)
+            | (usize::from(fg >= fb) << 1)
+            | usize::from(fr >= fb);
+        let [hi, mid, lo] = SIMPLEX_ORDER[code];
+        let f = [fr, fg, fb];
+        let mut p_a = [r0, g0, b0];
+        let hi_max = [r1, g1, b1];
+        p_a[hi] = hi_max[hi];
+        let mut p_b = p_a;
+        p_b[mid] = hi_max[mid];
+
+        let c_a = self.sample_grid(p_a[0], p_a[1], p_a[2]);
+        let c_b = self.sample_grid(p_b[0], p_b[1], p_b[2]);
+        let w0 = 1.0 - f[hi];
+        let wa = f[hi] - f[mid];
+        let wb = f[mid] - f[lo];
+        let w1 = f[lo];
 
         [
             (c000[0] * w0 + c_a[0] * wa + c_b[0] * wb + c111[0] * w1).clamp(0.0, 1.0),
@@ -2892,9 +2940,9 @@ fn trim_image(img: &RgbaImage, tolerance: u8, padding: u32) -> ZStudioResult<Rgb
     }
     let cx = min_x.saturating_sub(padding);
     let cy = min_y.saturating_sub(padding);
-    let ex = (max_x + 1 + padding).min(img.width);
-    let ey = (max_y + 1 + padding).min(img.height);
-    crop_image(img, cx, cy, ex - cx, ey - cy)
+    let ex = max_x.saturating_add(1).saturating_add(padding).min(img.width);
+    let ey = max_y.saturating_add(1).saturating_add(padding).min(img.height);
+    crop_image(img, cx, cy, ex.saturating_sub(cx), ey.saturating_sub(cy))
 }
 
 fn rotate_image_90s(img: &RgbaImage, degrees: i32) -> ZStudioResult<RgbaImage> {
@@ -2960,11 +3008,10 @@ fn flip_image_in_place(img: &mut RgbaImage, horizontal: bool, vertical: bool) {
     if vertical {
         let row_bytes = w * 4;
         for y in 0..(h / 2) {
-            let a = y * row_bytes;
-            let b = (h - 1 - y) * row_bytes;
-            for i in 0..row_bytes {
-                img.pixels.swap(a + i, b + i);
-            }
+            let (head, tail) = img.pixels.split_at_mut((h - 1 - y) * row_bytes);
+            let top = &mut head[y * row_bytes..(y + 1) * row_bytes];
+            let bot = &mut tail[..row_bytes];
+            top.swap_with_slice(bot);
         }
     }
 }
@@ -2994,11 +3041,26 @@ pub fn composite_premul_source_over(base: &mut Pixmap, overlay: &Pixmap) {
     }
 }
 
-/// Extracts straight RGBA8 bytes from a `Pixmap` for pixel-exact inspection or WebP export.
+/// Extracts straight RGBA8 bytes from a `Pixmap` without cloning the underlying buffer.
 pub fn pixmap_to_rgba_image(pm: &Pixmap) -> RgbaImage {
     let w = u32::from(pm.width());
     let h = u32::from(pm.height());
-    let pixels = pm.clone().take_rgba8(ImageAlphaType::Alpha);
+    let src = pm.data_as_u8_slice();
+    let mut pixels = Vec::with_capacity(src.len());
+    for px in src.chunks_exact(4) {
+        let a = px[3];
+        if a == 0 {
+            pixels.extend_from_slice(&[0, 0, 0, 0]);
+        } else if a == 255 {
+            pixels.extend_from_slice(px);
+        } else {
+            let inv = 255.0 / f32::from(a);
+            pixels.push((f32::from(px[0]) * inv + 0.5).min(255.0) as u8);
+            pixels.push((f32::from(px[1]) * inv + 0.5).min(255.0) as u8);
+            pixels.push((f32::from(px[2]) * inv + 0.5).min(255.0) as u8);
+            pixels.push(a);
+        }
+    }
     RgbaImage {
         width: w,
         height: h,

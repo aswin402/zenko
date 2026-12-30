@@ -174,6 +174,9 @@ pub fn apply_liquify_linear(
 
     let mut field = vec![[0.0_f32; 2]; gn];
     let mut freeze = vec![0.0_f32; gn];
+    // Reusable scratch patch storing ONLY the active dab's `[gx0..=gx1, gy0..=gy1]` snapshot
+    // (eliminates cloning the entire `gw * gh` grid on every brush dab!).
+    let mut dab_patch: Vec<[f32; 2]> = Vec::new();
 
     for stroke in strokes.iter().take(128) {
         if stroke.points.is_empty() {
@@ -205,25 +208,55 @@ pub fn apply_liquify_linear(
         }
 
         let cell_f = cell as f32;
-        for (center, delta) in dabs {
-            let gx0 = ((center[0] - radius) / cell_f).floor().max(0.0) as usize;
-            let gy0 = ((center[1] - radius) / cell_f).floor().max(0.0) as usize;
-            let gx1 = ((center[0] + radius) / cell_f).ceil().min((gw - 1) as f32) as usize;
-            let gy1 = ((center[1] + radius) / cell_f).ceil().min((gh - 1) as f32) as usize;
-            let prev = field.clone();
+        let inv_cell = 1.0 / cell_f;
+        let inv_radius = 1.0 / radius;
+        let falloff_exp = 1.5 - 0.8 * density;
+        let needs_snapshot = !matches!(
+            stroke.tool,
+            LiquifyTool::Freeze | LiquifyTool::Thaw | LiquifyTool::Reconstruct
+        );
 
+        for (center, delta) in dabs {
+            let gx0 = ((center[0] - radius) * inv_cell).floor().max(0.0) as usize;
+            let gy0 = ((center[1] - radius) * inv_cell).floor().max(0.0) as usize;
+            let gx1 = ((center[0] + radius) * inv_cell).ceil().min((gw - 1) as f32) as usize;
+            let gy1 = ((center[1] + radius) * inv_cell).ceil().min((gh - 1) as f32) as usize;
+            if gx0 > gx1 || gy0 > gy1 {
+                continue;
+            }
+            let pw = gx1 - gx0 + 1;
+            let ph = gy1 - gy0 + 1;
+            if needs_snapshot {
+                dab_patch.resize(pw * ph, [0.0; 2]);
+                for py_i in 0..ph {
+                    let src_off = (gy0 + py_i) * gw + gx0;
+                    dab_patch[py_i * pw..(py_i + 1) * pw]
+                        .copy_from_slice(&field[src_off..src_off + pw]);
+                }
+            }
+
+            let read_prev = |ix: usize, iy: usize, field_ref: &[[f32; 2]], patch_ref: &[[f32; 2]]| -> [f32; 2] {
+                if ix >= gx0 && ix <= gx1 && iy >= gy0 && iy <= gy1 {
+                    patch_ref[(iy - gy0) * pw + (ix - gx0)]
+                } else {
+                    field_ref[iy * gw + ix]
+                }
+            };
+
+            let r2_max = radius * radius;
             for gy in gy0..=gy1 {
                 let py = gy as f32 * cell_f;
+                let ry = py - center[1];
+                let ry2 = ry * ry;
                 for gx in gx0..=gx1 {
                     let px = gx as f32 * cell_f;
                     let rx = px - center[0];
-                    let ry = py - center[1];
-                    let r = rx.hypot(ry);
-                    if r >= radius {
+                    let r2 = rx * rx + ry2;
+                    if r2 >= r2_max {
                         continue;
                     }
-                    let u = r / radius;
-                    let falloff = (1.0 - u * u).powf(1.5 - 0.8 * density);
+                    let u2 = r2 * (inv_radius * inv_radius);
+                    let falloff = (1.0 - u2).powf(falloff_exp);
                     let gi = gy * gw + gx;
                     let unfrozen = (1.0 - freeze[gi]).clamp(0.0, 1.0);
                     let k = falloff * pressure * unfrozen;
@@ -237,15 +270,16 @@ pub fn apply_liquify_linear(
                         }
                         LiquifyTool::Reconstruct => {
                             let s = (1.0 - 0.35 * k).clamp(0.0, 1.0);
-                            field[gi] = [prev[gi][0] * s, prev[gi][1] * s];
+                            field[gi] = [field[gi][0] * s, field[gi][1] * s];
                         }
                         LiquifyTool::Smooth => {
+                            let cur_prev = dab_patch[(gy - gy0) * pw + (gx - gx0)];
                             let mut sx = 0.0_f32;
                             let mut sy = 0.0_f32;
                             let mut cnt = 0.0_f32;
                             for ny in gy.saturating_sub(1)..=(gy + 1).min(gh - 1) {
                                 for nx in gx.saturating_sub(1)..=(gx + 1).min(gw - 1) {
-                                    let f = prev[ny * gw + nx];
+                                    let f = read_prev(nx, ny, &field, &dab_patch);
                                     sx += f[0];
                                     sy += f[1];
                                     cnt += 1.0;
@@ -253,8 +287,8 @@ pub fn apply_liquify_linear(
                             }
                             let mix = (0.4 * k).clamp(0.0, 1.0);
                             field[gi] = [
-                                prev[gi][0] * (1.0 - mix) + (sx / cnt) * mix,
-                                prev[gi][1] * (1.0 - mix) + (sy / cnt) * mix,
+                                cur_prev[0] * (1.0 - mix) + (sx / cnt) * mix,
+                                cur_prev[1] * (1.0 - mix) + (sy / cnt) * mix,
                             ];
                         }
                         LiquifyTool::ForwardWarp
@@ -289,7 +323,24 @@ pub fn apply_liquify_linear(
                                 }
                                 _ => [px, py],
                             };
-                            let dq = sample_field_bilinear(&prev, gw, gh, q[0] / cell_f, q[1] / cell_f);
+                            let cx = (q[0] * inv_cell).clamp(0.0, (gw - 1) as f32);
+                            let cy = (q[1] * inv_cell).clamp(0.0, (gh - 1) as f32);
+                            let x0 = (cx.floor() as usize).min(gw - 1);
+                            let y0 = (cy.floor() as usize).min(gh - 1);
+                            let x1 = (x0 + 1).min(gw - 1);
+                            let y1 = (y0 + 1).min(gh - 1);
+                            let tx = cx - x0 as f32;
+                            let ty = cy - y0 as f32;
+                            let a = read_prev(x0, y0, &field, &dab_patch);
+                            let b = read_prev(x1, y0, &field, &dab_patch);
+                            let c = read_prev(x0, y1, &field, &dab_patch);
+                            let d = read_prev(x1, y1, &field, &dab_patch);
+                            let dq = [
+                                (a[0] + (b[0] - a[0]) * tx) * (1.0 - ty)
+                                    + (c[0] + (d[0] - c[0]) * tx) * ty,
+                                (a[1] + (b[1] - a[1]) * tx) * (1.0 - ty)
+                                    + (c[1] + (d[1] - c[1]) * tx) * ty,
+                            ];
                             field[gi] = [q[0] + dq[0] - px, q[1] + dq[1] - py];
                         }
                     }
@@ -300,16 +351,19 @@ pub fn apply_liquify_linear(
 
     let mut out = LinearImageF32::new_zeroed(img.width, img.height)?;
     let inv_cell = 1.0 / cell as f32;
-    for y in 0..h {
-        for x in 0..w {
-            let d = sample_field_bilinear(&field, gw, gh, x as f32 * inv_cell, y as f32 * inv_cell);
+    let field_ref: &[[f32; 2]] = &field;
+    crate::darkroom::par_for_rows(&mut out.pixels, w, 128, |y, dst_row| {
+        let srow = y * w;
+        let fy = y as f32 * inv_cell;
+        for (x, slot) in dst_row.iter_mut().enumerate() {
+            let d = sample_field_bilinear(field_ref, gw, gh, x as f32 * inv_cell, fy);
             if d[0].abs() < 1e-4 && d[1].abs() < 1e-4 {
-                out.pixels[y * w + x] = img.pixels[y * w + x];
+                *slot = img.pixels[srow + x];
             } else {
-                out.pixels[y * w + x] = sample_bicubic_linear(img, x as f32 + d[0], y as f32 + d[1]);
+                *slot = sample_bicubic_linear(img, x as f32 + d[0], y as f32 + d[1]);
             }
         }
-    }
+    });
     Ok(out)
 }
 

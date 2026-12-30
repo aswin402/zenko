@@ -344,6 +344,22 @@ pub struct CompiledSceneEntry {
 }
 
 impl StudioMotionSpec {
+    /// Recursively visits every embedded `SceneNode::Viewport3D` across all motion scenes.
+    pub fn visit_viewport_3d_mut<E, F>(&mut self, mut f: F) -> Result<(), E>
+    where
+        F: FnMut(&mut crate::engine3d::Scene3DSpec) -> Result<(), E>,
+    {
+        for scene in &mut self.scenes {
+            if let Some(root) = scene.root.as_mut() {
+                root.visit_viewport_3d_mut(&mut f)?;
+            }
+            for layer in &mut scene.layers {
+                layer.visit_viewport_3d_mut(&mut f)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn compile(&self) -> ZStudioResult<CompiledMotionTimeline> {
         if self.scenes.is_empty() {
             return Err(ZStudioError::invalid_arg(
@@ -855,7 +871,7 @@ impl CompiledMotionTimeline {
         let workers = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(2)
-            .clamp(1, 4)
+            .clamp(1, crate::darkroom::MAX_STUDIO_WORKERS)
             .min(chunk_len.max(1));
 
         if workers <= 1 || chunk_len <= 2 {

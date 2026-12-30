@@ -195,14 +195,35 @@ fn lex_dsl(src: &str) -> ZStudioResult<Vec<Token>> {
                     if c == b'\\' && i + 1 < len {
                         let esc = bytes[i + 1];
                         match esc {
-                            b'n' => s.push('\n'),
-                            b't' => s.push('\t'),
-                            b'\\' => s.push('\\'),
-                            b'"' => s.push('"'),
-                            b'\'' => s.push('\''),
-                            other => s.push(other as char),
+                            b'n' => {
+                                s.push('\n');
+                                i += 2;
+                            }
+                            b't' => {
+                                s.push('\t');
+                                i += 2;
+                            }
+                            b'\\' => {
+                                s.push('\\');
+                                i += 2;
+                            }
+                            b'"' => {
+                                s.push('"');
+                                i += 2;
+                            }
+                            b'\'' => {
+                                s.push('\'');
+                                i += 2;
+                            }
+                            _ => {
+                                if let Some(ch) = src[i + 1..].chars().next() {
+                                    s.push(ch);
+                                    i += 1 + ch.len_utf8();
+                                } else {
+                                    i += 1;
+                                }
+                            }
                         }
-                        i += 2;
                         continue;
                     }
                     if c == quote {
@@ -1119,23 +1140,29 @@ impl EvalCtx {
                         pos[1].as_f64().unwrap_or(0.0) as i64,
                         1i64,
                     ),
-                    3 => (
-                        pos[0].as_f64().unwrap_or(0.0) as i64,
-                        pos[1].as_f64().unwrap_or(0.0) as i64,
-                        (pos[2].as_f64().unwrap_or(1.0) as i64).max(1),
-                    ),
+                    3 => {
+                        let raw_step = pos[2].as_f64().unwrap_or(1.0) as i64;
+                        let step = if raw_step == 0 { 1 } else { raw_step };
+                        (
+                            pos[0].as_f64().unwrap_or(0.0) as i64,
+                            pos[1].as_f64().unwrap_or(0.0) as i64,
+                            step,
+                        )
+                    }
                     _ => {
                         return Err(ZStudioError::invalid_arg(
                             "`range` expects 1 to 3 integer arguments",
-                            "Usage: `range(n)` or `range(start, end)`.",
+                            "Usage: `range(n)` or `range(start, end, step)`.",
                         ));
                     }
                 };
                 let mut items = Vec::new();
                 let mut cur = start;
-                while cur < end && items.len() < MAX_DSL_LOOP_ITEMS {
+                while ((step > 0 && cur < end) || (step < 0 && cur > end))
+                    && items.len() < MAX_DSL_LOOP_ITEMS
+                {
                     items.push(DslVal::Num(cur as f64));
-                    cur += step;
+                    cur = cur.saturating_add(step);
                 }
                 return Ok(DslVal::List(items));
             }

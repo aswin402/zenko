@@ -263,7 +263,8 @@ fn apply_single_nle_op(spec: &mut NleEditSpec, op: &NleEditOp) -> ZStudioResult<
             let orig = &clips[idx];
             let (src_start, src_dur) = clip_source_span(orig);
             let spd = f64::from(orig.speed.unwrap_or(1.0).clamp(0.25, 4.0));
-            let split_src_dur = (local_tl_offset * spd).clamp(MIN_CLIP_DUR_SEC, src_dur - MIN_CLIP_DUR_SEC);
+            let max_split = (src_dur - MIN_CLIP_DUR_SEC).max(MIN_CLIP_DUR_SEC);
+            let split_src_dur = (local_tl_offset * spd).clamp(MIN_CLIP_DUR_SEC, max_split);
             let right_src_dur = (src_dur - split_src_dur).max(MIN_CLIP_DUR_SEC);
 
             let mut left = orig.clone();
@@ -391,10 +392,12 @@ fn apply_single_nle_op(spec: &mut NleEditSpec, op: &NleEditOp) -> ZStudioResult<
             let (rs, rd) = clip_source_span(&clips[*cut_idx]);
             let l_spd = f64::from(clips[*cut_idx - 1].speed.unwrap_or(1.0).clamp(0.25, 4.0));
             let r_spd = f64::from(clips[*cut_idx].speed.unwrap_or(1.0).clamp(0.25, 4.0));
-            let max_left_trim = (ld / l_spd) - MIN_CLIP_DUR_SEC;
-            let max_right_trim = (rd / r_spd) - MIN_CLIP_DUR_SEC;
-            let max_right_extend = rs / r_spd;
-            let tl_delta = (*delta_sec).clamp(-max_left_trim.min(max_right_extend), max_right_trim);
+            let max_left_trim = ((ld / l_spd) - MIN_CLIP_DUR_SEC).max(0.0);
+            let max_right_trim = ((rd / r_spd) - MIN_CLIP_DUR_SEC).max(0.0);
+            let max_right_extend = (rs / r_spd).max(0.0);
+            let lo = -max_left_trim.min(max_right_extend);
+            let hi = max_right_trim.max(lo);
+            let tl_delta = (*delta_sec).clamp(lo, hi);
 
             set_clip_source_span(&mut clips[*cut_idx - 1], ls, ld + tl_delta * l_spd);
             set_clip_source_span(
@@ -442,8 +445,8 @@ fn apply_single_nle_op(spec: &mut NleEditSpec, op: &NleEditOp) -> ZStudioResult<
             let (rs, rd) = clip_source_span(&clips[*clip_idx + 1]);
             let l_spd = f64::from(clips[*clip_idx - 1].speed.unwrap_or(1.0).clamp(0.25, 4.0));
             let r_spd = f64::from(clips[*clip_idx + 1].speed.unwrap_or(1.0).clamp(0.25, 4.0));
-            let min_delta = -((ld / l_spd) - MIN_CLIP_DUR_SEC).min(rs / r_spd);
-            let max_delta = (rd / r_spd) - MIN_CLIP_DUR_SEC;
+            let min_delta = -((ld / l_spd) - MIN_CLIP_DUR_SEC).max(0.0).min((rs / r_spd).max(0.0));
+            let max_delta = ((rd / r_spd) - MIN_CLIP_DUR_SEC).max(0.0).max(min_delta);
             let tl_delta = (*delta_sec).clamp(min_delta, max_delta);
 
             set_clip_source_span(&mut clips[*clip_idx - 1], ls, ld + tl_delta * l_spd);

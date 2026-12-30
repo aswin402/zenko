@@ -52,6 +52,9 @@ impl GrayFrame {
 
     #[inline]
     fn at(&self, x: i32, y: i32) -> f32 {
+        if self.w == 0 || self.h == 0 || self.px.is_empty() {
+            return 0.0;
+        }
         let cx = x.clamp(0, self.w as i32 - 1) as usize;
         let cy = y.clamp(0, self.h as i32 - 1) as usize;
         self.px[cy * self.w + cx]
@@ -737,6 +740,9 @@ fn gaussian_smooth_1d(vals: &[f64], sigma: f64) -> Vec<f64> {
 fn sample_linear_clamped(img: &LinearImageF32, x: f32, y: f32) -> [f32; 4] {
     let w = img.width as usize;
     let h = img.height as usize;
+    if w == 0 || h == 0 || img.pixels.is_empty() {
+        return [0.0, 0.0, 0.0, 0.0];
+    }
     let x0 = (x.floor() as i32).clamp(0, w as i32 - 1) as usize;
     let y0 = (y.floor() as i32).clamp(0, h as i32 - 1) as usize;
     let x1 = (x0 + 1).min(w - 1);
@@ -770,6 +776,9 @@ pub fn stabilize_frames_warp(
     }
     let w = frames[0].width as usize;
     let h = frames[0].height as usize;
+    if w == 0 || h == 0 {
+        return Ok((frames.to_vec(), 1.0));
+    }
     let cx = w as f64 * 0.5;
     let cy = h as f64 * 0.5;
 
@@ -827,16 +836,22 @@ pub fn stabilize_frames_warp(
         let (dx, dy, drot, dsc) = corr[i];
         let (s, c) = drot.sin_cos();
         let inv_scale = 1.0 / (dsc * zoom);
+        let fw = frames[i].width as usize;
+        let fh = frames[i].height as usize;
+        if fw == 0 || fh == 0 {
+            out_frames.push(frames[i].clone());
+            continue;
+        }
         let mut out = LinearImageF32::new_zeroed(frames[i].width, frames[i].height)?;
 
-        for y in 0..h {
-            let oy = y as f64 - cy;
-            for x in 0..w {
-                let ox = x as f64 - cx;
-                let sx = cx + (c * ox + s * oy) * inv_scale - dx;
-                let sy = cy + (-s * ox + c * oy) * inv_scale - dy;
-                if sx >= 0.0 && sy >= 0.0 && sx <= (w - 1) as f64 && sy <= (h - 1) as f64 {
-                    out.pixels[y * w + x] = sample_linear_clamped(&frames[i], sx as f32, sy as f32);
+        for y in 0..fh {
+            let oy = y as f64 - (fh as f64 * 0.5);
+            for x in 0..fw {
+                let ox = x as f64 - (fw as f64 * 0.5);
+                let sx = (fw as f64 * 0.5) + (c * ox + s * oy) * inv_scale - dx;
+                let sy = (fh as f64 * 0.5) + (-s * ox + c * oy) * inv_scale - dy;
+                if sx >= 0.0 && sy >= 0.0 && sx <= (fw - 1) as f64 && sy <= (fh - 1) as f64 {
+                    out.pixels[y * fw + x] = sample_linear_clamped(&frames[i], sx as f32, sy as f32);
                 } else if matches!(spec.edge_mode, StabilizeEdgeMode::SynthesizeEdges) {
                     // Temporal synthesis: probe nearest valid neighbor frame in the stabilization window!
                     let mut filled = None;
@@ -846,19 +861,24 @@ pub fn stabilize_frames_warp(
                             continue;
                         }
                         let nu = ni as usize;
+                        let nfw = frames[nu].width as usize;
+                        let nfh = frames[nu].height as usize;
+                        if nfw == 0 || nfh == 0 {
+                            continue;
+                        }
                         let (ndx, ndy, ndrot, ndsc) = corr[nu];
                         let (ns, nc) = ndrot.sin_cos();
-                        let n_sx = cx + (nc * ox + ns * oy) / ndsc - ndx;
-                        let n_sy = cy + (-ns * ox + nc * oy) / ndsc - ndy;
-                        if n_sx >= 0.0 && n_sy >= 0.0 && n_sx <= (w - 1) as f64 && n_sy <= (h - 1) as f64 {
+                        let n_sx = (nfw as f64 * 0.5) + (nc * ox + ns * oy) / ndsc - ndx;
+                        let n_sy = (nfh as f64 * 0.5) + (-ns * ox + nc * oy) / ndsc - ndy;
+                        if n_sx >= 0.0 && n_sy >= 0.0 && n_sx <= (nfw - 1) as f64 && n_sy <= (nfh - 1) as f64 {
                             filled = Some(sample_linear_clamped(&frames[nu], n_sx as f32, n_sy as f32));
                             break;
                         }
                     }
-                    out.pixels[y * w + x] =
+                    out.pixels[y * fw + x] =
                         filled.unwrap_or_else(|| sample_linear_clamped(&frames[i], sx as f32, sy as f32));
                 } else {
-                    out.pixels[y * w + x] = sample_linear_clamped(&frames[i], sx as f32, sy as f32);
+                    out.pixels[y * fw + x] = sample_linear_clamped(&frames[i], sx as f32, sy as f32);
                 }
             }
         }
@@ -1021,7 +1041,8 @@ pub fn propagate_power_window_track(
     }
 }
 
-/// Rasterizes an `AnimatedPowerWindow` at `time_sec` into a feathered `[0..1]` per-pixel mask.
+/// Rasterizes an `AnimatedPowerWindow` at `time_sec` into a feathered `[0..1]` per-pixel mask
+/// using an exact parallel scanline edge-crossing rasterizer ($O(H \cdot V + W \cdot H)$).
 pub fn rasterize_power_window_mask(
     window: &AnimatedPowerWindow,
     width: u32,
@@ -1038,24 +1059,57 @@ pub fn rasterize_power_window_mask(
     let poly = flatten_bezier_closed(&verts, 12);
     let mut mask = vec![0.0_f32; n];
     if poly.len() >= 3 {
-        for y in 0..h {
-            let py = y as f32 + 0.5;
-            let row = y * w;
-            for x in 0..w {
-                if point_in_poly_f32(&poly, x as f32 + 0.5, py) {
-                    mask[row + x] = 1.0;
+        // Precompute non-horizontal edges `(y_min, y_max, x_at_y0, inv_slope)` once!
+        let mut edges: Vec<(f32, f32, f32, f32)> = Vec::with_capacity(poly.len());
+        let mut j = poly.len() - 1;
+        for i in 0..poly.len() {
+            let (x0, y0) = (poly[j][0], poly[j][1]);
+            let (x1, y1) = (poly[i][0], poly[i][1]);
+            let dy = y1 - y0;
+            if dy.abs() > 1e-7 {
+                if y0 < y1 {
+                    edges.push((y0, y1, x0, (x1 - x0) / dy));
+                } else {
+                    edges.push((y1, y0, x1, (x0 - x1) / (-dy)));
                 }
             }
+            j = i;
         }
+        let edges_ref: &[(f32, f32, f32, f32)] = &edges;
+        crate::darkroom::par_for_rows(&mut mask, w, 128, |y, row| {
+            let py = y as f32 + 0.5;
+            let mut xs = Vec::with_capacity(8);
+            for &(y_min, y_max, x_start, inv_slope) in edges_ref {
+                if py >= y_min && py < y_max {
+                    xs.push(x_start + (py - y_min) * inv_slope);
+                }
+            }
+            if xs.len() < 2 {
+                return;
+            }
+            xs.sort_unstable_by(f32::total_cmp);
+            let mut k = 0usize;
+            while k + 1 < xs.len() {
+                let x_lo = (xs[k] - 0.5).ceil().max(0.0) as usize;
+                let x_hi = ((xs[k + 1] - 0.5).floor() + 1.0).clamp(0.0, w as f32) as usize;
+                if x_lo < x_hi {
+                    row[x_lo..x_hi].fill(1.0);
+                }
+                k += 2;
+            }
+        });
     }
     if window.feather_px > 0.25 {
         let sigma = (window.feather_px * 0.45).clamp(0.25, 48.0);
         mask = gaussian_blur_plane_f32(&mask, w, h, sigma);
     }
     let op = window.opacity.clamp(0.0, 1.0);
-    for m in &mut mask {
-        let v = if window.invert { 1.0 - *m } else { *m };
-        *m = (v * op).clamp(0.0, 1.0);
-    }
+    let inv = window.invert;
+    crate::darkroom::par_for_rows(&mut mask, w, 256, |_, row| {
+        for m in row {
+            let v = if inv { 1.0 - *m } else { *m };
+            *m = (v * op).clamp(0.0, 1.0);
+        }
+    });
     mask
 }
