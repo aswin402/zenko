@@ -471,6 +471,25 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                 bound_vars.insert(var_name.clone(), projected.clone());
                 bound_taints.insert(var_name.clone(), step_taint);
             }
+            let vision_image_path = match exec
+                .output
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get("vision_attached"))
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
+                true => exec
+                    .output
+                    .metadata
+                    .as_ref()
+                    .and_then(|m| m.get("preview_image_path").or_else(|| m.get("path")))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned),
+                false => None,
+            };
             BatchToolStepOutcome {
                 index: idx,
                 tool: exec.tool_name,
@@ -487,6 +506,7 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                 output_dedup_tokens_saved,
                 shunt_tokens_saved,
                 ccr_recovery,
+                vision_image_path,
             }
         };
 
@@ -514,6 +534,7 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                         output_dedup_tokens_saved: 0,
                         shunt_tokens_saved: 0,
                         ccr_recovery: false,
+                        vision_image_path: None,
                     });
                     continue;
                 }
@@ -547,6 +568,7 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                         output_dedup_tokens_saved: 0,
                         shunt_tokens_saved: 0,
                         ccr_recovery: false,
+                        vision_image_path: None,
                     });
                     halted = true;
                     continue;
@@ -676,6 +698,7 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                         output_dedup_tokens_saved: 0,
                         shunt_tokens_saved: 0,
                         ccr_recovery: false,
+                        vision_image_path: None,
                     });
                     completed_count += 1;
                     newly_denied.push(idx);

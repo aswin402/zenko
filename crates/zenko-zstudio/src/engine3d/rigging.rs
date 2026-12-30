@@ -737,7 +737,12 @@ pub fn eval_keyframe_vec3_sl(
     fallback: Vec3,
     extract: impl Fn(&Keyframe3D) -> Option<[f32; 3]>,
 ) -> Vec3 {
-    let mut prev: Option<(&Keyframe3D, Vec3)> = None;
+    // If the earliest keyframe omits this channel, anchor it to `fallback` so partial keyframes
+    // (e.g. `[{time_sec: 0}, {time_sec: 1, position: [0, 0.12, 0]}]`) interpolate cleanly from rest!
+    let mut prev: Option<(&Keyframe3D, Vec3)> = sorted
+        .first()
+        .filter(|first| extract(first).is_none())
+        .map(|&first| (first, fallback));
     for &kf in sorted {
         let Some(raw) = extract(kf) else {
             continue;
@@ -788,7 +793,10 @@ pub fn eval_keyframe_quat_slerp(
         }
     };
 
-    let mut prev: Option<(&Keyframe3D, [f32; 4])> = None;
+    let mut prev: Option<(&Keyframe3D, [f32; 4])> = sorted
+        .first()
+        .filter(|first| extract_q(first).is_none())
+        .map(|&first| (first, fallback_quat));
     for &kf in sorted {
         let Some(q1) = extract_q(kf) else {
             continue;

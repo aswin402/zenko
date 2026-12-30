@@ -700,6 +700,7 @@ impl Tool for BatchToolsTool {
         );
         let mut combined_diffs = Vec::new();
         let mut step_meta = Vec::with_capacity(total);
+        let mut vision_paths: Vec<String> = Vec::new();
 
         for step in &outcomes {
             let status_tag = match (step.skipped, step.is_error) {
@@ -774,6 +775,14 @@ impl Tool for BatchToolsTool {
                     obj.insert("ccr_recovery".into(), Value::Bool(true));
                 }
             }
+            if !step.is_error
+                && !step.skipped
+                && let Some(ref vp) = step.vision_image_path
+                && !vision_paths.contains(vp)
+                && vision_paths.len() < zenko_core::ZBROWSER_VISION_MAX_ATTACHMENTS_PER_TURN
+            {
+                vision_paths.push(vp.clone());
+            }
             step_meta.push(step_obj);
         }
 
@@ -782,17 +791,28 @@ impl Tool for BatchToolsTool {
             false => Some(combined_diffs.join("\n")),
         };
         let all_failed = succeeded == 0 && failed > 0;
+        let mut meta = json!({
+            "total": total,
+            "succeeded": succeeded,
+            "failed": failed,
+            "skipped": skipped,
+            "steps": step_meta,
+        });
+        if !vision_paths.is_empty()
+            && let Some(obj) = meta.as_object_mut()
+        {
+            obj.insert("vision_attached".into(), Value::Bool(true));
+            obj.insert(
+                "preview_image_path".into(),
+                Value::String(vision_paths[0].clone()),
+            );
+            obj.insert("preview_image_paths".into(), json!(vision_paths));
+        }
         Ok(ToolOutput {
             content: rendered,
             is_error: all_failed,
             diff,
-            metadata: Some(json!({
-                "total": total,
-                "succeeded": succeeded,
-                "failed": failed,
-                "skipped": skipped,
-                "steps": step_meta,
-            })),
+            metadata: Some(meta),
         })
     }
 }
@@ -909,6 +929,7 @@ mod tests {
                     output_dedup_tokens_saved: 0,
                     shunt_tokens_saved: 0,
                     ccr_recovery: false,
+                    vision_image_path: None,
                 })
                 .collect())
         }

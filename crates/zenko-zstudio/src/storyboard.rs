@@ -4,7 +4,8 @@
 //! deterministic motion design lints (Single-Focus, Pacing, Overflow, Contrast, Dead-Frame
 //! pixel variance) BEFORE expensive full-video encoding.
 
-use crate::constants::{STORYBOARD_DEFAULT_COLS, STORYBOARD_DEFAULT_ROWS};
+use crate::constants::{Rgba8, STORYBOARD_DEFAULT_COLS, STORYBOARD_DEFAULT_ROWS};
+use zenko_zcraft::constants::resolve_theme;
 use crate::error::{ZStudioError, ZStudioResult};
 use crate::layout::{DrawCmd, ResolvedScene, resolve_scene};
 use crate::qa_diff::{SafeZoneProfile, audit_scene_safe_zones};
@@ -429,25 +430,57 @@ pub fn compose_pixmaps_contact_sheet_png(frames: &[Pixmap]) -> ZStudioResult<Vec
         ((last * 2) / 3).min(last),
         last,
     ];
+    let selected: Vec<Pixmap> = picks.iter().map(|&idx| frames[idx].clone()).collect();
+    compose_pixmaps_contact_sheet_grid_png(&selected, 2, 2)
+}
+
+/// Composes an explicit list of rendered `Pixmap` frames into a `cols × rows` RGBA8 contact-sheet
+/// PNG (clamped to `1..=4` on each axis), preserving exact frame ordering for timestamped QA.
+pub fn compose_pixmaps_contact_sheet_grid_png(
+    frames: &[Pixmap],
+    cols: usize,
+    rows: usize,
+) -> ZStudioResult<Vec<u8>> {
+    if frames.is_empty() {
+        return Err(ZStudioError::render("cannot compose contact sheet from 0 frames"));
+    }
+    let cols = cols.clamp(1, 4);
+    let rows = rows.clamp(1, 4);
+    let capacity = (cols * rows).max(1);
+    let count = frames.len().min(capacity);
+    let eff_cols = cols.min(count).max(1);
+    let eff_rows = count.div_ceil(eff_cols).min(rows).max(1);
+
+    let indices: Vec<usize> = if frames.len() <= capacity {
+        (0..frames.len()).collect()
+    } else {
+        let last = frames.len() - 1;
+        let denom = capacity.saturating_sub(1).max(1);
+        (0..capacity)
+            .map(|slot| ((slot * last) / denom).min(last))
+            .collect()
+    };
+
     let src_w = usize::from(frames[0].width()).max(1);
     let src_h = usize::from(frames[0].height()).max(1);
     let tile_w = src_w.min(480).max(64);
     let tile_h = ((src_h * tile_w) / src_w).clamp(48, 360);
     let gap = 4usize;
-    let out_w = tile_w * 2 + gap;
-    let out_h = tile_h * 2 + gap;
+    let out_w = tile_w * eff_cols + gap * eff_cols.saturating_sub(1);
+    let out_h = tile_h * eff_rows + gap * eff_rows.saturating_sub(1);
+    let bg_rgba = Rgba8::from_rgb(resolve_theme(Some("obsidian_vermilion")).surface);
     let mut canvas = vec![0u8; out_w * out_h * 4];
     for px in canvas.chunks_exact_mut(4) {
-        px.copy_from_slice(&[24, 24, 28, 255]);
+        px.copy_from_slice(&[bg_rgba.r, bg_rgba.g, bg_rgba.b, 255]);
     }
 
-    for (slot, &fi) in picks.iter().enumerate() {
+    for (slot, &fi) in indices.iter().enumerate() {
         let pm = &frames[fi];
         let fw = usize::from(pm.width()).max(1);
         let fh = usize::from(pm.height()).max(1);
         let rgba = pm.clone().take_rgba8(ImageAlphaType::Alpha);
-        let ox = (slot % 2) * (tile_w + gap);
-        let oy = (slot / 2) * (tile_h + gap);
+        let ox = (slot % eff_cols) * (tile_w + gap);
+        let oy = (slot / eff_cols) * (tile_h + gap);
         for ty in 0..tile_h {
             let sy = ((ty * fh) / tile_h).min(fh - 1);
             let dst_row = (oy + ty) * out_w + ox;

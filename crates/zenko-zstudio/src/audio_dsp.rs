@@ -29,6 +29,24 @@ pub enum SfxKind {
     Riser,
 }
 
+pub const SFX_KINDS: &[&str] = &["whoosh", "pop", "click", "chime", "sub_drop", "riser"];
+
+impl SfxKind {
+    /// Parses an SFX identifier deterministically (zero regex).
+    pub fn parse(raw: &str) -> Option<Self> {
+        let key = raw.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+        match key.as_str() {
+            "whoosh" | "swoosh" | "swipe" => Some(Self::Whoosh),
+            "pop" | "blip" | "bubble" => Some(Self::Pop),
+            "click" | "tick" | "tap" => Some(Self::Click),
+            "chime" | "bell" | "ding" | "sparkle" => Some(Self::Chime),
+            "sub_drop" | "subdrop" | "drop" | "bass_drop" | "boom" => Some(Self::SubDrop),
+            "riser" | "swell" | "sweep_up" => Some(Self::Riser),
+            _ => None,
+        }
+    }
+}
+
 /// Built-in pure-Rust procedural soundtrack / ambient music beds (zero external audio plugins).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

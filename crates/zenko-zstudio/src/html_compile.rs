@@ -796,8 +796,18 @@ fn parse_css_declarations(raw: &str) -> Vec<(String, String)> {
     out
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum CssPosition {
+    #[default]
+    Static,
+    Relative,
+    Absolute,
+    Fixed,
+}
+
 #[derive(Debug, Clone, Default)]
 struct ComputedHtmlStyle {
+    position: CssPosition,
     display_flex: bool,
     flex_row: bool,
     grid_cols: Option<usize>,
@@ -810,6 +820,8 @@ struct ComputedHtmlStyle {
     flex: Option<f32>,
     x: Option<f32>,
     y: Option<f32>,
+    right: Option<f32>,
+    bottom: Option<f32>,
     fill: Option<PaintSpec>,
     background: Option<BackgroundSpec>,
     color: Option<String>,
@@ -975,6 +987,10 @@ fn apply_tailwind_class(st: &mut ComputedHtmlStyle, cls: &str) {
         return;
     }
     match cls {
+        "static" => st.position = CssPosition::Static,
+        "relative" => st.position = CssPosition::Relative,
+        "absolute" => st.position = CssPosition::Absolute,
+        "fixed" => st.position = CssPosition::Fixed,
         "flex" | "inline-flex" => { st.display_flex = true; st.flex_row = true; }
         "flex-row" => { st.display_flex = true; st.flex_row = true; }
         "flex-col" => { st.display_flex = true; st.flex_row = false; }
@@ -1043,6 +1059,29 @@ fn apply_tailwind_class(st: &mut ComputedHtmlStyle, cls: &str) {
                 && let Some(px) = lookup_tw_spacing(rest)
             {
                 st.padding = Some(px);
+            } else if let Some(rest) = cls.strip_prefix("inset-")
+                && let Some(px) = lookup_tw_spacing(rest)
+            {
+                st.x = Some(px);
+                st.y = Some(px);
+                st.right = Some(px);
+                st.bottom = Some(px);
+            } else if let Some(rest) = cls.strip_prefix("top-")
+                && let Some(px) = lookup_tw_spacing(rest)
+            {
+                st.y = Some(px);
+            } else if let Some(rest) = cls.strip_prefix("right-")
+                && let Some(px) = lookup_tw_spacing(rest)
+            {
+                st.right = Some(px);
+            } else if let Some(rest) = cls.strip_prefix("bottom-")
+                && let Some(px) = lookup_tw_spacing(rest)
+            {
+                st.bottom = Some(px);
+            } else if let Some(rest) = cls.strip_prefix("left-")
+                && let Some(px) = lookup_tw_spacing(rest)
+            {
+                st.x = Some(px);
             } else if let Some(rest) = cls.strip_prefix("w-")
                 && let Some(px) = lookup_tw_spacing(rest)
             {
@@ -1123,6 +1162,14 @@ fn apply_css_decl(
     let val = resolve_css_var(raw_val, vars);
     let low = val.to_ascii_lowercase();
     match key {
+        "position" => {
+            st.position = match low.as_str() {
+                "relative" => CssPosition::Relative,
+                "absolute" => CssPosition::Absolute,
+                "fixed" => CssPosition::Fixed,
+                _ => CssPosition::Static,
+            };
+        }
         "display" => match low.as_str() {
             "flex" | "inline-flex" => {
                 st.display_flex = true;
@@ -1199,6 +1246,24 @@ fn apply_css_decl(
                 st.y = Some(px);
             }
         }
+        "right" => {
+            if let Some(px) = parse_css_px(&low) {
+                st.right = Some(px);
+            }
+        }
+        "bottom" => {
+            if let Some(px) = parse_css_px(&low) {
+                st.bottom = Some(px);
+            }
+        }
+        "inset" => {
+            if let Some(px) = low.split_whitespace().next().and_then(parse_css_px) {
+                st.x = Some(px);
+                st.y = Some(px);
+                st.right = Some(px);
+                st.bottom = Some(px);
+            }
+        }
         "flex" | "flex-grow" => {
             if let Some(f) = low.split_whitespace().next().and_then(|s| s.parse::<f32>().ok()) {
                 st.flex = Some(f.max(0.0));
@@ -1245,7 +1310,10 @@ fn apply_css_decl(
             }
         }
         "border-radius" => {
-            if let Some(px) = low.split_whitespace().next().and_then(parse_css_px) {
+            let first = low.split_whitespace().next().unwrap_or("");
+            if first == "50%" || first == "100%" {
+                st.radius = Some(999.0);
+            } else if let Some(px) = parse_css_px(first) {
                 st.radius = Some(px);
             }
         }
@@ -1427,31 +1495,53 @@ fn build_scene_node_from_children(
         box_style.width = None;
         box_style.height = None;
     }
-    let children = compile_dom_children(&el.children, sheet, &st);
+    let (flow_children, abs_children) = compile_dom_children_partitioned(&el.children, sheet, &st);
 
-    if let Some(cols) = st.grid_cols {
-        SceneNode::Grid {
-            columns: cols,
-            gap: st.gap.or(Some(16.0)),
-            style: box_style,
-            children,
+    let build_flow = |style: BoxStyle, children: Vec<SceneNode>| {
+        if let Some(cols) = st.grid_cols {
+            SceneNode::Grid {
+                columns: cols,
+                gap: st.gap.or(Some(16.0)),
+                style,
+                children,
+            }
+        } else if st.display_flex && st.flex_row {
+            SceneNode::Row {
+                gap: st.gap.or(Some(16.0)),
+                align: st.align,
+                justify: st.justify,
+                style,
+                children,
+            }
+        } else {
+            SceneNode::Column {
+                gap: st.gap.or(Some(14.0)),
+                align: st.align,
+                justify: st.justify,
+                style,
+                children,
+            }
         }
-    } else if st.display_flex && st.flex_row {
-        SceneNode::Row {
-            gap: st.gap.or(Some(16.0)),
-            align: st.align,
-            justify: st.justify,
-            style: box_style,
-            children,
-        }
-    } else {
-        SceneNode::Column {
-            gap: st.gap.or(Some(14.0)),
-            align: st.align,
-            justify: st.justify,
-            style: box_style,
-            children,
-        }
+    };
+
+    if abs_children.is_empty() {
+        return build_flow(box_style, flow_children);
+    }
+
+    let flow_padding = box_style.padding.take();
+    let mut stack_children = Vec::with_capacity(abs_children.len() + 1);
+    if !flow_children.is_empty() {
+        let inner_style = BoxStyle {
+            padding: flow_padding,
+            ..Default::default()
+        };
+        stack_children.push(build_flow(inner_style, flow_children));
+    }
+    stack_children.extend(abs_children);
+
+    SceneNode::Stack {
+        style: box_style,
+        children: stack_children,
     }
 }
 
@@ -1460,11 +1550,22 @@ fn compile_dom_children(
     sheet: &CssStylesheet,
     parent_st: &ComputedHtmlStyle,
 ) -> Vec<SceneNode> {
-    let mut out = Vec::new();
+    let (mut flow, abs) = compile_dom_children_partitioned(nodes, sheet, parent_st);
+    flow.extend(abs);
+    flow
+}
+
+fn compile_dom_children_partitioned(
+    nodes: &[DomNode],
+    sheet: &CssStylesheet,
+    parent_st: &ComputedHtmlStyle,
+) -> (Vec<SceneNode>, Vec<SceneNode>) {
+    let mut flow = Vec::new();
+    let mut abs = Vec::new();
     for node in nodes {
         match node {
             DomNode::RawSvg(svg) => {
-                out.push(SceneNode::SvgEmbed {
+                flow.push(SceneNode::SvgEmbed {
                     svg: svg.clone(),
                     style: BoxStyle::default(),
                 });
@@ -1477,7 +1578,7 @@ fn compile_dom_children(
                     } else {
                         clean
                     };
-                    out.push(SceneNode::Text {
+                    flow.push(SceneNode::Text {
                         text: display,
                         size: parent_st.font_size,
                         bold: parent_st.bold,
@@ -1493,13 +1594,17 @@ fn compile_dom_children(
                 }
             }
             DomNode::Element(el) => {
+                let child_pos = compute_element_style(el, sheet).position;
                 if let Some(compiled) = compile_dom_element(el, sheet) {
-                    out.push(compiled);
+                    match child_pos {
+                        CssPosition::Absolute | CssPosition::Fixed => abs.push(compiled),
+                        CssPosition::Static | CssPosition::Relative => flow.push(compiled),
+                    }
                 }
             }
         }
     }
-    out
+    (flow, abs)
 }
 
 fn compile_dom_element(el: &DomElement, sheet: &CssStylesheet) -> Option<SceneNode> {
@@ -1663,7 +1768,9 @@ fn compile_dom_element(el: &DomElement, sheet: &CssStylesheet) -> Option<SceneNo
             // Container elements (`div`, `section`, `main`, `article`, `header`, `footer`, `ul`, `ol`, `nav`)
             let has_only_text = !el.children.is_empty()
                 && el.children.iter().all(|c| matches!(c, DomNode::Text(_)));
-            if has_only_text {
+            let needs_flex_alignment = st.display_flex
+                && (st.align != FlexAlign::Stretch || st.justify != FlexJustify::Start);
+            if has_only_text && !needs_flex_alignment {
                 let raw_txt = el.text_content();
                 if raw_txt.is_empty() {
                     return None;
@@ -1693,9 +1800,28 @@ fn compile_dom_element(el: &DomElement, sheet: &CssStylesheet) -> Option<SceneNo
 }
 
 fn to_box_style(el: &DomElement, st: &ComputedHtmlStyle) -> BoxStyle {
+    let is_positioned = matches!(st.position, CssPosition::Absolute | CssPosition::Fixed);
+    let (x, y, inset_left, inset_top, inset_right, inset_bottom) = if is_positioned {
+        let has_any =
+            st.x.is_some() || st.y.is_some() || st.right.is_some() || st.bottom.is_some();
+        (
+            None,
+            None,
+            if has_any { st.x } else { Some(0.0) },
+            if has_any { st.y } else { Some(0.0) },
+            st.right,
+            st.bottom,
+        )
+    } else {
+        (None, None, None, None, None, None)
+    };
     BoxStyle {
-        x: st.x,
-        y: st.y,
+        x,
+        y,
+        inset_left,
+        inset_top,
+        inset_right,
+        inset_bottom,
         width: st.width,
         height: st.height,
         flex: st.flex,

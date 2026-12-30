@@ -852,7 +852,15 @@ pub enum Primitive3D {
         #[serde(default)]
         a_offset: [f32; 3],
         #[serde(default)]
+        a_rotation_deg: [f32; 3],
+        #[serde(default = "default_scale_arr")]
+        a_scale: [f32; 3],
+        #[serde(default)]
         b_offset: [f32; 3],
+        #[serde(default)]
+        b_rotation_deg: [f32; 3],
+        #[serde(default = "default_scale_arr")]
+        b_scale: [f32; 3],
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resolution: Option<u16>,
     },
@@ -1223,13 +1231,13 @@ pub struct PartGroup3D {
     pub parent: Option<String>,
     #[serde(default)]
     pub members: Vec<String>,
-    #[serde(default)]
+    #[serde(default, alias = "mode")]
     pub match_mode: PartMatchMode3D,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pivot: Option<[f32; 3]>,
-    #[serde(default)]
+    #[serde(default, alias = "translation", alias = "pos")]
     pub position: [f32; 3],
-    #[serde(default)]
+    #[serde(default, alias = "rot", alias = "rotation")]
     pub rotation_deg: [f32; 3],
     #[serde(default = "default_scale_arr")]
     pub scale: [f32; 3],
@@ -1289,22 +1297,33 @@ impl PartGroup3D {
     }
 }
 
-/// Declarative keyframe stop on an `Object3D`, `Bone3D`, or `PartAnimation3D` timeline.
+/// Declarative keyframe stop on an `Object3D`, `Bone3D`, `PartGroup3D`, or `PartAnimation3D` timeline.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Keyframe3D {
+    #[serde(alias = "t", alias = "time")]
     pub time_sec: f32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "translation",
+        alias = "pos",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub position: Option<[f32; 3]>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "rot",
+        alias = "rotation",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub rotation_deg: Option<[f32; 3]>,
     /// Optional explicit `[x, y, z, w]` unit quaternion for gimbal-free SLERP interpolation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation_quat: Option<[f32; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<[f32; 3]>,
-    #[serde(default)]
+    #[serde(default, alias = "ease")]
     pub easing: Easing3D,
-    #[serde(default)]
+    #[serde(default, alias = "interp")]
     pub interpolation: KeyframeInterpolation3D,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_tangent: Option<[f32; 3]>,
@@ -1318,13 +1337,13 @@ pub struct Keyframe3D {
 pub struct PartAnimation3D {
     #[serde(default)]
     pub target: String,
-    #[serde(default)]
+    #[serde(default, alias = "mode")]
     pub match_mode: PartMatchMode3D,
     #[serde(default)]
     pub pivot: [f32; 3],
-    #[serde(default)]
+    #[serde(default, alias = "translation", alias = "pos")]
     pub position: [f32; 3],
-    #[serde(default)]
+    #[serde(default, alias = "rot", alias = "rotation")]
     pub rotation_deg: [f32; 3],
     #[serde(default = "default_scale_arr")]
     pub scale: [f32; 3],

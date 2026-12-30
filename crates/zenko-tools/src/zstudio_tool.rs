@@ -49,12 +49,13 @@ use zenko_zstudio::{
     MeshBakeConfig, MeshBakeMapKind, MulticamAngle, MulticamSwitch, NleAdjustmentClip, NleClip,
     NleColorGrade, NleEditOp, NleEditSpec, NleOverlay, NleVideoTrack, Object3D, PHOTO_LUT_PRESETS,
     PanoramaLayout, PhotoDocumentSpec, PhotoLayerNode, PhotoOp, Primitive3D, ProjectPatchOp,
-    ProxyPolicy, SHOWCASE_PRIMITIVES, SOUNDTRACK_KINDS, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS,
-    STUDIO_RECIPES, STUDIO_TEMPLATES, STUDIO_VIDEO_FORMATS, SafeZoneProfile, Scene3DSessionStore,
-    Scene3DSpec, Scene3DTxOp, SceneTransitionKind, SfxEvent, SfxKind, SoundtrackKind,
-    StudioAnimFormat, StudioCanvasSpec, StudioImageFormat, StudioMotionSpec, StudioPhotoSpec,
-    StudioProjectFile, StudioProjectPayload, StudioVideoFormat, SvgOptimizeOptions, Texture2D,
-    TextureLayer3D, TextureLayerKind, TextureStackSpec, VideoEncoderMode, ZStudioError, align_transcript_to_forced_words, analyze_part_features,
+    ProxyPolicy, SFX_KINDS, SHOWCASE_PRIMITIVES, SOUNDTRACK_KINDS, STUDIO_ANIM_FORMATS,
+    STUDIO_IMAGE_FORMATS, STUDIO_RECIPES, STUDIO_TEMPLATES, STUDIO_VIDEO_FORMATS,
+    SafeZoneProfile, Scene3DSessionStore, Scene3DSpec, Scene3DTxOp, SceneTransitionKind, SfxEvent,
+    SfxKind, SoundtrackKind, StudioAnimFormat, StudioCanvasSpec, StudioImageFormat,
+    StudioMotionSpec, StudioPhotoSpec, StudioProjectFile, StudioProjectPayload, StudioVideoFormat,
+    SvgOptimizeOptions, Texture2D, TextureLayer3D, TextureLayerKind, TextureStackSpec,
+    VideoEncoderMode, ZStudioError, align_transcript_to_forced_words, analyze_part_features,
     analyze_reference_gif_bytes, analyze_reference_rgba_sequence, analyze_wav_audio,
     apply_brand_kit_to_motion, apply_nle_edit_ops, apply_photo_pipeline_f32,
     apply_project_patches, audit_3d_print_dfm, bake_mesh_maps, bake_ops_to_cube_lut,
@@ -62,11 +63,12 @@ use zenko_zstudio::{
     compile_markdown_to_motion_spec, compile_material_preset, compile_multicam_to_nle_clips,
     compile_pdf_to_motion_spec, compile_pptx_to_motion_spec, compile_studio_recipe,
     compile_studio_template, compile_website_to_motion_spec, compile_zstudio_dsl,
-    compose_pixmaps_contact_sheet_png, compose_texture_stack, compute_part_clearance, concat_scene_wav_tracks,
-    cook_material_graph, decode_image_linear_f32, decode_image_rgba, decode_png_to_rgba8,
-    decode_wav_mono_f32, decode_wav_stereo_f32, detect_browser_required_features,
-    detect_faces_linear, detect_scene_cuts_file, displace_mesh_by_height_map, encode_hdr_rgbe,
-    encode_jpeg_baseline, encode_pixmaps_to_animated_webp, encode_pixmaps_to_apng,
+    compose_pixmaps_contact_sheet_grid_png, compose_pixmaps_contact_sheet_png,
+    compose_texture_stack, compute_part_clearance, concat_scene_wav_tracks, cook_material_graph,
+    decode_image_linear_f32, decode_image_rgba, decode_png_to_rgba8, decode_wav_mono_f32,
+    decode_wav_stereo_f32, detect_browser_required_features, detect_faces_linear,
+    detect_scene_cuts_file, displace_mesh_by_height_map, encode_hdr_rgbe, encode_jpeg_baseline,
+    encode_mono_f32_to_wav, encode_pixmaps_to_animated_webp, encode_pixmaps_to_apng,
     encode_pixmaps_to_gif, encode_pixmaps_to_video, encode_rgba8_to_webp, encode_tiff_linear,
     export_animated_scene3d_to_glb, export_motion_to_otio_json, export_nle_to_edl,
     export_nle_to_fcpxml, export_nle_to_otio_json, export_scene3d_to_3mf,
@@ -83,7 +85,8 @@ use zenko_zstudio::{
     render_studio_template, render_studio_video, resolve_canvas_preset,
     resolve_showcase_primitive, rgba8_to_premul_pixmap,
     sanitize_slug, section_slice_mesh, serialize_srt, split_text_to_caption_cues,
-    sync_audio_gcc_phat, synthesize_soundtrack_wav, trace_image_to_svg, wav_duration_sec,
+    sync_audio_gcc_phat, synthesize_sfx_pcm, synthesize_soundtrack_wav, trace_image_to_svg,
+    wav_duration_sec,
     words_to_caption_cues, wrap_html_for_browser_capture,
 };
 
@@ -130,7 +133,12 @@ impl Tool for ZStudioTool {
     }
 
     fn spec(&self) -> ToolSpec {
-        let presets: Vec<&str> = CANVAS_PRESETS.iter().map(|p| p.id).collect();
+        let mut presets: Vec<&str> = CANVAS_PRESETS.iter().map(|p| p.id).collect();
+        for mat_preset in MATERIAL_PRESET_NAMES {
+            if !presets.contains(mat_preset) {
+                presets.push(*mat_preset);
+            }
+        }
         let templates: Vec<&str> = STUDIO_TEMPLATES.iter().map(|t| t.id).collect();
         let themes: Vec<&str> = DOCUMENT_THEMES.iter().map(|t| t.id).collect();
         let showcase_primitives: Vec<&str> = SHOWCASE_PRIMITIVES.iter().map(|p| p.0).collect();
@@ -248,7 +256,7 @@ impl Tool for ZStudioTool {
             ("rows", json!({ "type": "integer", "description": "Storyboard contact sheet rows (1..=5, default 3)." })),
             ("template", json!({ "type": "string", "enum": templates, "description": "Named 60/30/10 template for `render_template` (or optional shortcut on `create_image`/`create_svg`)." })),
             ("data", json!({ "type": "object", "description": "Structured template payload (e.g. `title`, `subtitle`, `code`, `filename`, `metrics`, `commands`, `highlights`)." })),
-            ("preset", json!({ "type": "string", "enum": presets, "description": "Named canvas dimension preset (`og_card`, `hd_1080p`, `hd_720p`, `square`, `portrait_reel`, `diagram`, etc.)." })),
+            ("preset", json!({ "type": "string", "enum": presets, "description": "Named canvas dimension preset (`og_card`, `hd_1080p`, `hd_720p`, `square`, `portrait_reel`, `diagram`, etc.) OR procedural PBR material preset slug for `create_material`." })),
             ("theme", json!({ "type": "string", "enum": themes, "description": "Shared Zenko 60/30/10 theme ID (defaults to `obsidian_vermilion`)." })),
             ("width", json!({ "type": "integer", "description": "Explicit pixel width (32..=4096)." })),
             ("height", json!({ "type": "integer", "description": "Explicit pixel height (32..=4096)." })),
@@ -268,7 +276,7 @@ impl Tool for ZStudioTool {
             ("bgm_base_db", json!({ "type": "number", "description": "Base BGM gain in dB under voiceover (default `-16.0`; standalone soundtracks normalize cleanly to `-16 LUFS`)." })),
             ("bgm_duck_db", json!({ "type": "number", "description": "Sidechain BGM duck amount under speech in dB (default `-12.0`)." })),
             ("transcribe", json!({ "type": "boolean", "description": "For `analyze_audio`: run local STT transcription + acoustic VAD forced word alignment (`words[]` & `cues[]`, plus optional sibling `.srt` when `export_srt: true`)." })),
-            ("tracks", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered 48 kHz stereo audio tracks for `mix_audio` with automatic Plugin Delay Compensation (PDC) (`id`, `bus`, `role`: `voice|music|sfx|ambience`, `gain_db`, `pan` [-1..1], `gain_automation`, `pan_automation` [64-sample block-invariant `{ points: [{ time_sec, value }] }`], `mute`, `solo`, `duck_under_voice_db`, `duck_sensitivity`, `duck_fade_sec`, `fx`, `clips`: `[{ path|soundtrack, start_sec, source_in_sec, duration_sec, gain_db, pan, speed, maintain_pitch, fade_in_sec, fade_out_sec, fade_curve: constant_gain|constant_power|exponential, loop_clip, fx }]`)." })),
+            ("tracks", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered 48 kHz stereo audio tracks for `mix_audio` with automatic Plugin Delay Compensation (PDC) (`id`, `bus`, `role`: `voice|music|sfx|ambience`, `gain_db`, `pan` [-1..1], `gain_automation`, `pan_automation` [64-sample block-invariant `{ points: [{ time_sec, value }] }`], `mute`, `solo`, `duck_under_voice_db`, `duck_sensitivity`, `duck_fade_sec`, `fx`, `clips`: `[{ path|soundtrack|sfx, start_sec, source_in_sec, duration_sec, gain_db, pan, speed, maintain_pitch, fade_in_sec, fade_out_sec, fade_curve: constant_gain|constant_power|exponential, loop_clip, fx }]`). Also accepts top-level `soundtrack` + `sfx_events` directly." })),
             ("buses", json!({ "type": "array", "items": { "type": "object" }, "description": "Submix audio buses for `mix_audio` (`id`, `gain_db`, `pan`, `fx`)." })),
             ("fx", json!({ "type": "array", "items": { "type": "object" }, "description": "Broadcast DSP strip ops for single-file `mix_audio` (`parametric_eq`, `compressor`, `gate`, `true_peak_limiter`, `speech_enhance`, `de_esser`, `de_hum`, `de_noise`, `de_reverb`, `stereo_width`, `stereo_reverb`, `stereo_delay`, `multiband_compressor`, `pitch_shift`)." })),
             ("master_fx", json!({ "type": "array", "items": { "type": "object" }, "description": "Master bus DSP ops for `mix_audio` applied before broadcast BS.1770-4 loudness normalization & brick-wall true-peak limiting." })),
@@ -839,6 +847,44 @@ fn parse_motion_spec(args: &Value) -> std::result::Result<StudioMotionSpec, ZStu
         ] {
             obj.remove(key);
         }
+        // Normalize nested per-scene `transition: "crossfade" | { kind, duration_sec }` into
+        // canonical `transition_in` and `transition_sec` fields without losing explicit overrides.
+        if let Some(scenes) = obj.get_mut("scenes").and_then(Value::as_array_mut) {
+            for scene in scenes {
+                if let Some(s_obj) = scene.as_object_mut()
+                    && let Some(tr) = s_obj.remove("transition")
+                {
+                    match tr {
+                        Value::String(kind_str) => {
+                            s_obj
+                                .entry("transition_in")
+                                .or_insert(Value::String(kind_str));
+                        }
+                        Value::Object(tmap) => {
+                            if let Some(kind_val) = tmap
+                                .get("kind")
+                                .or_else(|| tmap.get("type"))
+                                .or_else(|| tmap.get("in"))
+                            {
+                                s_obj
+                                    .entry("transition_in")
+                                    .or_insert_with(|| kind_val.clone());
+                            }
+                            if let Some(dur_val) = tmap
+                                .get("duration_sec")
+                                .or_else(|| tmap.get("duration"))
+                                .or_else(|| tmap.get("sec"))
+                            {
+                                s_obj
+                                    .entry("transition_sec")
+                                    .or_insert_with(|| dur_val.clone());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
     }
     serde_json::from_value(motion_val).map_err(|e| {
         ZStudioError::invalid_arg(
@@ -1372,10 +1418,32 @@ async fn handle_mix_audio(
                     })
                     .await
                     .map_err(|e| ZStudioError::render(format!("soundtrack synth failed: {e}")))?
+                } else if let Some(sfx_name) = raw_c
+                    .get("sfx")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let kind = SfxKind::parse(sfx_name).ok_or_else(|| {
+                        ZStudioError::invalid_arg(
+                            format!("unknown `sfx` `{sfx_name}` on track `{id}` clip {c_idx}"),
+                            format!("Valid SFX: {}", SFX_KINDS.join(", ")),
+                        )
+                    })?;
+                    let seed = (t_idx as u64)
+                        .wrapping_mul(53)
+                        .wrapping_add(c_idx as u64)
+                        .wrapping_add(7);
+                    tokio::task::spawn_blocking(move || {
+                        let pcm = synthesize_sfx_pcm(kind, sample_rate, seed);
+                        encode_mono_f32_to_wav(&pcm, sample_rate)
+                    })
+                    .await
+                    .map_err(|e| ZStudioError::render(format!("sfx synth failed: {e}")))?
                 } else {
                     return Err(ZStudioError::invalid_arg(
-                        format!("track `{id}` clip {c_idx} requires `path` or `soundtrack`"),
-                        "Provide a workspace/`hub:` `.wav` `path` or procedural `soundtrack`.",
+                        format!("track `{id}` clip {c_idx} requires `path`, `soundtrack`, or `sfx`"),
+                        "Provide a workspace/`hub:` `.wav` `path`, procedural `soundtrack`, or procedural `sfx`.",
                     ));
                 };
 
@@ -1550,10 +1618,132 @@ async fn handle_mix_audio(
             }],
             ..Default::default()
         });
+    }
+
+    // Also support top-level `sfx_events` and `soundtrack` directly on `mix_audio`
+    // (both standalone without `tracks`/`path` AND layered onto an existing mix).
+    let parsed_sfx_events: Vec<SfxEvent> = if let Some(raw_ev) = args.get("sfx_events") {
+        serde_json::from_value(raw_ev.clone()).map_err(|e| {
+            ZStudioError::invalid_arg(
+                format!("invalid `sfx_events` array: {e}"),
+                format!(
+                    "Provide `sfx_events: [{{ kind: \"{}\", time_sec: 1.0, gain_db: -8.0 }}]`.",
+                    SFX_KINDS.join("|")
+                ),
+            )
+        })?
     } else {
+        Vec::new()
+    };
+
+    if let Some(st_name) = args
+        .get("soundtrack")
+        .or_else(|| args.get("ambient_sound"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let kind = SoundtrackKind::parse(st_name).ok_or_else(|| {
+            ZStudioError::invalid_arg(
+                format!("unknown top-level `soundtrack` `{st_name}` for `mix_audio`"),
+                format!("Valid soundtracks: {}", SOUNDTRACK_KINDS.join(", ")),
+            )
+        })?;
+        let sfx_end = parsed_sfx_events
+            .iter()
+            .map(|ev| ev.time_sec + 1.5)
+            .fold(0.0_f64, f64::max);
+        let dur = duration_sec
+            .unwrap_or_else(|| sfx_end.max(6.0))
+            .clamp(0.5, 180.0);
+        let wav_bytes = tokio::task::spawn_blocking(move || {
+            synthesize_soundtrack_wav(kind, dur, sample_rate, 1)
+        })
+        .await
+        .map_err(|e| ZStudioError::render(format!("soundtrack synth failed: {e}")))?;
+        let has_voice = tracks.iter().any(|t| matches!(t.role, AudioTrackRole::Voice));
+        let st_gain_db = args
+            .get("bgm_base_db")
+            .and_then(Value::as_f64)
+            .map(|v| v as f32)
+            .unwrap_or(if has_voice { -16.0 } else { 0.0 });
+        tracks.push(AudioMixTrack {
+            id: "soundtrack".into(),
+            role: AudioTrackRole::Music,
+            gain_db: st_gain_db,
+            duck_under_voice_db: if has_voice {
+                Some(
+                    args.get("bgm_duck_db")
+                        .and_then(Value::as_f64)
+                        .map(|v| v as f32)
+                        .unwrap_or(-12.0),
+                )
+            } else {
+                None
+            },
+            clips: vec![AudioMixClip {
+                wav_bytes,
+                start_sec: 0.0,
+                source_in_sec: 0.0,
+                duration_sec: Some(dur),
+                gain_db: 0.0,
+                pan: 0.0,
+                speed: 1.0,
+                maintain_pitch: true,
+                fade_in_sec: 0.15,
+                fade_out_sec: 0.35,
+                fade_curve: AudioFadeCurve::ConstantPower,
+                loop_clip: false,
+                fx: Vec::new(),
+            }],
+            ..Default::default()
+        });
+    }
+
+    if !parsed_sfx_events.is_empty() {
+        let sfx_clips = tokio::task::spawn_blocking(move || {
+            parsed_sfx_events
+                .into_iter()
+                .enumerate()
+                .map(|(idx, ev)| {
+                    let pcm = synthesize_sfx_pcm(
+                        ev.kind,
+                        sample_rate,
+                        (idx as u64).wrapping_mul(37).wrapping_add(11),
+                    );
+                    AudioMixClip {
+                        wav_bytes: encode_mono_f32_to_wav(&pcm, sample_rate),
+                        start_sec: ev.time_sec.max(0.0),
+                        source_in_sec: 0.0,
+                        duration_sec: None,
+                        gain_db: ev.gain_db,
+                        pan: 0.0,
+                        speed: 1.0,
+                        maintain_pitch: true,
+                        fade_in_sec: 0.0,
+                        fade_out_sec: 0.0,
+                        fade_curve: AudioFadeCurve::ConstantPower,
+                        loop_clip: false,
+                        fx: Vec::new(),
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .map_err(|e| ZStudioError::render(format!("sfx_events synth failed: {e}")))?;
+
+        tracks.push(AudioMixTrack {
+            id: "sfx".into(),
+            role: AudioTrackRole::Sfx,
+            clips: sfx_clips,
+            ..Default::default()
+        });
+    }
+
+    if tracks.is_empty() {
         return Err(ZStudioError::invalid_arg(
-            "missing `tracks` array or single-file `path` for `mix_audio`",
-            "Pass `tracks: [{ id, role, clips: [{ path }] }]`, or single-file `path` + `fx`/`speed`/`target_lufs`, or `path` + `sync_to_path` for waveform sync.",
+            "missing `tracks`, `path`, `soundtrack`, or `sfx_events` for `mix_audio`",
+            "Pass `tracks: [{ id, role, clips: [{ path | soundtrack | sfx }] }]`, single-file `path`, top-level `soundtrack`/`sfx_events`, or `path` + `sync_to_path` for waveform sync.",
         ));
     }
 
@@ -2403,8 +2593,80 @@ async fn handle_snapshot_frames(
             return Ok(out);
         }
         if matches!(ext.as_str(), "mp4" | "webm" | "gif" | "mov" | "mkv" | "apng") {
-            let cols = args.get("cols").and_then(Value::as_u64).unwrap_or(2).clamp(1, 4) as usize;
-            let rows = args.get("rows").and_then(Value::as_u64).unwrap_or(2).clamp(1, 4) as usize;
+            let explicit_cols = args.get("cols").and_then(Value::as_u64).map(|v| v.clamp(1, 4) as usize);
+            let explicit_rows = args.get("rows").and_then(Value::as_u64).map(|v| v.clamp(1, 4) as usize);
+            let requested_at_sec: Vec<f64> = args
+                .get("at_sec")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_f64)
+                        .filter(|t| t.is_finite() && *t >= 0.0)
+                        .take(16)
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let probe_path_str = resolved.display().to_string();
+            let probed_dur = tokio::task::spawn_blocking(move || {
+                probe_media_metadata(&probe_path_str)
+                    .ok()
+                    .and_then(|r| r.duration_sec)
+            })
+            .await
+            .ok()
+            .flatten();
+
+            let timestamps: Vec<f64> = if !requested_at_sec.is_empty() {
+                let max_t = probed_dur.map(|d| (d - 0.04).max(0.0));
+                requested_at_sec
+                    .into_iter()
+                    .map(|t| match max_t {
+                        Some(m) => t.clamp(0.0, m),
+                        None => t.max(0.0),
+                    })
+                    .collect()
+            } else {
+                let default_n = (explicit_cols.unwrap_or(2) * explicit_rows.unwrap_or(2)).clamp(1, 16);
+                match probed_dur {
+                    Some(dur) if dur > 0.1 => {
+                        if default_n == 1 {
+                            vec![dur * 0.5]
+                        } else {
+                            let start = dur * 0.08;
+                            let span = (dur * 0.84).max(0.01);
+                            let denom = (default_n - 1) as f64;
+                            (0..default_n)
+                                .map(|i| start + span * ((i as f64) / denom))
+                                .collect()
+                        }
+                    }
+                    _ => Vec::new(),
+                }
+            };
+
+            let (cols, rows) = match (explicit_cols, explicit_rows) {
+                (Some(c), Some(r)) => (c, r),
+                (Some(c), None) => {
+                    let n = timestamps.len().max(c);
+                    (c, n.div_ceil(c).clamp(1, 4))
+                }
+                (None, Some(r)) => {
+                    let n = timestamps.len().max(r);
+                    (n.div_ceil(r).clamp(1, 4), r)
+                }
+                (None, None) => match timestamps.len() {
+                    1 => (1, 1),
+                    2 => (2, 1),
+                    3 => (3, 1),
+                    4 | 0 => (2, 2),
+                    n => {
+                        let c = (n as f64).sqrt().ceil().clamp(1.0, 4.0) as usize;
+                        (c, n.div_ceil(c).clamp(1, 4))
+                    }
+                },
+            };
+
             let stem = resolved
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -2420,20 +2682,68 @@ async fn handle_snapshot_frames(
             if let Some(parent) = out_path.parent() {
                 tokio::fs::create_dir_all(parent).await?;
             }
-            let total_tiles = (cols * rows).max(1);
-            let vf = format!(
-                "thumbnail=n=12,scale=480:-2:force_original_aspect_ratio=decrease,tile={cols}x{rows}:padding=4:margin=4:color=0x18181c"
-            );
-            let status = tokio::process::Command::new("ffmpeg")
-                .args(["-y", "-v", "error", "-i"])
-                .arg(&resolved)
-                .args(["-vf", &vf, "-frames:v", "1"])
-                .arg(&out_path)
-                .status()
+
+            let mut extracted_frames: Vec<Vec<u8>> = Vec::with_capacity(timestamps.len());
+            let mut sampled_times: Vec<f64> = Vec::with_capacity(timestamps.len());
+            for &ts in &timestamps {
+                let mut frame_png: Option<Vec<u8>> = None;
+                for candidate in [ts, (ts - 0.12).max(0.0), 0.0] {
+                    let output = tokio::process::Command::new("ffmpeg")
+                        .args(["-v", "error", "-ss", &format!("{candidate:.3}"), "-i"])
+                        .arg(&resolved)
+                        .args([
+                            "-frames:v",
+                            "1",
+                            "-vf",
+                            "scale=480:-2:force_original_aspect_ratio=decrease",
+                            "-f",
+                            "image2pipe",
+                            "-vcodec",
+                            "png",
+                            "-",
+                        ])
+                        .output()
+                        .await
+                        .map_err(|e| {
+                            ZStudioError::render(format!("ffmpeg video frame extraction failed: {e}"))
+                        })?;
+                    if output.status.success() && !output.stdout.is_empty() {
+                        frame_png = Some(output.stdout);
+                        sampled_times.push((candidate * 1000.0).round() / 1000.0);
+                        break;
+                    }
+                    if candidate <= 0.0 {
+                        break;
+                    }
+                }
+                if let Some(bytes) = frame_png {
+                    extracted_frames.push(bytes);
+                }
+            }
+
+            let png_bytes = if !extracted_frames.is_empty() {
+                let grid_cols = cols;
+                let grid_rows = rows;
+                let sheet_png = tokio::task::spawn_blocking(move || {
+                    let mut pixmaps = Vec::with_capacity(extracted_frames.len());
+                    for raw_png in &extracted_frames {
+                        let img = decode_image_rgba(raw_png)?;
+                        pixmaps.push(rgba8_to_premul_pixmap(
+                            img.width,
+                            img.height,
+                            &img.pixels,
+                            img.width,
+                            img.height,
+                        )?);
+                    }
+                    compose_pixmaps_contact_sheet_grid_png(&pixmaps, grid_cols, grid_rows)
+                })
                 .await
-                .map_err(|e| ZStudioError::render(format!("ffmpeg video frame extraction failed: {e}")))?;
-            if !status.success() || !out_path.exists() {
-                // Fallback for very short clips where `thumbnail=n=12` yields 0 frames
+                .map_err(|e| ZStudioError::render(format!("contact sheet stitch failed: {e}")))??;
+                tokio::fs::write(&out_path, &sheet_png).await?;
+                sheet_png
+            } else {
+                // Fallback when ffprobe couldn't determine duration and no `at_sec` was passed
                 let vf_fb = format!(
                     "scale=480:-2:force_original_aspect_ratio=decrease,tile={cols}x{rows}:padding=4:margin=4:color=0x18181c"
                 );
@@ -2444,14 +2754,16 @@ async fn handle_snapshot_frames(
                     .arg(&out_path)
                     .status()
                     .await
-                    .map_err(|e| ZStudioError::render(format!("ffmpeg fallback frame extraction failed: {e}")))?;
+                    .map_err(|e| {
+                        ZStudioError::render(format!("ffmpeg fallback frame extraction failed: {e}"))
+                    })?;
                 if !fb.success() || !out_path.exists() {
                     return Err(ZStudioError::render(format!(
-                        "could not extract visual contact sheet from `{raw_media}` ({total_tiles} tiles)"
+                        "could not extract visual contact sheet from `{raw_media}`"
                     )));
                 }
-            }
-            let png_bytes = tokio::fs::read(&out_path).await?;
+                tokio::fs::read(&out_path).await?
+            };
             let vault_ref = write_output_with_vault(ctx, args, &out_path, &png_bytes).await?;
             let display = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
             let attach_preview = args
@@ -2469,6 +2781,8 @@ async fn handle_snapshot_frames(
                     "vault_path": vault_ref,
                     "cols": cols,
                     "rows": rows,
+                    "timestamps_sec": sampled_times,
+                    "duration_sec": probed_dur,
                     "bytes": png_bytes.len(),
                 })
                 .to_string(),
@@ -6874,24 +7188,17 @@ async fn handle_create_3d(
     let stateful_mode = scene_id_opt.is_some() || tx_op.is_some();
     let session_scene_key = format!("{}::{}", ctx.session_id, scene_id_opt.unwrap_or("default"));
 
-    // Fast path for non-eval transactional control/inspection verbs
+    // Fast path for snapshot-management control verbs that do not need incoming geometry
     if let Some(op) = tx_op
-        && op != Scene3DTxOp::Eval
+        && matches!(
+            op,
+            Scene3DTxOp::Checkpoint
+                | Scene3DTxOp::Rollback
+                | Scene3DTxOp::Undo
+                | Scene3DTxOp::Reset
+        )
     {
         match op {
-            Scene3DTxOp::Observe => {
-                let delta = scenes_3d.with_scene(&session_scene_key, |sc| sc.observe(theme))?;
-                return Ok(ToolOutput::ok(
-                    json!({
-                        "success": true,
-                        "action": "create_3d",
-                        "tx": "observe",
-                        "scene_id": scene_id_opt.unwrap_or("default"),
-                        "delta": delta,
-                    })
-                    .to_string(),
-                ));
-            }
             Scene3DTxOp::Checkpoint => {
                 let cp_name = args
                     .get("checkpoint")
@@ -6966,81 +7273,7 @@ async fn handle_create_3d(
                     .to_string(),
                 ));
             }
-            Scene3DTxOp::Inspect => {
-                let spec_snap =
-                    scenes_3d.with_scene(&session_scene_key, |sc| Ok(sc.to_scene_spec()))?;
-                let flat = flatten_scene3d_public(&spec_snap, time_sec, theme)?;
-                let target = args
-                    .get("target")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .unwrap_or("");
-                let other = args
-                    .get("other")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                let sec_axis = args.get("section_axis").and_then(Value::as_str).map(|s| {
-                    match s.to_ascii_lowercase().as_str() {
-                        "x" => Axis3D::X,
-                        "z" => Axis3D::Z,
-                        _ => Axis3D::Y,
-                    }
-                });
-                let sec_at = args.get("section_at").and_then(Value::as_f64).unwrap_or(0.0) as f32;
-
-                let matched_mesh = if target.is_empty() {
-                    flat.meshes.iter().find(|m| m.name != "studio_ground")
-                } else {
-                    flat.meshes
-                        .iter()
-                        .find(|m| m.name.eq_ignore_ascii_case(target))
-                        .or_else(|| {
-                            flat.meshes.iter().find(|m| {
-                                m.name
-                                    .to_ascii_lowercase()
-                                    .contains(&target.to_ascii_lowercase())
-                            })
-                        })
-                };
-                let Some(mesh_a) = matched_mesh else {
-                    return Err(ZStudioError::invalid_arg(
-                        format!("part `{target}` not found in 3D scene"),
-                        "Call `tx: \"observe\"` to list available part names.",
-                    ));
-                };
-                let features = analyze_part_features(mesh_a);
-                let clearance = other.and_then(|o_name| {
-                    flat.meshes
-                        .iter()
-                        .find(|m| {
-                            m.name.eq_ignore_ascii_case(o_name)
-                                || m.name
-                                    .to_ascii_lowercase()
-                                    .contains(&o_name.to_ascii_lowercase())
-                        })
-                        .map(|mesh_b| compute_part_clearance(mesh_a, mesh_b))
-                });
-                let section = sec_axis.map(|ax| section_slice_mesh(mesh_a, ax, sec_at));
-                let lint = lint_assembly(&flat.meshes);
-                let dfm_report = want_dfm.then(|| audit_3d_print_dfm(&flat, unit_scale_mm));
-                let stats = flat.stats();
-                return Ok(ToolOutput::ok(
-                    json!({
-                        "success": true,
-                        "action": "create_3d",
-                        "tx": "inspect",
-                        "stats": stats,
-                        "features": features,
-                        "clearance": clearance,
-                        "section": section,
-                        "lint": lint,
-                        "dfm": dfm_report,
-                    })
-                    .to_string(),
-                ));
-            }
-            Scene3DTxOp::Eval => {}
+            _ => {}
         }
     }
 
@@ -7075,6 +7308,31 @@ async fn handle_create_3d(
         Value::Object(flat)
     };
     normalize_scene3d_value(&mut scene_val, args);
+
+    // Record which render/camera/lighting keys were explicitly supplied on this call so stateful
+    // `scene_id` renders NEVER silently drop top-level overrides like `view: "quad"` or `view: "front"`.
+    let has_explicit_key = |k: &str| -> bool {
+        scene_val
+            .as_object()
+            .and_then(|o| o.get(k))
+            .is_some_and(|v| !v.is_null())
+    };
+    let explicit_camera = has_explicit_key("camera");
+    let explicit_view = has_explicit_key("view");
+    let explicit_shading = has_explicit_key("shading");
+    let explicit_environment = has_explicit_key("environment")
+        || args
+            .get("hdr_path")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+    let explicit_fog = has_explicit_key("fog");
+    let explicit_lights = has_explicit_key("lights");
+    let explicit_bg_top = has_explicit_key("background_top");
+    let explicit_bg_bottom = has_explicit_key("background_bottom");
+    let explicit_transparent_bg = has_explicit_key("transparent_bg");
+    let explicit_ground_grid = has_explicit_key("ground_grid");
+    let explicit_shadow_catcher = has_explicit_key("shadow_catcher_ground");
+    let explicit_post = has_explicit_key("post");
 
     let mut spec: Scene3DSpec = serde_json::from_value(scene_val).map_err(|e| {
         ZStudioError::invalid_arg(
@@ -7159,10 +7417,9 @@ async fn handle_create_3d(
         });
     }
 
-    // Jail every external 2D PBR map path BEFORE any transactional update or strict flattening!
+    // Jail every external 2D PBR map path BEFORE any transactional update, inspect, or flatten!
     jail_scene3d_spec_paths(ctx, &mut spec)?;
 
-    // Compile `ZStudio-Pipe` script and/or apply transactional CoW scene update
     let delete_parts: Vec<String> = args
         .get("delete_parts")
         .and_then(Value::as_array)
@@ -7175,17 +7432,18 @@ async fn handle_create_3d(
         .unwrap_or_default();
     let strict = args.get("strict").and_then(Value::as_bool).unwrap_or(false);
     let mut assembly_lint_warnings: Vec<String> = Vec::new();
+    let has_incoming_scene_content = script_opt.is_some()
+        || !spec.objects.is_empty()
+        || !spec.part_animations.is_empty()
+        || !spec.part_groups.is_empty()
+        || !spec.skeletons.is_empty()
+        || !delete_parts.is_empty();
 
     if stateful_mode {
         let should_eval = tx_op.is_none()
             || tx_op == Some(Scene3DTxOp::Eval)
-            || script_opt.is_some()
-            || !spec.objects.is_empty()
-            || !spec.part_animations.is_empty()
-            || !spec.part_groups.is_empty()
-            || !spec.skeletons.is_empty()
-            || !delete_parts.is_empty();
-        let (merged_spec, lint) = scenes_3d.with_scene(&session_scene_key, |sc| {
+            || has_incoming_scene_content;
+        let (mut merged_spec, lint) = scenes_3d.with_scene(&session_scene_key, |sc| {
             let lint = if should_eval {
                 let mut compiled = match script_opt {
                     Some(src) => Some(compile_zstudio_dsl(src, &sc.owned_parts_map())?),
@@ -7211,11 +7469,141 @@ async fn handle_create_3d(
             };
             Ok((sc.to_scene_spec(), lint))
         })?;
+
+        // Preserve any explicit render/camera/view/lighting overrides supplied on this call!
+        if explicit_camera {
+            merged_spec.camera = spec.camera.clone();
+        }
+        if explicit_view {
+            merged_spec.view = spec.view;
+        }
+        if explicit_shading {
+            merged_spec.shading = spec.shading;
+        }
+        if explicit_environment {
+            merged_spec.environment = spec.environment.clone();
+        }
+        if explicit_fog {
+            merged_spec.fog = spec.fog.clone();
+        }
+        if explicit_lights {
+            merged_spec.lights = spec.lights.clone();
+        }
+        if explicit_bg_top {
+            merged_spec.background_top = spec.background_top.clone();
+        }
+        if explicit_bg_bottom {
+            merged_spec.background_bottom = spec.background_bottom.clone();
+        }
+        if explicit_transparent_bg {
+            merged_spec.transparent_bg = spec.transparent_bg;
+        }
+        if explicit_ground_grid {
+            merged_spec.ground_grid = spec.ground_grid;
+        }
+        if explicit_shadow_catcher {
+            merged_spec.shadow_catcher_ground = spec.shadow_catcher_ground;
+        }
+        if explicit_post {
+            merged_spec.post = spec.post.clone();
+        }
+
+        // Now handle `tx: inspect` and `tx: observe` AFTER any incoming `import_mesh_path`/`script` has been merged!
+        if tx_op == Some(Scene3DTxOp::Inspect) {
+            let flat = flatten_scene3d_public(&merged_spec, time_sec, theme)?;
+            let target = args
+                .get("target")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let other = args
+                .get("other")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let sec_axis = args.get("section_axis").and_then(Value::as_str).map(|s| {
+                match s.to_ascii_lowercase().as_str() {
+                    "x" => Axis3D::X,
+                    "z" => Axis3D::Z,
+                    _ => Axis3D::Y,
+                }
+            });
+            let sec_at = args.get("section_at").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+
+            let matched_mesh = if target.is_empty() {
+                flat.meshes.iter().find(|m| m.name != "studio_ground")
+            } else {
+                flat.meshes
+                    .iter()
+                    .find(|m| m.name.eq_ignore_ascii_case(target))
+                    .or_else(|| {
+                        flat.meshes.iter().find(|m| {
+                            m.name
+                                .to_ascii_lowercase()
+                                .contains(&target.to_ascii_lowercase())
+                        })
+                    })
+            };
+            let Some(mesh_a) = matched_mesh else {
+                return Err(ZStudioError::invalid_arg(
+                    format!("part `{target}` not found in 3D scene"),
+                    "Call `tx: \"observe\"` or pass `import_mesh_path` / `script` to load parts first.",
+                ));
+            };
+            let features = analyze_part_features(mesh_a);
+            let clearance = other.and_then(|o_name| {
+                flat.meshes
+                    .iter()
+                    .find(|m| {
+                        m.name.eq_ignore_ascii_case(o_name)
+                            || m.name
+                                .to_ascii_lowercase()
+                                .contains(&o_name.to_ascii_lowercase())
+                    })
+                    .map(|mesh_b| compute_part_clearance(mesh_a, mesh_b))
+            });
+            let section = sec_axis.map(|ax| section_slice_mesh(mesh_a, ax, sec_at));
+            let inspect_lint = lint_assembly(&flat.meshes);
+            let dfm_report = want_dfm.then(|| audit_3d_print_dfm(&flat, unit_scale_mm));
+            let stats = flat.stats();
+            return Ok(ToolOutput::ok(
+                json!({
+                    "success": true,
+                    "action": "create_3d",
+                    "tx": "inspect",
+                    "stats": stats,
+                    "features": features,
+                    "clearance": clearance,
+                    "section": section,
+                    "lint": inspect_lint,
+                    "dfm": dfm_report,
+                })
+                .to_string(),
+            ));
+        }
+
+        if tx_op == Some(Scene3DTxOp::Observe) && !wants_render_output {
+            let delta = scenes_3d.with_scene(&session_scene_key, |sc| sc.observe(theme))?;
+            let flat = flatten_scene3d_public(&merged_spec, time_sec, theme)?;
+            return Ok(ToolOutput::ok(
+                json!({
+                    "success": true,
+                    "action": "create_3d",
+                    "tx": "observe",
+                    "scene_id": scene_id_opt.unwrap_or("default"),
+                    "delta": delta,
+                    "stats": flat.stats(),
+                })
+                .to_string(),
+            ));
+        }
+
         assembly_lint_warnings = lint.warnings;
         spec = merged_spec;
         // If purely evaluating a stateful scene with no explicit output requested, return compact delta!
         if !wants_render_output && tx_op == Some(Scene3DTxOp::Eval) {
             let delta = scenes_3d.with_scene(&session_scene_key, |sc| sc.observe(theme))?;
+            let flat = flatten_scene3d_public(&spec, time_sec, theme)?;
             return Ok(ToolOutput::ok(
                 json!({
                     "success": true,
@@ -7223,6 +7611,7 @@ async fn handle_create_3d(
                     "tx": "eval",
                     "scene_id": scene_id_opt.unwrap_or("default"),
                     "delta": delta,
+                    "stats": flat.stats(),
                 })
                 .to_string(),
             ));
@@ -7835,6 +8224,7 @@ async fn handle_create_3d(
         "mime_type": mime,
         "width": width,
         "height": height,
+        "view": spec.view,
         "theme": theme.id,
         "stats": stats,
         "bytes": bytes.len(),
@@ -8206,13 +8596,42 @@ async fn handle_create_material(
         .map_err(|e| ZStudioError::render(format!("material cook worker failed: {e}")))??;
 
     let slug = sanitize_slug(&mat_name);
-    let base_dir_str = args
+    let raw_output_opt = args
         .get("output")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| format!("hub:{HUB_SUBDIR_ZSTUDIO}/materials/{slug}"));
+        .map(ToOwned::to_owned);
+
+    // If the caller supplied a file path ending in a known media extension (e.g.
+    // `hub:zstudio/worn_metal_preview.png`), strip the extension for the PBR texture directory so
+    // we never create a bogus `*.png/` folder, and write the `.png` preview directly to that path.
+    let (base_dir_str, explicit_preview_raw): (String, Option<String>) = match raw_output_opt {
+        Some(raw) => {
+            let ext_lower = Path::new(&raw)
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase);
+            match ext_lower.as_deref() {
+                Some("png") => {
+                    let stripped = raw
+                        .rsplit_once('.')
+                        .map(|(stem_part, _)| stem_part.to_string())
+                        .unwrap_or_else(|| raw.clone());
+                    (stripped, Some(raw))
+                }
+                Some("jpg" | "jpeg" | "webp" | "tif" | "tiff" | "glb" | "mtlx") => {
+                    let stripped = raw
+                        .rsplit_once('.')
+                        .map(|(stem_part, _)| stem_part.to_string())
+                        .unwrap_or_else(|| raw.clone());
+                    (stripped, None)
+                }
+                _ => (raw, None),
+            }
+        }
+        None => (format!("hub:{HUB_SUBDIR_ZSTUDIO}/materials/{slug}"), None),
+    };
     let out_dir = resolve_output_path(ctx, &base_dir_str)?;
     tokio::fs::create_dir_all(&out_dir).await?;
 
@@ -8242,14 +8661,22 @@ async fn handle_create_material(
     let mut vision_attached = false;
 
     if let Some(png_bytes) = preview_png_opt {
-        let prev_name = format!("{slug}_preview.png");
-        let prev_path = out_dir.join(&prev_name);
+        let (prev_path, prev_raw_label) = if let Some(ref explicit_raw) = explicit_preview_raw {
+            let p = resolve_output_path(ctx, explicit_raw)?;
+            if let Some(parent) = p.parent() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+            (p, explicit_raw.clone())
+        } else {
+            let prev_name = format!("{slug}_preview.png");
+            (out_dir.join(&prev_name), format!("{base_dir_str}/{prev_name}"))
+        };
         tokio::fs::write(&prev_path, &png_bytes).await?;
         let display_rel = format_display_rel_path(
             &prev_path,
             &ctx.workspace_dir,
             &ctx.hub_dir,
-            &format!("{base_dir_str}/{prev_name}"),
+            &prev_raw_label,
         );
         preview_bytes_len = png_bytes.len();
         vision_attached =
@@ -9194,4 +9621,209 @@ async fn write_output_with_vault(
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_tool_ctx(root: &Path) -> ToolContext {
+        let ws = root.join("ws");
+        let data = root.join("data");
+        let hub = root.join("hub");
+        let _ = std::fs::create_dir_all(&ws);
+        let _ = std::fs::create_dir_all(&data);
+        let _ = std::fs::create_dir_all(&hub);
+        ToolContext {
+            session_id: "zstudio-test-sess".into(),
+            workspace_dir: ws,
+            data_dir: data,
+            hub_dir: hub,
+            shell_timeout_secs: 30,
+            auto_background_after_secs: 30,
+            max_output_bytes: 65_536,
+            headless_no_wait: true,
+            demote_bg: Arc::new(tokio::sync::Notify::new()),
+            file_state: None,
+        }
+    }
+
+    #[test]
+    fn parse_motion_spec_normalizes_nested_transition_object_and_string() {
+        let args = json!({
+            "action": "create_video",
+            "width": 640,
+            "height": 360,
+            "fps": 24,
+            "scenes": [
+                {
+                    "duration_sec": 1.0,
+                    "root": { "kind": "text", "text": "Intro" }
+                },
+                {
+                    "duration_sec": 1.5,
+                    "transition": { "kind": "crossfade", "duration_sec": 0.35 },
+                    "root": { "kind": "text", "text": "Scene 2" }
+                },
+                {
+                    "duration_sec": 1.0,
+                    "transition": "wipe_left",
+                    "root": { "kind": "text", "text": "Scene 3" }
+                }
+            ]
+        });
+        let spec = parse_motion_spec(&args).expect("parse nested transition");
+        assert_eq!(spec.scenes.len(), 3);
+        assert_eq!(spec.scenes[1].transition_in, SceneTransitionKind::Crossfade);
+        assert!((spec.scenes[1].transition_sec.unwrap_or(0.0) - 0.35).abs() < 1e-4);
+        assert_eq!(spec.scenes[2].transition_in, SceneTransitionKind::WipeLeft);
+    }
+
+    #[tokio::test]
+    async fn create_material_accepts_preset_and_strips_png_extension_from_output_dir() {
+        let root = std::env::temp_dir().join(format!("zenko_zstudio_mat_{}", zenko_core::new_id()));
+        let ctx = test_tool_ctx(&root);
+        let tool = ZStudioTool::new();
+
+        // Schema must explicitly allow material presets under `preset`
+        let spec = tool.spec();
+        let preset_enum = spec.parameters["properties"]["preset"]["enum"]
+            .as_array()
+            .expect("preset enum");
+        assert!(
+            preset_enum
+                .iter()
+                .any(|v| v.as_str() == Some("worn_painted_metal")),
+            "preset enum should include MATERIAL_PRESET_NAMES"
+        );
+
+        let out = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_material",
+                    "preset": "worn_painted_metal",
+                    "material_size": 64,
+                    "output": "hub:zstudio/worn_metal_preview.png"
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("create_material");
+        assert!(!out.is_error, "create_material failed: {}", out.content);
+        let parsed: Value = serde_json::from_str(&out.content).expect("json");
+        assert_eq!(parsed["preview"], "hub:zstudio/worn_metal_preview.png");
+        assert_eq!(parsed["output_dir"], "hub:zstudio/worn_metal_preview");
+        let preview_file = ctx.hub_dir.join("zstudio/worn_metal_preview.png");
+        let map_dir = ctx.hub_dir.join("zstudio/worn_metal_preview");
+        assert!(preview_file.is_file(), "preview PNG must be a file, not a directory");
+        assert!(map_dir.is_dir(), "texture map directory must use stripped stem");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn mix_audio_accepts_top_level_soundtrack_and_sfx_events() {
+        let root = std::env::temp_dir().join(format!("zenko_zstudio_aud_{}", zenko_core::new_id()));
+        let ctx = test_tool_ctx(&root);
+        let tool = ZStudioTool::new();
+
+        let out = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "mix_audio",
+                    "soundtrack": "warm_ambient",
+                    "duration_sec": 2.0,
+                    "sfx_events": [
+                        { "kind": "whoosh", "time_sec": 0.4, "gain_db": -8.0 },
+                        { "kind": "chime", "time_sec": 1.1, "gain_db": -6.0 }
+                    ],
+                    "output": "hub:zstudio/direct_mix.wav"
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("mix_audio");
+        assert!(!out.is_error, "mix_audio failed: {}", out.content);
+        let wav_path = ctx.hub_dir.join("zstudio/direct_mix.wav");
+        assert!(wav_path.is_file(), "direct mix WAV must be written");
+        let probe = probe_media_metadata(&wav_path.display().to_string()).expect("probe wav");
+        assert!(
+            probe.duration_sec.unwrap_or(0.0) >= 1.8,
+            "direct mix WAV duration should be ~2s, got {:?}",
+            probe.duration_sec
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn create_3d_inspect_loads_import_mesh_and_preserves_explicit_view_override() {
+        let root = std::env::temp_dir().join(format!("zenko_zstudio_3d_{}", zenko_core::new_id()));
+        let ctx = test_tool_ctx(&root);
+        let tool = ZStudioTool::new();
+
+        // 1. Export a tiny 2-part .glb via stateful scene_id
+        let export = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_3d",
+                    "scene_id": "rig_state_test",
+                    "script": "body = box(1,1,1)\nhead = sphere(0.4) | on(body)",
+                    "view": "iso",
+                    "width": 160,
+                    "height": 160,
+                    "out": ["hub:zstudio/two_part.glb", "hub:zstudio/iso.png"]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("create_3d export");
+        assert!(!export.is_error, "export failed: {}", export.content);
+
+        // 2. Inspecting an imported .glb directly on `tx: inspect` must load parts before inspecting
+        let inspect = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_3d",
+                    "tx": "inspect",
+                    "import_mesh_path": "hub:zstudio/two_part.glb"
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("create_3d inspect import");
+        assert!(!inspect.is_error, "inspect failed: {}", inspect.content);
+        let inspect_json: Value = serde_json::from_str(&inspect.content).expect("inspect json");
+        let parts = inspect_json["stats"]["parts"]
+            .as_array()
+            .expect("stats.parts array");
+        assert!(
+            parts.len() >= 2,
+            "tx: inspect with import_mesh_path must return imported sub-parts, got {parts:?}"
+        );
+
+        // 3. Reusing stateful `scene_id` with explicit `view: "quad"` must override stored `iso`
+        let quad = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_3d",
+                    "scene_id": "rig_state_test",
+                    "view": "quad",
+                    "width": 200,
+                    "height": 200,
+                    "output": "hub:zstudio/quad_override.png"
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("create_3d quad override");
+        assert!(!quad.is_error, "quad override failed: {}", quad.content);
+        let quad_json: Value = serde_json::from_str(&quad.content).expect("quad json");
+        assert_eq!(quad_json["view"], "quad");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

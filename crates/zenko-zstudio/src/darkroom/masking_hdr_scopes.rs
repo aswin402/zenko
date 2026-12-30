@@ -689,11 +689,22 @@ pub fn render_scopes_rgba(
 ) -> RgbaImage {
     let w = out_w.clamp(360, 1920) as usize;
     let h = out_h.clamp(160, 720) as usize;
-    let bg = theme.page_bg;
-    let surf = theme.surface;
-    let border = theme.border;
-    let fg = theme.ink_primary;
-    let accent = theme.accent;
+    // Additive phosphor scopes (Parade, Waveform, Vectorscope) require a dark monitor surface.
+    // When invoked under a light paper DocumentTheme, pull Zenko's dark Obsidian theme from the
+    // canonical theme registry (zero hardcoded RGBs) so traces never saturate white-on-white.
+    let surf_luma = 0.2126 * f32::from(theme.surface.r)
+        + 0.7152 * f32::from(theme.surface.g)
+        + 0.0722 * f32::from(theme.surface.b);
+    let eff_theme = if surf_luma > 96.0 {
+        zenko_zcraft::constants::resolve_theme(Some("obsidian_vermilion"))
+    } else {
+        theme
+    };
+    let bg = eff_theme.page_bg;
+    let surf = eff_theme.surface;
+    let border = eff_theme.border;
+    let fg = eff_theme.ink_primary;
+    let accent = eff_theme.accent;
 
     let mut pixels = vec![0u8; w * h * 4];
     for px in pixels.chunks_exact_mut(4) {

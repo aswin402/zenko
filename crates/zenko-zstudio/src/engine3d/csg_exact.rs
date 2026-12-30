@@ -493,7 +493,7 @@ fn split_active_mesh_against_bvh(
                 split_tri_by_cutter(frag, cutter, &mut work_b);
             }
             std::mem::swap(&mut work_a, &mut work_b);
-            if work_a.len() > 96 {
+            if work_a.len() > 4096 {
                 break;
             }
         }
@@ -624,20 +624,12 @@ pub fn boolean_csg_exact(a: &RawMesh, b: &RawMesh, op: BooleanOp3D) -> RawMesh {
         }
     }
 
-    // 4. Un-normalize into welded `f64` PolyMesh + run zero-error coplanar simplification
-    let mut raw_out = RawMesh::default();
-    for t in result_tris {
-        let p0 = to_world(t.a).to_f32();
-        let p1 = to_world(t.b).to_f32();
-        let p2 = to_world(t.c).to_f32();
-        let n = t.normal.to_f32();
-        let i0 = raw_out.push_vert(p0, n, super::math::Vec2::new(p0.x, p0.y));
-        let i1 = raw_out.push_vert(p1, n, super::math::Vec2::new(p1.x, p1.y));
-        let i2 = raw_out.push_vert(p2, n, super::math::Vec2::new(p2.x, p2.y));
-        raw_out.push_tri(i0, i1, i2);
-    }
-
-    let poly = PolyMesh::from_raw_mesh(&raw_out);
+    // 4. Un-normalize directly into f64 welded `PolyMesh` (no premature f32 truncation!),
+    //    seal conforming T-junctions, remove duplicate/opposite faces, and coplanar-simplify.
+    let mut poly = build_welded_polymesh_from_tris64(&result_tris, to_world, max_span);
+    dedup_and_cancel_faces_poly(&mut poly);
+    resolve_t_junctions_poly(&mut poly, max_span);
+    dedup_and_cancel_faces_poly(&mut poly);
     let simplified = simplify_coplanar_poly(&poly);
     simplified.to_raw_mesh(38.0)
 }
@@ -695,6 +687,338 @@ pub fn boolean_batch_subtract_exact(base: &RawMesh, tools: &[RawMesh]) -> RawMes
         cur = boolean_csg_exact(&cur, &combined_tool, BooleanOp3D::Subtract);
     }
     cur
+}
+
+// ============================================================================
+// Exact f64 Welding, Duplicate-Face Cancellation & Conforming T-Junction Sealing
+// ============================================================================
+
+fn build_welded_polymesh_from_tris64<F: Fn(DVec3) -> DVec3>(
+    tris: &[Tri64],
+    to_world: F,
+    _mesh_span: f64,
+) -> PolyMesh {
+    if tris.is_empty() {
+        return PolyMesh::default();
+    }
+    let eps = super::constants::INVARIANT_WELD_EPS;
+    let eps2 = eps * eps;
+    let raw_pts: Vec<DVec3> = tris
+        .iter()
+        .flat_map(|t| [to_world(t.a), to_world(t.b), to_world(t.c)])
+        .collect();
+    let mut order: Vec<(f64, usize)> = raw_pts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.x, i))
+        .collect();
+    order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+
+    let mut weld_map = vec![u32::MAX; raw_pts.len()];
+    let mut positions: Vec<DVec3> = Vec::with_capacity(raw_pts.len() / 2);
+    let mut uvs: Vec<[f64; 2]> = Vec::with_capacity(raw_pts.len() / 2);
+    let mut win_start = 0usize;
+
+    for pos_idx in 0..order.len() {
+        let (xi, vi) = order[pos_idx];
+        let pi = raw_pts[vi];
+        while win_start < pos_idx && xi - order[win_start].0 > eps {
+            win_start += 1;
+        }
+        let mut found = None;
+        for &(_, vj) in &order[win_start..pos_idx] {
+            let wid = weld_map[vj];
+            if wid == u32::MAX {
+                continue;
+            }
+            if pi.sub(positions[wid as usize]).len_sq() <= eps2 {
+                found = Some(wid);
+                break;
+            }
+        }
+        let id = match found {
+            Some(w) => w,
+            None => {
+                let nid = positions.len() as u32;
+                positions.push(pi);
+                uvs.push([pi.x, pi.y]);
+                nid
+            }
+        };
+        weld_map[vi] = id;
+    }
+
+    let mut faces = Vec::with_capacity(tris.len());
+    for ti in 0..tris.len() {
+        let a = weld_map[ti * 3];
+        let b = weld_map[ti * 3 + 1];
+        let c = weld_map[ti * 3 + 2];
+        if a == b || b == c || c == a {
+            continue;
+        }
+        let pa = positions[a as usize];
+        let pb = positions[b as usize];
+        let pc = positions[c as usize];
+        let cr = pb.sub(pa).cross(pc.sub(pa));
+        if cr.len_sq() < 1e-18 {
+            continue;
+        }
+        let n = cr.normalize();
+        let tag = if n.y > 0.7 {
+            super::cad_ops::FaceTag::Top
+        } else if n.y < -0.7 {
+            super::cad_ops::FaceTag::Bottom
+        } else {
+            super::cad_ops::FaceTag::Side
+        };
+        faces.push(PolyFace {
+            verts: [a, b, c],
+            tag,
+            surface: Some(super::cad_ops::AnalyticSurface::Plane {
+                origin: pa.to_array(),
+                normal: n.to_array(),
+            }),
+        });
+    }
+    PolyMesh {
+        positions,
+        uvs,
+        faces,
+    }
+}
+
+/// Removes duplicate identical triangles and cancels opposite-winding zero-volume pairs.
+fn dedup_and_cancel_faces_poly(poly: &mut PolyMesh) {
+    let mut seen: BTreeMap<[u32; 3], Vec<usize>> = BTreeMap::new();
+    let mut alive = vec![true; poly.faces.len()];
+    for (idx, f) in poly.faces.iter().enumerate() {
+        let [a, b, c] = f.verts;
+        if a == b || b == c || c == a {
+            alive[idx] = false;
+            continue;
+        }
+        let mut sorted = [a, b, c];
+        sorted.sort_unstable();
+        let entry = seen.entry(sorted).or_default();
+        let mut matched_prev = false;
+        for &prev_idx in entry.iter() {
+            if !alive[prev_idx] {
+                continue;
+            }
+            let [pa, pb, pc] = poly.faces[prev_idx].verts;
+            let same_orient = (a == pa && b == pb && c == pc)
+                || (a == pb && b == pc && c == pa)
+                || (a == pc && b == pa && c == pb);
+            if same_orient {
+                alive[idx] = false;
+                matched_prev = true;
+                break;
+            } else {
+                // Opposite orientation on identical triangle cancels both zero-thickness walls
+                alive[prev_idx] = false;
+                alive[idx] = false;
+                matched_prev = true;
+                break;
+            }
+        }
+        if !matched_prev {
+            entry.push(idx);
+        }
+    }
+    let mut kept = Vec::with_capacity(poly.faces.len());
+    for (idx, f) in poly.faces.iter().enumerate() {
+        if alive[idx] {
+            kept.push(f.clone());
+        }
+    }
+    poly.faces = kept;
+}
+
+/// Splits triangles whose open boundary edges pass collinearly through another vertex
+/// (T-junctions introduced by localized plane splitting), restoring watertight manifold topology.
+fn resolve_t_junctions_poly(poly: &mut PolyMesh, _mesh_span: f64) {
+    if poly.faces.is_empty() || poly.positions.len() < 3 {
+        return;
+    }
+    let eps = super::constants::INVARIANT_WELD_EPS;
+    let eps_sq = eps * eps;
+    let mut x_order: Vec<(f64, u32)> = poly
+        .positions
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.x, i as u32))
+        .collect();
+    x_order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+
+    for _pass in 0..8 {
+        let mut edge_counts: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+        for f in &poly.faces {
+            let [a, b, c] = f.verts;
+            for &(u, v) in &[(a, b), (b, c), (c, a)] {
+                let key = if u < v { (u, v) } else { (v, u) };
+                *edge_counts.entry(key).or_insert(0) += 1;
+            }
+        }
+        let boundary_edges: BTreeSet<(u32, u32)> = edge_counts
+            .into_iter()
+            .filter_map(|(edge, count)| (count == 1).then_some(edge))
+            .collect();
+        if boundary_edges.is_empty() {
+            break;
+        }
+
+        let mut next_faces: Vec<PolyFace> = Vec::with_capacity(poly.faces.len());
+        let mut split_count = 0usize;
+
+        for f in &poly.faces {
+            let [a, b, c] = f.verts;
+            let tri_edges = [(a, b, c), (b, c, a), (c, a, b)];
+            let mut did_split = false;
+
+            for &(u, v, opp) in &tri_edges {
+                let key = if u < v { (u, v) } else { (v, u) };
+                if !boundary_edges.contains(&key) {
+                    continue;
+                }
+                let pu = poly.positions[u as usize];
+                let pv = poly.positions[v as usize];
+                let popp = poly.positions[opp as usize];
+                let d = pv.sub(pu);
+                let len_sq = d.len_sq();
+                if len_sq < 1e-12 {
+                    continue;
+                }
+                let min_x = pu.x.min(pv.x) - eps;
+                let max_x = pu.x.max(pv.x) + eps;
+                let min_y = pu.y.min(pv.y) - eps;
+                let max_y = pu.y.max(pv.y) + eps;
+                let min_z = pu.z.min(pv.z) - eps;
+                let max_z = pu.z.max(pv.z) + eps;
+
+                let lo = x_order.partition_point(|&(x, _)| x < min_x);
+                let mut splits: Vec<(f64, u32)> = Vec::new();
+                for &(wx, w) in &x_order[lo..] {
+                    if wx > max_x {
+                        break;
+                    }
+                    if w == u || w == v || w == opp {
+                        continue;
+                    }
+                    let pw = poly.positions[w as usize];
+                    if pw.y < min_y || pw.y > max_y || pw.z < min_z || pw.z > max_z {
+                        continue;
+                    }
+                    if pw.sub(popp).len_sq() <= eps_sq
+                        || pw.sub(pu).len_sq() <= eps_sq
+                        || pw.sub(pv).len_sq() <= eps_sq
+                    {
+                        continue;
+                    }
+                    let rel = pw.sub(pu);
+                    let t = rel.dot(d) / len_sq;
+                    if t <= 1e-5 || t >= 1.0 - 1e-5 {
+                        continue;
+                    }
+                    let proj = d.scale(t);
+                    if rel.sub(proj).len_sq() <= eps_sq {
+                        splits.push((t, w));
+                    }
+                }
+
+                if !splits.is_empty() {
+                    splits.sort_unstable_by(|x, y| x.0.total_cmp(&y.0));
+                    splits.dedup_by(|x, y| x.1 == y.1);
+                    let mut prev = u;
+                    for &(_, w) in &splits {
+                        next_faces.push(PolyFace {
+                            verts: [prev, w, opp],
+                            tag: f.tag,
+                            surface: f.surface,
+                        });
+                        prev = w;
+                    }
+                    next_faces.push(PolyFace {
+                        verts: [prev, v, opp],
+                        tag: f.tag,
+                        surface: f.surface,
+                    });
+                    split_count += 1;
+                    did_split = true;
+                    break;
+                }
+            }
+
+            if !did_split {
+                next_faces.push(f.clone());
+            }
+        }
+
+        poly.faces = next_faces;
+        let pruned = prune_degenerate_needle_ears_poly(poly, eps);
+        dedup_and_cancel_faces_poly(poly);
+        if split_count == 0 && pruned == 0 {
+            break;
+        }
+    }
+}
+
+/// Removes zero-altitude collinear needle ears `[u, v, opp]` created by vertex welding where
+/// `opp` lies on segment `(u, v)`, edge `(u, v)` is a lone boundary edge (`count == 1`), and
+/// both split edges `(u, opp)` and `(opp, v)` are over-shared (`count >= 3`).
+fn prune_degenerate_needle_ears_poly(poly: &mut PolyMesh, eps: f64) -> usize {
+    let eps_sq = eps * eps;
+    let mut edge_counts: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+    for f in &poly.faces {
+        let [a, b, c] = f.verts;
+        for &(u, v) in &[(a, b), (b, c), (c, a)] {
+            let key = if u < v { (u, v) } else { (v, u) };
+            *edge_counts.entry(key).or_insert(0) += 1;
+        }
+    }
+    let mut kept = Vec::with_capacity(poly.faces.len());
+    let mut removed = 0usize;
+    for f in &poly.faces {
+        let [a, b, c] = f.verts;
+        let mut is_needle_ear = false;
+        for &(u, v, opp) in &[(a, b, c), (b, c, a), (c, a, b)] {
+            let k_uv = if u < v { (u, v) } else { (v, u) };
+            let k_uo = if u < opp { (u, opp) } else { (opp, u) };
+            let k_ov = if opp < v { (opp, v) } else { (v, opp) };
+            if edge_counts.get(&k_uv).copied().unwrap_or(0) == 1
+                && edge_counts.get(&k_uo).copied().unwrap_or(0) >= 3
+                && edge_counts.get(&k_ov).copied().unwrap_or(0) >= 3
+            {
+                let pu = poly.positions[u as usize];
+                let pv = poly.positions[v as usize];
+                let po = poly.positions[opp as usize];
+                let d = pv.sub(pu);
+                let len_sq = d.len_sq();
+                if len_sq > 1e-12 {
+                    let rel = po.sub(pu);
+                    let t = rel.dot(d) / len_sq;
+                    if t > 0.0 && t < 1.0 && rel.sub(d.scale(t)).len_sq() <= eps_sq * 4.0 {
+                        is_needle_ear = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if is_needle_ear {
+            for &(u, v) in &[(a, b), (b, c), (c, a)] {
+                let key = if u < v { (u, v) } else { (v, u) };
+                if let Some(cnt) = edge_counts.get_mut(&key) {
+                    *cnt = cnt.saturating_sub(1);
+                }
+            }
+            removed += 1;
+        } else {
+            kept.push(f.clone());
+        }
+    }
+    if removed > 0 {
+        poly.faces = kept;
+    }
+    removed
 }
 
 // ============================================================================

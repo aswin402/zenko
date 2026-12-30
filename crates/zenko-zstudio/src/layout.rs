@@ -502,7 +502,7 @@ fn emit_background(ctx: &mut LayoutCtx<'_>, bg: Option<&BackgroundSpec>) {
     }
 }
 
-fn node_flex(node: &SceneNode) -> f32 {
+fn node_box_style(node: &SceneNode) -> Option<&BoxStyle> {
     match node {
         SceneNode::Row { style, .. }
         | SceneNode::Column { style, .. }
@@ -534,9 +534,9 @@ fn node_flex(node: &SceneNode) -> f32 {
         | SceneNode::TextOutline { style, .. }
         | SceneNode::AdjustmentLayer { style, .. }
         | SceneNode::TrackMatteGroup { style, .. }
-        | SceneNode::PerspectiveCard { style, .. } => style.flex.unwrap_or(0.0).max(0.0),
-        SceneNode::Spacer { flex, .. } => flex.unwrap_or(0.0).max(0.0),
-        SceneNode::Circle { .. }
+        | SceneNode::PerspectiveCard { style, .. } => Some(style),
+        SceneNode::Spacer { .. }
+        | SceneNode::Circle { .. }
         | SceneNode::Ellipse { .. }
         | SceneNode::Line { .. }
         | SceneNode::Path { .. }
@@ -550,7 +550,17 @@ fn node_flex(node: &SceneNode) -> f32 {
         | SceneNode::Arrow { .. }
         | SceneNode::VariableStroke { .. }
         | SceneNode::EnvelopeWarp { .. }
-        | SceneNode::ShapeBlend { .. } => 0.0,
+        | SceneNode::ShapeBlend { .. } => None,
+    }
+}
+
+fn node_flex(node: &SceneNode) -> f32 {
+    match node {
+        SceneNode::Spacer { flex, .. } => flex.unwrap_or(0.0).max(0.0),
+        other => node_box_style(other)
+            .and_then(|s| s.flex)
+            .unwrap_or(0.0)
+            .max(0.0),
     }
 }
 
@@ -853,8 +863,30 @@ fn measure_node(ctx: &LayoutCtx<'_>, node: &SceneNode, avail_w: f32, avail_h: f3
             }
             (w, style.height.unwrap_or(total_h))
         }
-        SceneNode::Stack { style, children }
-        | SceneNode::TransformGroup { style, children } => {
+        SceneNode::Stack { style, children } => {
+            let w = style.width.unwrap_or(avail_w);
+            let has_inset_child = children
+                .iter()
+                .any(|ch| node_box_style(ch).is_some_and(BoxStyle::has_inset));
+            let mut flow_h = 0.0_f32;
+            let mut any_h = 0.0_f32;
+            for ch in children {
+                let (_, ch_h) = measure_node(ctx, ch, w, avail_h);
+                any_h = any_h.max(ch_h);
+                if !node_box_style(ch).is_some_and(BoxStyle::has_inset) {
+                    flow_h = flow_h.max(ch_h);
+                }
+            }
+            let h = style.height.unwrap_or_else(|| {
+                if has_inset_child && flow_h > 0.0 {
+                    flow_h
+                } else {
+                    any_h.max(avail_h)
+                }
+            });
+            (w, h)
+        }
+        SceneNode::TransformGroup { style, children } => {
             let w = style.width.unwrap_or(avail_w);
             let mut max_h = 0.0_f32;
             for ch in children {
@@ -1534,7 +1566,46 @@ fn layout_node_inner(
             let bh = style.height.unwrap_or(h);
             let local_bg = emit_box_chrome(ctx, bx, by, bw, bh, style, 0.0, op).unwrap_or(parent_bg);
             for ch in children {
-                layout_node(ctx, ch, bx, by, bw, bh, local_bg, op, depth + 1)?;
+                if let Some(cs) = node_box_style(ch)
+                    && cs.has_inset()
+                {
+                    let avail_cw = (bw
+                        - cs.inset_left.unwrap_or(0.0)
+                        - cs.inset_right.unwrap_or(0.0))
+                    .max(16.0);
+                    let avail_ch = (bh
+                        - cs.inset_top.unwrap_or(0.0)
+                        - cs.inset_bottom.unwrap_or(0.0))
+                    .max(16.0);
+                    let (mw, mh) = measure_node(ctx, ch, avail_cw, avail_ch);
+                    let cw = cs.width.unwrap_or_else(|| {
+                        if cs.inset_left.is_some() && cs.inset_right.is_some() {
+                            avail_cw
+                        } else {
+                            mw.min(avail_cw)
+                        }
+                    });
+                    let ch_h = cs.height.unwrap_or_else(|| {
+                        if cs.inset_top.is_some() && cs.inset_bottom.is_some() {
+                            avail_ch
+                        } else {
+                            mh.min(avail_ch)
+                        }
+                    });
+                    let cx = match (cs.inset_left, cs.inset_right) {
+                        (Some(l), _) => bx + l,
+                        (None, Some(r)) => bx + bw - r - cw,
+                        (None, None) => bx,
+                    };
+                    let cy = match (cs.inset_top, cs.inset_bottom) {
+                        (Some(t), _) => by + t,
+                        (None, Some(b)) => by + bh - b - ch_h,
+                        (None, None) => by,
+                    };
+                    layout_node(ctx, ch, cx, cy, cw, ch_h, local_bg, op, depth + 1)?;
+                } else {
+                    layout_node(ctx, ch, bx, by, bw, bh, local_bg, op, depth + 1)?;
+                }
             }
             Ok(())
         }

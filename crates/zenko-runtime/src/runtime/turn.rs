@@ -4177,18 +4177,31 @@ impl AgentRuntime {
                     .and_then(|m| m.get("vision_attached"))
                     .and_then(Value::as_bool)
                     == Some(true)
-                    && let Some(img_path) = done
-                        .output
-                        .metadata
-                        .as_ref()
-                        .and_then(|m| {
-                            m.get("preview_image_path")
-                                .or_else(|| m.get("path"))
-                        })
-                        .and_then(Value::as_str)
+                    && let Some(meta) = done.output.metadata.as_ref()
                     && let Some(obj) = tool_payload.as_object_mut()
                 {
-                    obj.insert("image_path".into(), json!(img_path));
+                    if let Some(paths) = meta
+                        .get("preview_image_paths")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToOwned::to_owned)
+                                .collect::<Vec<_>>()
+                        })
+                        .filter(|v| !v.is_empty())
+                    {
+                        obj.insert("image_path".into(), json!(paths[0]));
+                        obj.insert("image_paths".into(), json!(paths));
+                    } else if let Some(img_path) = meta
+                        .get("preview_image_path")
+                        .or_else(|| meta.get("path"))
+                        .and_then(Value::as_str)
+                    {
+                        obj.insert("image_path".into(), json!(img_path));
+                    }
                 }
                 let ev = self.store.append_event(
                     &session_id,

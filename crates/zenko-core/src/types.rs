@@ -478,6 +478,8 @@ pub struct BatchToolStepOutcome {
     pub shunt_tokens_saved: u64,
     #[serde(default)]
     pub ccr_recovery: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision_image_path: Option<String>,
 }
 
 /// Declarative PTY terminal action for persistent `shell_exec(session=...)` sessions.

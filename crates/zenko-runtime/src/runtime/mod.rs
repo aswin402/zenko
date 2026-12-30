@@ -7541,17 +7541,56 @@ fn events_to_chat_messages_with_reminders(
                     name,
                     images: Vec::new(),
                 });
-                if vision_event_indices.contains(&ev_idx)
-                    && let Some(path) = ev.content_json.get("image_path").and_then(Value::as_str)
-                    && let Ok(bytes) = std::fs::read(path)
-                    && !bytes.is_empty()
-                    && bytes.len() <= zenko_core::ZBROWSER_VISION_MAX_IMAGE_BYTES
-                {
-                    pending_images.push(zenko_core::ImageAttachment {
-                        mime_type: "image/png".into(),
-                        data_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
-                        label: Some(path.to_string()),
-                    });
+                if vision_event_indices.contains(&ev_idx) {
+                    let img_paths: Vec<&str> = ev
+                        .content_json
+                        .get("image_paths")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .collect::<Vec<_>>()
+                        })
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or_else(|| {
+                            ev.content_json
+                                .get("image_path")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .into_iter()
+                                .collect()
+                        });
+                    for path in img_paths
+                        .into_iter()
+                        .take(zenko_core::ZBROWSER_VISION_MAX_ATTACHMENTS_PER_TURN)
+                    {
+                        if let Ok(bytes) = std::fs::read(path)
+                            && !bytes.is_empty()
+                            && bytes.len() <= zenko_core::ZBROWSER_VISION_MAX_IMAGE_BYTES
+                        {
+                            let mime_type = match std::path::Path::new(path)
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .unwrap_or("")
+                                .to_ascii_lowercase()
+                                .as_str()
+                            {
+                                "jpg" | "jpeg" => "image/jpeg",
+                                "webp" => "image/webp",
+                                "gif" => "image/gif",
+                                _ => "image/png",
+                            };
+                            pending_images.push(zenko_core::ImageAttachment {
+                                mime_type: mime_type.into(),
+                                data_base64: base64::engine::general_purpose::STANDARD
+                                    .encode(&bytes),
+                                label: Some(path.to_string()),
+                            });
+                        }
+                    }
                 }
             }
             EventRole::System => {}

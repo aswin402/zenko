@@ -12,9 +12,9 @@ use super::bvh::MeshBvh;
 use super::cad_ops::{
     apply_mesh_ops, build_iso_thread_mesh, build_loft_mesh, build_nurbs_tube_mesh, build_sweep_mesh,
 };
-use super::csg_exact::boolean_csg_exact;
+use super::csg_exact::{boolean_batch_subtract_exact, boolean_csg_exact};
 use super::io::{decode_base64_bytes, import_glb_bytes, import_obj_str, import_stl_bytes};
-use super::math::{Vec2, Vec3, rotate_around_axis};
+use super::math::{Mat4, Vec2, Vec3, rotate_around_axis};
 use super::organic::build_parametric_surface_mesh;
 use super::scene_extras::{
     build_fat_line2_mesh, build_heightfield_mesh, build_points_cloud_mesh, build_torus_knot_mesh,
@@ -252,9 +252,24 @@ pub fn build_primitive_mesh(prim: &Primitive3D) -> RawMesh {
             a,
             b,
             a_offset,
+            a_rotation_deg,
+            a_scale,
             b_offset,
+            b_rotation_deg,
+            b_scale,
             resolution,
-        } => build_boolean_csg_mesh(*op, a, b, *a_offset, *b_offset, *resolution),
+        } => build_boolean_csg_mesh(
+            *op,
+            a,
+            b,
+            *a_offset,
+            *a_rotation_deg,
+            *a_scale,
+            *b_offset,
+            *b_rotation_deg,
+            *b_scale,
+            *resolution,
+        ),
         Primitive3D::ImportMesh {
             format,
             data_base64,
@@ -486,24 +501,106 @@ fn build_sdf_tree_mesh(
 /// Hard-surface CSG Boolean (`Union | Subtract | Intersect`) on any two `Primitive3D` shapes.
 /// Uses exact BVH4-localized polyhedral CSG + zero-error coplanar simplification by default
 /// (`resolution == None`), with optional Surface Nets voxel SDF fallback when `resolution` is set.
+fn transform_raw_mesh_mat4(mesh: &mut RawMesh, m: Mat4) {
+    let det3 = m.m[0][0] * (m.m[1][1] * m.m[2][2] - m.m[1][2] * m.m[2][1])
+        - m.m[1][0] * (m.m[0][1] * m.m[2][2] - m.m[0][2] * m.m[2][1])
+        + m.m[2][0] * (m.m[0][1] * m.m[1][2] - m.m[0][2] * m.m[1][1]);
+    for v in &mut mesh.vertices {
+        v.pos = m.transform_point(v.pos);
+        v.normal = m.transform_normal(v.normal);
+    }
+    if det3 < 0.0 {
+        for tri in &mut mesh.indices {
+            tri.swap(1, 2);
+        }
+    }
+}
+
+/// Flattens chained exact `Subtract` CSG trees (`((base - tool1) - tool2) - ...`) into a single
+/// base mesh + tool list so `boolean_batch_subtract_exact` cuts all disjoint holes in one pass
+/// without accumulating sequential T-junction coplanar cracks!
+fn flatten_exact_subtract_chain<'a>(
+    prim: &'a Primitive3D,
+    acc_m: Mat4,
+    out_tools: &mut Vec<RawMesh>,
+) -> (&'a Primitive3D, Mat4) {
+    if let Primitive3D::BooleanCsg {
+        op: BooleanOp3D::Subtract,
+        a,
+        b,
+        a_offset,
+        a_rotation_deg,
+        a_scale,
+        b_offset,
+        b_rotation_deg,
+        b_scale,
+        resolution: None,
+    } = prim
+    {
+        let ma = acc_m.mul(Mat4::from_trs(
+            Vec3::from_array(*a_offset),
+            Vec3::from_array(*a_rotation_deg),
+            Vec3::from_array(*a_scale),
+        ));
+        let mb = acc_m.mul(Mat4::from_trs(
+            Vec3::from_array(*b_offset),
+            Vec3::from_array(*b_rotation_deg),
+            Vec3::from_array(*b_scale),
+        ));
+        let mut tool_mesh = build_primitive_mesh(b);
+        transform_raw_mesh_mat4(&mut tool_mesh, mb);
+        out_tools.push(tool_mesh);
+        return flatten_exact_subtract_chain(a, ma, out_tools);
+    }
+    (prim, acc_m)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_boolean_csg_mesh(
     op: BooleanOp3D,
     a: &Primitive3D,
     b: &Primitive3D,
     a_offset: [f32; 3],
+    a_rotation_deg: [f32; 3],
+    a_scale: [f32; 3],
     b_offset: [f32; 3],
+    b_rotation_deg: [f32; 3],
+    b_scale: [f32; 3],
     resolution: Option<u16>,
 ) -> RawMesh {
+    let ma = Mat4::from_trs(
+        Vec3::from_array(a_offset),
+        Vec3::from_array(a_rotation_deg),
+        Vec3::from_array(a_scale),
+    );
+    let mb = Mat4::from_trs(
+        Vec3::from_array(b_offset),
+        Vec3::from_array(b_rotation_deg),
+        Vec3::from_array(b_scale),
+    );
+
+    // Batched exact subtraction for chained `cut(h1) | cut(h2) | ...` trees!
+    if resolution.is_none() && op == BooleanOp3D::Subtract {
+        let mut tools = Vec::new();
+        let mut b_mesh = build_primitive_mesh(b);
+        transform_raw_mesh_mat4(&mut b_mesh, mb);
+        tools.push(b_mesh);
+        let (base_prim, base_m) = flatten_exact_subtract_chain(a, ma, &mut tools);
+        if tools.len() > 1 {
+            tools.reverse();
+            let mut base_mesh = build_primitive_mesh(base_prim);
+            transform_raw_mesh_mat4(&mut base_mesh, base_m);
+            let exact = boolean_batch_subtract_exact(&base_mesh, &tools);
+            if !exact.indices.is_empty() {
+                return exact;
+            }
+        }
+    }
+
     let mut mesh_a = build_primitive_mesh(a);
     let mut mesh_b = build_primitive_mesh(b);
-    let oa = Vec3::from_array(a_offset);
-    let ob = Vec3::from_array(b_offset);
-    for v in &mut mesh_a.vertices {
-        v.pos = v.pos.add(oa);
-    }
-    for v in &mut mesh_b.vertices {
-        v.pos = v.pos.add(ob);
-    }
+    transform_raw_mesh_mat4(&mut mesh_a, ma);
+    transform_raw_mesh_mat4(&mut mesh_b, mb);
     if resolution.is_none() {
         let exact = boolean_csg_exact(&mesh_a, &mesh_b, op);
         if !exact.indices.is_empty() {

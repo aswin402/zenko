@@ -777,7 +777,9 @@ pub fn write_blueprint_svg(
         let mut max_px = f64::NEG_INFINITY;
         let mut min_py = f64::INFINITY;
         let mut max_py = f64::NEG_INFINITY;
-        let mut segs: Vec<(f64, f64, f64, f64, bool)> = Vec::new();
+        // Deduplicate undirected projected 2D segments quantized to 0.1px and drop zero-length edges
+        let mut dedup_segs: BTreeMap<((i32, i32), (i32, i32)), (f64, f64, f64, f64, bool)> =
+            BTreeMap::new();
 
         for m in &flattened.meshes {
             if m.name == "studio_ground" || m.indices.is_empty() {
@@ -819,11 +821,26 @@ pub fn write_blueprint_svg(
                 max_px = max_px.max(x0).max(x1);
                 min_py = min_py.min(y0).min(y1);
                 max_py = max_py.max(y0).max(y1);
-                segs.push((x0, y0, x1, y1, is_silhouette || is_boundary));
+                if (x1 - x0).hypot(y1 - y0) < 0.25 {
+                    continue;
+                }
+                let q0 = ((x0 * 10.0).round() as i32, (y0 * 10.0).round() as i32);
+                let q1 = ((x1 * 10.0).round() as i32, (y1 * 10.0).round() as i32);
+                if q0 == q1 {
+                    continue;
+                }
+                let key = if q0 <= q1 { (q0, q1) } else { (q1, q0) };
+                let bold = is_silhouette || is_boundary;
+                dedup_segs
+                    .entry(key)
+                    .and_modify(|entry| entry.4 |= bold)
+                    .or_insert((x0, y0, x1, y1, bold));
             }
         }
 
-        // Draw crisp crease lines then bold silhouette outlines
+        // Draw crisp crease lines first, then bold silhouette outlines on top
+        let mut segs: Vec<(f64, f64, f64, f64, bool)> = dedup_segs.into_values().collect();
+        segs.sort_by_key(|s| s.4);
         for &(x0, y0, x1, y1, bold) in &segs {
             let (col, sw) = if bold { (fg.as_str(), 1.5) } else { (muted.as_str(), 0.85) };
             let _ = writeln!(

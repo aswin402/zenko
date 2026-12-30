@@ -522,8 +522,17 @@ impl Parser {
 
     fn parse_pipe(&mut self, depth: usize) -> ZStudioResult<Expr> {
         let mut lhs = self.parse_add(depth + 1)?;
-        while matches!(self.peek().kind, TokKind::Pipe) {
-            self.bump();
+        loop {
+            // Support multi-line fluent pipe chains (`box(...) \n  | cut(...) \n  | mat(...)`)
+            let mut look = self.pos;
+            while look < self.tokens.len() && matches!(self.tokens[look].kind, TokKind::Newline) {
+                look += 1;
+            }
+            if look < self.tokens.len() && matches!(self.tokens[look].kind, TokKind::Pipe) {
+                self.pos = look + 1;
+            } else {
+                break;
+            }
             let stage_name = match self.bump().kind {
                 TokKind::Ident(s) => s,
                 other => {
@@ -1611,7 +1620,13 @@ impl EvalCtx {
             }
             "kf_group" => {
                 let gname = arg_str(pos, kw, 0, "name").unwrap_or("");
-                let t = arg_f32(pos, kw, 1, "t", 0.0);
+                let t = kw
+                    .get("time_sec")
+                    .or_else(|| kw.get("time"))
+                    .or_else(|| kw.get("t"))
+                    .or_else(|| pos.get(1))
+                    .and_then(DslVal::as_f32)
+                    .unwrap_or(0.0);
                 let kf = build_dsl_keyframe(t, kw);
                 if let Some(grp) = self
                     .part_groups
@@ -1625,7 +1640,13 @@ impl EvalCtx {
             }
             "kf_part" => {
                 let target = arg_str(pos, kw, 0, "target").unwrap_or("");
-                let t = arg_f32(pos, kw, 1, "t", 0.0);
+                let t = kw
+                    .get("time_sec")
+                    .or_else(|| kw.get("time"))
+                    .or_else(|| kw.get("t"))
+                    .or_else(|| pos.get(1))
+                    .and_then(DslVal::as_f32)
+                    .unwrap_or(0.0);
                 let kf = build_dsl_keyframe(t, kw);
                 if let Some(pa) = self
                     .part_animations
@@ -2407,11 +2428,15 @@ fn eval_pipe_stage(
                 a: Box::new(base_geom),
                 b: Box::new(tool_geom),
                 a_offset: [0.0, 0.0, 0.0],
+                a_rotation_deg: [0.0, 0.0, 0.0],
+                a_scale: [1.0, 1.0, 1.0],
                 b_offset: [
                     other.position[0] - obj.position[0],
                     other.position[1] - obj.position[1],
                     other.position[2] - obj.position[2],
                 ],
+                b_rotation_deg: other.rotation_deg,
+                b_scale: other.scale,
                 resolution,
             });
         }
@@ -2570,31 +2595,14 @@ fn eval_pipe_stage(
             }
         }
         "kf" | "keyframe" => {
-            let t = arg_f32(pos, kw, 0, "t", 0.0);
-            let interpolation = match kw
-                .get("interp")
-                .or_else(|| kw.get("interpolation"))
-                .and_then(DslVal::as_str)
-                .unwrap_or("linear")
-                .to_ascii_lowercase()
-                .as_str()
-            {
-                "step" => KeyframeInterpolation3D::Step,
-                "cubic" | "cubic_spline" | "cubicspline" => KeyframeInterpolation3D::CubicSpline,
-                _ => KeyframeInterpolation3D::Linear,
-            };
-            let kf = Keyframe3D {
-                time_sec: t,
-                position: kw.get("pos").or_else(|| kw.get("position")).and_then(DslVal::as_vec3),
-                rotation_deg: kw.get("rot").or_else(|| kw.get("rotation_deg")).and_then(DslVal::as_vec3),
-                rotation_quat: None,
-                scale: kw.get("scale").and_then(DslVal::as_vec3),
-                easing: parse_easing_3d(kw.get("ease").or_else(|| kw.get("easing")).and_then(DslVal::as_str).unwrap_or("ease_in_out")),
-                interpolation,
-                in_tangent: kw.get("in_tan").and_then(DslVal::as_vec3),
-                out_tangent: kw.get("out_tan").and_then(DslVal::as_vec3),
-            };
-            obj.keyframes.push(kf);
+            let t = kw
+                .get("time_sec")
+                .or_else(|| kw.get("time"))
+                .or_else(|| kw.get("t"))
+                .or_else(|| pos.first())
+                .and_then(DslVal::as_f32)
+                .unwrap_or(0.0);
+            obj.keyframes.push(build_dsl_keyframe(t, kw));
         }
         "loop_mode" => {
             let lm = arg_str(pos, kw, 0, "mode").unwrap_or("loop");
@@ -3038,8 +3046,16 @@ fn build_dsl_keyframe(t: f32, kw: &BTreeMap<String, DslVal>) -> Keyframe3D {
     };
     Keyframe3D {
         time_sec: t,
-        position: kw.get("pos").or_else(|| kw.get("position")).and_then(DslVal::as_vec3),
-        rotation_deg: kw.get("rot").or_else(|| kw.get("rotation_deg")).and_then(DslVal::as_vec3),
+        position: kw
+            .get("pos")
+            .or_else(|| kw.get("position"))
+            .or_else(|| kw.get("translation"))
+            .and_then(DslVal::as_vec3),
+        rotation_deg: kw
+            .get("rot")
+            .or_else(|| kw.get("rotation_deg"))
+            .or_else(|| kw.get("rotation"))
+            .and_then(DslVal::as_vec3),
         rotation_quat: None,
         scale: kw.get("scale").and_then(DslVal::as_vec3),
         easing: parse_easing_3d(

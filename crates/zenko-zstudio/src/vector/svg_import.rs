@@ -16,7 +16,7 @@ use crate::layout::DrawCmd;
 use crate::photo_ops::BlendMode;
 use crate::scene::ResolvedPaint;
 use crate::svg_path::parse_svg_path_d;
-use crate::text_shape::StudioFontStyle;
+use crate::text_shape::{StudioFontSet, StudioFontStyle};
 use std::collections::HashMap;
 use vello_cpu::kurbo::{Affine, BezPath, Circle, Ellipse, Point, Rect, RoundedRect, Shape};
 use zenko_zcraft::constants::DocumentTheme;
@@ -338,6 +338,22 @@ struct SvgDefs<'a> {
     css_rules: Vec<(String, HashMap<String, String>)>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum SvgTextAnchor {
+    #[default]
+    Start,
+    Middle,
+    End,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum SvgDominantBaseline {
+    #[default]
+    Auto,
+    Middle,
+    Hanging,
+}
+
 #[derive(Debug, Clone)]
 struct InheritedStyle {
     fill: String,
@@ -354,6 +370,9 @@ struct InheritedStyle {
     font_bold: bool,
     font_italic: bool,
     font_mono: bool,
+    text_anchor: SvgTextAnchor,
+    dominant_baseline: SvgDominantBaseline,
+    letter_spacing: f32,
 }
 
 impl Default for InheritedStyle {
@@ -373,6 +392,9 @@ impl Default for InheritedStyle {
             font_bold: false,
             font_italic: false,
             font_mono: false,
+            text_anchor: SvgTextAnchor::Start,
+            dominant_baseline: SvgDominantBaseline::Auto,
+            letter_spacing: 0.0,
         }
     }
 }
@@ -830,6 +852,29 @@ fn derive_style_from_attrs(
         let lower = ff.to_ascii_lowercase();
         st.font_mono = lower.contains("mono") || lower.contains("code") || lower.contains("courier");
     }
+    if let Some(ta) = attrs.get("text-anchor") {
+        st.text_anchor = match ta.trim().to_ascii_lowercase().as_str() {
+            "middle" => SvgTextAnchor::Middle,
+            "end" => SvgTextAnchor::End,
+            _ => SvgTextAnchor::Start,
+        };
+    }
+    if let Some(db) = attrs
+        .get("dominant-baseline")
+        .or_else(|| attrs.get("alignment-baseline"))
+    {
+        st.dominant_baseline = match db.trim().to_ascii_lowercase().as_str() {
+            "middle" | "central" => SvgDominantBaseline::Middle,
+            "hanging" | "text-before-edge" => SvgDominantBaseline::Hanging,
+            _ => SvgDominantBaseline::Auto,
+        };
+    }
+    if let Some(ls) = attrs
+        .get("letter-spacing")
+        .and_then(|s| parse_svg_length(s))
+    {
+        st.letter_spacing = ls.clamp(-16.0, 64.0);
+    }
     st
 }
 
@@ -1005,14 +1050,35 @@ fn emit_dom_node(
             {
                 let font_style =
                     StudioFontStyle::from_flags(style.font_bold, style.font_italic, style.font_mono);
+                let char_gaps = full_text.chars().count().saturating_sub(1) as f32;
+                let measured_w = match StudioFontSet::load_cached() {
+                    Ok(fonts) => {
+                        fonts.measure_width_px(&full_text, style.font_size, font_style)
+                            + style.letter_spacing * char_gaps
+                    }
+                    Err(_) => {
+                        (full_text.chars().count() as f32) * (style.font_size * 0.56)
+                            + style.letter_spacing * char_gaps
+                    }
+                };
+                let anchored_x = match style.text_anchor {
+                    SvgTextAnchor::Start => tx,
+                    SvgTextAnchor::Middle => tx - measured_w * 0.5,
+                    SvgTextAnchor::End => tx - measured_w,
+                };
+                let baseline_y = match style.dominant_baseline {
+                    SvgDominantBaseline::Auto => ty,
+                    SvgDominantBaseline::Middle => ty + style.font_size * 0.35,
+                    SvgDominantBaseline::Hanging => ty + style.font_size * 0.80,
+                };
                 out.push(DrawCmd::TextLine {
                     text: full_text,
-                    x: tx,
-                    baseline_y: ty,
+                    x: anchored_x,
+                    baseline_y,
                     size_px: style.font_size,
                     style: font_style,
                     color: c,
-                    letter_spacing: 0.0,
+                    letter_spacing: style.letter_spacing,
                     opacity: effective_op * style.fill_opacity,
                 });
             }

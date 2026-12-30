@@ -339,6 +339,24 @@ pub struct BoxStyle {
     /// Path fill rule (`non_zero` or `even_odd`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill_rule: Option<VectorFillRule>,
+    /// Container-relative CSS inset offsets (`position: absolute` inside `Stack`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inset_left: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inset_top: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inset_right: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inset_bottom: Option<f32>,
+}
+
+impl BoxStyle {
+    pub const fn has_inset(&self) -> bool {
+        self.inset_left.is_some()
+            || self.inset_top.is_some()
+            || self.inset_right.is_some()
+            || self.inset_bottom.is_some()
+    }
 }
 
 /// Declarative visual modes for `SceneNode::AudioVisualizer` (FFT spectrum / waveform / radial).

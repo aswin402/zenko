@@ -62,8 +62,8 @@ pub use audio::{
     resample_kaiser_sinc, sample_audio_band_at, sync_audio_gcc_phat, wsola_time_stretch_stereo,
 };
 pub use audio_dsp::{
-    AudioAnalysisReport, DEFAULT_STUDIO_AUDIO_RATE, DecodedMonoAudio, SOUNDTRACK_KINDS, SfxEvent,
-    SfxKind, SilenceWindow, SoundtrackKind, analyze_wav_audio, decode_wav_mono_f32,
+    AudioAnalysisReport, DEFAULT_STUDIO_AUDIO_RATE, DecodedMonoAudio, SFX_KINDS, SOUNDTRACK_KINDS,
+    SfxEvent, SfxKind, SilenceWindow, SoundtrackKind, analyze_wav_audio, decode_wav_mono_f32,
     encode_mono_f32_to_wav, extract_frame_spectrum, extract_frame_waveform, fft_radix2_magnitudes,
     measure_lufs_and_peak, mix_voice_bgm_and_sfx, normalize_lufs_with_limiter,
     resample_mono_linear, synthesize_sfx_pcm, synthesize_soundtrack_wav,
@@ -252,8 +252,9 @@ pub use scene::{
     SceneNode, ShadowSpec, StudioCanvasSpec, StudioRenderReceipt, TerminalEntry, TextAlign,
 };
 pub use storyboard::{
-    MotionQaReport, StoryboardReceipt, compose_pixmaps_contact_sheet_png,
-    render_motion_storyboard, render_motion_storyboard_with_safe_zone,
+    MotionQaReport, StoryboardReceipt, compose_pixmaps_contact_sheet_grid_png,
+    compose_pixmaps_contact_sheet_png, render_motion_storyboard,
+    render_motion_storyboard_with_safe_zone,
 };
 pub use svg_path::{
     bez_path_to_svg_d, interpolate_bez_path, interpolate_svg_path_d, parse_svg_path_d,
@@ -3135,7 +3136,11 @@ LUT_3D_SIZE 2
                             open_ended: false,
                         }),
                         a_offset: [0.0, 0.0, 0.0],
+                        a_rotation_deg: [0.0, 0.0, 0.0],
+                        a_scale: [1.0, 1.0, 1.0],
                         b_offset: [0.0, 0.0, 0.0],
+                        b_rotation_deg: [0.0, 0.0, 0.0],
+                        b_scale: [1.0, 1.0, 1.0],
                         resolution: Some(22),
                     }),
                     material: Material3D {
@@ -6867,6 +6872,178 @@ LUT_3D_SIZE 2
         assert!(
             aligned_peak > 0.55 && early_peak < 0.02,
             "PDC must delay dry track to phase-align with causal 240-sample track (early={early_peak:.3}, aligned={aligned_peak:.3})"
+        );
+    }
+
+    #[test]
+    fn svg_text_anchor_and_dominant_baseline_shift_text_positions() {
+        let svg = r##"<svg viewBox="0 0 400 120" xmlns="http://www.w3.org/2000/svg">
+            <text x="200" y="30" font-size="18" fill="#ffffff" text-anchor="start">LABEL</text>
+            <text x="200" y="60" font-size="18" fill="#ffffff" text-anchor="middle">LABEL</text>
+            <text x="200" y="90" font-size="18" fill="#ffffff" text-anchor="end" dominant-baseline="middle">LABEL</text>
+        </svg>"##;
+        let theme = zenko_zcraft::constants::resolve_theme(Some("obsidian_vermilion"));
+        let mut cmds = Vec::new();
+        vector::compile_svg_dom_to_commands(svg, 0.0, 0.0, 400.0, 120.0, 1.0, theme, &mut cmds);
+        let texts: Vec<(f32, f32)> = cmds
+            .iter()
+            .filter_map(|c| match c {
+                layout::DrawCmd::TextLine { x, baseline_y, .. } => Some((*x, *baseline_y)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts.len(), 3, "expected 3 SVG text commands");
+        assert!((texts[0].0 - 200.0).abs() < 0.5, "start anchor stays at x=200");
+        assert!(texts[1].0 < 195.0, "middle anchor must shift left of 200, got {}", texts[1].0);
+        assert!(texts[2].0 < texts[1].0 - 5.0, "end anchor must shift further left than middle, got {}", texts[2].0);
+        assert!(texts[2].1 > 92.0, "dominant-baseline=middle must lower baseline_y, got {}", texts[2].1);
+    }
+
+    #[test]
+    fn scopes_resolve_dark_monitor_under_light_paper_theme() {
+        let mut pixels = vec![0u8; 64 * 64 * 4];
+        for y in 0..64usize {
+            for x in 0..64usize {
+                let idx = (y * 64 + x) * 4;
+                pixels[idx] = (x * 4).min(255) as u8;
+                pixels[idx + 1] = (y * 4).min(255) as u8;
+                pixels[idx + 2] = 96;
+                pixels[idx + 3] = 255;
+            }
+        }
+        let img = LinearImageF32::from_rgba8(&RgbaImage {
+            width: 64,
+            height: 64,
+            pixels,
+        });
+        let light_theme = zenko_zcraft::constants::resolve_theme(Some("paper_editorial"));
+        let scopes = render_scopes_rgba(&img, 480, 180, light_theme);
+        // Corner backdrop pixels must stay dark (mean luma < 45) rather than washed-out paper white
+        let p = &scopes.pixels[0..4];
+        let luma = 0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2]);
+        assert!(
+            luma < 45.0,
+            "scopes backdrop under light paper theme must use dark monitor surface, got luma={luma:.1}"
+        );
+    }
+
+    #[test]
+    fn blueprint_svg_deduplicates_and_filters_degenerate_segments() {
+        let compiled =
+            compile_zstudio_dsl("p = box(2, 1, 1)", &std::collections::BTreeMap::new())
+                .expect("dsl box");
+        let scene = compiled.into_scene_spec(Scene3DSpec::default());
+        let theme = zenko_zcraft::constants::resolve_theme(Some("obsidian_vermilion"));
+        let (svg, _) = export_scene3d_to_blueprint_svg(&scene, 0.0, "Unit Box", theme)
+            .expect("blueprint svg");
+        let mut line_count = 0usize;
+        for seg in svg.split("<line ").skip(1) {
+            let tag = seg.split("/>").next().unwrap_or("");
+            let parse_attr = |k: &str| -> Option<f32> {
+                let pat = format!("{k}=\"");
+                let rest = tag.split(&pat).nth(1)?;
+                rest.split('"').next()?.parse::<f32>().ok()
+            };
+            if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
+                parse_attr("x1"),
+                parse_attr("y1"),
+                parse_attr("x2"),
+                parse_attr("y2"),
+            ) {
+                let len = (x2 - x1).hypot(y2 - y1);
+                assert!(
+                    len >= 0.2,
+                    "blueprint SVG should not contain degenerate zero-length line ({x1},{y1})->({x2},{y2})"
+                );
+                line_count += 1;
+            }
+        }
+        assert!(line_count >= 12, "blueprint should emit crisp projected edges");
+    }
+
+    #[test]
+    fn partial_keyframe_anchors_rest_pose_for_smooth_interpolation() {
+        let spec: Scene3DSpec = serde_json::from_value(serde_json::json!({
+            "objects": [{
+                "id": "mover",
+                "geometry": { "kind": "box", "width": 0.4, "height": 0.4, "depth": 0.4 },
+                "position": [0.0, 0.0, 0.0],
+                "keyframes": [
+                    { "time_sec": 0.0 },
+                    { "time_sec": 1.0, "position": [0.0, 1.0, 0.0] }
+                ]
+            }]
+        }))
+        .expect("partial keyframe spec");
+        let theme = zenko_zcraft::constants::resolve_theme(Some("obsidian_vermilion"));
+        let flat_mid = flatten_scene3d_public(&spec, 0.5, theme).expect("flatten t=0.5");
+        let mid_y = flat_mid.stats().parts[0].center[1];
+        assert!(
+            (mid_y - 0.5).abs() < 0.05,
+            "partial keyframe at t=0.5 should interpolate smoothly from rest y=0 to y=1 (got {mid_y:.3})"
+        );
+    }
+
+    #[test]
+    fn chained_rotated_csg_cut_stays_watertight_manifold() {
+        let dsl = r#"
+            bracket = box(4.0, 0.8, 2.0)
+              | cut(cyl(0.28, 1.4) | at(-1.1, 0.0, 0.0))
+              | cut(cyl(0.28, 1.4) | at(1.1, 0.0, 0.0))
+        "#;
+        let compiled = compile_zstudio_dsl(dsl, &std::collections::BTreeMap::new())
+            .expect("compile 2-hole bracket");
+        let scene = compiled.into_scene_spec(Scene3DSpec::default());
+        let theme = zenko_zcraft::constants::resolve_theme(Some("obsidian_vermilion"));
+        let flat = flatten_scene3d_public(&scene, 0.0, theme).expect("flatten bracket");
+        let inv = MeshInvariants::compute_for_world_mesh(&flat.meshes[0]);
+        assert!(
+            inv.watertight && inv.boundary_edges == 0 && inv.non_manifold_edges == 0,
+            "batched chained CSG subtract must stay watertight manifold: {inv:?}"
+        );
+        assert!(inv.signed_volume > 4.0, "expected positive machined volume, got {}", inv.signed_volume);
+    }
+
+    #[test]
+    fn html_position_absolute_places_insets_relative_to_parent_card() {
+        let html = r##"
+        <div style="width: 600px; height: 320px; padding: 24px; background: #0a0a0b;">
+          <div style="position: relative; width: 500px; height: 240px; background: #141417; padding: 24px;">
+            <div style="font-size: 28px; color: #f5f5f6;">Revenue</div>
+            <div style="position: absolute; top: 16px; right: 16px; width: 80px; height: 28px; background: #ea5829;">LIVE</div>
+          </div>
+        </div>
+        "##;
+        let canvas = compile_html_to_canvas(
+            html,
+            &HtmlCompileOptions {
+                width: Some(600),
+                height: Some(320),
+                ..Default::default()
+            },
+        )
+        .expect("compile html");
+        let resolved = layout::resolve_scene(&canvas).expect("resolve html scene");
+        let live_cmd = resolved
+            .commands
+            .iter()
+            .find_map(|c| match c {
+                layout::DrawCmd::TextLine { text, x, baseline_y, .. } if text == "LIVE" => {
+                    Some((*x, *baseline_y))
+                }
+                _ => None,
+            })
+            .expect("LIVE text command");
+        // Card starts at x=24, width=500 -> right edge 524; right:16px, width:80px -> x ~ 428
+        assert!(
+            live_cmd.0 > 400.0 && live_cmd.0 < 515.0,
+            "position:absolute right:16px should place LIVE near right edge of card, got x={}",
+            live_cmd.0
+        );
+        assert!(
+            live_cmd.1 > 20.0 && live_cmd.1 < 90.0,
+            "position:absolute top:16px should place LIVE near top of card, got y={}",
+            live_cmd.1
         );
     }
 }
