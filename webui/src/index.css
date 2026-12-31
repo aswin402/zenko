@@ -1357,6 +1357,15 @@
   animation: beui-text-shimmer 2.2s linear infinite;
 }
 
+/* Neutralize CSS root zoom double-scaling on Radix Popper fixed wrappers in browsers.
+ * Radix/Floating-UI writes viewport-pixel `transform: translate(Xpx, Ypx)` on this wrapper;
+ * when `html { zoom: Z }` is active, Chromium multiplies that fixed transform by Z again.
+ * Counter-zooming the wrapper restores 1:1 viewport alignment and collision clamping, while
+ * remaining a pure no-op (`1`) inside native Tauri WebView zoom. */
+[data-radix-popper-content-wrapper] {
+  zoom: calc(1 / var(--zenko-css-zoom, 1));
+}
+
 /* Ensure node_modules Motion-Brew RecapCard obeys Zenko surface & radius rules */
 .zenko-mb-card {
   color: var(--fg) !important;

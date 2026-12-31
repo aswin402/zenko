@@ -958,7 +958,6 @@ export function DashboardMiniPreview({
               { value: 28.4, decimals: 1, suffix: ' MB VmRSS', icon: 'sun' as const },
               ' with ',
               { value: 82.1, decimals: 1, suffix: '% KV cache reuse', icon: 'trend' as const },
-              '.',
             ]}
             badges={[
               {
@@ -1262,7 +1261,6 @@ export function DashboardView({
         suffix: '% KV cache hit',
         icon: 'trend' as const,
       },
-      '.',
     ],
     [data?.total_tokens, data?.active_days, data?.streak_days, activeTelemetry?.cache_hit_pct],
   )

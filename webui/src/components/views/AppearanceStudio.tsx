@@ -1863,7 +1863,7 @@ export function AppearanceStudio({
   const stageBody = (
     <div className="mx-auto flex w-full max-w-[780px] flex-col gap-7">
       {/* Quiet Minimal Page Header (matches clean editorial showcase rhythm) */}
-      <div className="flex flex-wrap items-start justify-between gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-4 md:pr-20">
         <div className="min-w-0">
           {selected.kind === 'global_theme' && activeGlobalMeta && (
             <div className="mb-1.5 font-mono text-[10.5px] text-[var(--muted)]/75">
@@ -2049,32 +2049,32 @@ export function AppearanceStudio({
                         : 'border-[var(--border)]/80 bg-[var(--bg)]/60 hover:border-[var(--border-strong)] hover:bg-[var(--card)]/70',
                     )}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex min-w-0 items-center gap-1.5">
                         <span
                           aria-hidden="true"
-                          className="inline-flex items-center gap-1 rounded-full border border-[var(--border)]/80 bg-[var(--surface)] p-1"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border)]/80 bg-[var(--surface)] p-1"
                         >
                           <span
-                            className="size-2.5 rounded-full border border-[var(--border)]"
+                            className="size-2 rounded-full border border-[var(--border)]"
                             style={{ backgroundColor: 'var(--bg)' }}
                           />
                           <span
-                            className="size-2.5 rounded-full border border-[var(--border)]"
+                            className="size-2 rounded-full border border-[var(--border)]"
                             style={{ backgroundColor: 'var(--surface)' }}
                           />
                           <span
-                            className="size-2.5 rounded-full"
+                            className="size-2 rounded-full"
                             style={{ backgroundColor: 'var(--accent)' }}
                           />
                         </span>
-                        <span className="truncate text-[12.5px] font-semibold text-[var(--fg)]">
+                        <span className="truncate text-[12px] font-semibold text-[var(--fg)]">
                           {flavor.label}
                         </span>
                       </div>
                       {isActive ? (
-                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--accent)]/15 px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--accent)]">
-                          <Check size={10} /> Active
+                        <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-[var(--accent)]/15 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-[var(--accent)]">
+                          <Check size={9.5} /> Active
                         </span>
                       ) : flavor.badge ? (
                         <span className="shrink-0 rounded-full border border-[var(--border)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--muted)]">

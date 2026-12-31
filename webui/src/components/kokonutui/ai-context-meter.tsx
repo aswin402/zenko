@@ -405,7 +405,10 @@ export function KokonutContextBreakdownPanel({
           style={{ left: `${compactAt * 100}%` }}
         />
       </div>
-      <p className="mt-1.5 text-right font-mono text-[10.5px] text-[var(--muted)]">
+      <p
+        className="mt-1.5 truncate text-right font-mono text-[10.5px] text-[var(--muted)]"
+        title={model}
+      >
         Auto-compacts at {Math.round(compactAt * 100)}%{model ? ` · ${model}` : ''}
       </p>
       <ul className="mt-2 space-y-0.5">

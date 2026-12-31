@@ -6,6 +6,7 @@ import {
   useLayoutEffect,
   useState,
 } from "react";
+import { getRootCssZoom } from "@/lib/desktop";
 
 export type PortalLayout = {
   trigger: {
@@ -48,12 +49,13 @@ export function usePopoverPortalPosition<
     if (!trigger || !content) return;
 
     const rect = trigger.getBoundingClientRect();
+    const z = getRootCssZoom();
     const next: PortalLayout = {
       trigger: {
-        left: rect.left,
-        top: rect.top,
-        width: rect.width,
-        height: rect.height,
+        left: rect.left / z,
+        top: rect.top / z,
+        width: rect.width / z,
+        height: rect.height / z,
       },
       content: {
         width: content.offsetWidth,

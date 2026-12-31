@@ -40,6 +40,19 @@ export type ContextMeterMenuStyleKey =
   | 'reactbits_context_meter'
   | 'orbui_context_meter'
 
+function formatCompactModelName(model?: string): string | undefined {
+  if (!model) return undefined
+  const trimmed = model.trim()
+  if (!trimmed) return undefined
+  const withoutProvider = trimmed.includes('::')
+    ? trimmed.slice(trimmed.lastIndexOf('::') + 2)
+    : trimmed
+  const basename = withoutProvider.includes('/')
+    ? withoutProvider.slice(withoutProvider.lastIndexOf('/') + 1)
+    : withoutProvider
+  return basename.endsWith('.gguf') ? basename.slice(0, -5) : basename
+}
+
 function formatCompactTok(n: number): string {
   const v = Math.max(0, n)
   if (v < 1000) return `${Math.round(v)}`
@@ -525,11 +538,12 @@ export function ContextMeterMenuContent({
 }) {
   const safeLimit = Math.max(1, limit)
   const pct = Math.min(100, Math.round((used / safeLimit) * 100))
+  const displayModel = formatCompactModelName(model)
   const renderer =
     CONTEXT_METER_MENU_RENDERERS[menuStyle] ?? CONTEXT_METER_MENU_RENDERERS.detailed_breakdown
   return (
     <div data-slot="context-meter-menu-body" data-menu-style={menuStyle}>
-      {renderer({ used, limit: safeLimit, pct, segments, model })}
+      {renderer({ used, limit: safeLimit, pct, segments, model: displayModel })}
     </div>
   )
 }

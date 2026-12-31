@@ -959,10 +959,10 @@ export function ModelPicker({
       {showProvider && activeDesc ? (
         <span className="hidden text-[var(--border)] sm:inline">/</span>
       ) : null}
-      <span className="max-w-[155px] truncate font-medium text-[var(--fg)]">{shortModel}</span>
+      <span className="min-w-0 max-w-[155px] truncate font-medium text-[var(--fg)]">{shortModel}</span>
       {activeMeta?.is_free && !activeDesc?.uses_oauth && (
         <span
-          className="rounded px-1 font-mono text-[9.5px] font-semibold"
+          className="hidden shrink-0 rounded px-1 font-mono text-[9.5px] font-semibold @[360px]:inline"
           style={{
             color: 'var(--accent)',
             backgroundColor: 'color-mix(in srgb, var(--accent) 14%, transparent)',
@@ -1005,8 +1005,8 @@ export function ModelPicker({
       data-show-icon={renderIcon ? 'true' : 'false'}
       aria-label={`Model: ${activeDesc ? `${activeDesc.label} / ` : ''}${shortModel}`}
       className={cn(
-        'zenko-hover-expand-trigger inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full text-[12px] transition-colors',
-        isIconOnly ? 'w-7 justify-center px-0' : 'px-2.5',
+        'zenko-hover-expand-trigger inline-flex h-7 min-w-0 max-w-full cursor-pointer items-center gap-1.5 overflow-hidden rounded-full text-[12px] transition-colors',
+        isIconOnly ? 'w-7 shrink-0 justify-center px-0' : 'px-2.5',
         effectiveTriggerClass,
       )}
     >

@@ -91,6 +91,27 @@ function currentWebview(): TauriWebviewHandle | null {
 
 let lastAppliedZoom = -1
 
+function syncRootCssZoom(root: HTMLElement, factor: number | null): void {
+  if (factor == null || Math.abs(factor - 1) < 1e-4) {
+    root.style.zoom = ''
+    root.style.removeProperty('--zenko-css-zoom')
+  } else {
+    root.style.zoom = `${Math.round(factor * 100)}%`
+    root.style.setProperty('--zenko-css-zoom', String(factor))
+  }
+}
+
+/**
+ * Returns the active CSS root zoom factor applied on `<html>` (1 when native Tauri
+ * WebView zoom or 100% scale is active) so portaled overlays can stay viewport-aligned.
+ */
+export function getRootCssZoom(): number {
+  if (typeof document === 'undefined') return 1
+  const raw = document.documentElement.style.getPropertyValue('--zenko-css-zoom')
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1
+}
+
 /**
  * Applies Total App Zoom natively via Tauri WebView `setZoom(factor)` inside `zenko-desktop`
  * (zero blur, identical to browser zoom) or cleanly via CSS root zoom inside regular browsers.
@@ -114,24 +135,24 @@ export function applyAppZoom(percent?: number | null): number {
 
   if (desktop) {
     // Clear CSS zoom so native WebKitGTK hardware zoom handles scaling without double-zooming
-    root.style.zoom = ''
+    syncRootCssZoom(root, null)
     const wv = currentWebview()
     if (wv?.setZoom) {
       wv.setZoom(factor).catch(() => {
-        root.style.zoom = clamped === 100 ? '' : `${clamped}%`
+        syncRootCssZoom(root, factor)
       })
     } else {
       const invoke = getTauriGlobal()?.core?.invoke
       if (invoke) {
         invoke('plugin:webview|set_webview_zoom', { value: factor }).catch(() => {
-          root.style.zoom = clamped === 100 ? '' : `${clamped}%`
+          syncRootCssZoom(root, factor)
         })
       } else {
-        root.style.zoom = clamped === 100 ? '' : `${clamped}%`
+        syncRootCssZoom(root, factor)
       }
     }
   } else {
-    root.style.zoom = clamped === 100 ? '' : `${clamped}%`
+    syncRootCssZoom(root, factor)
   }
 
   root.dataset.appZoom = String(clamped)

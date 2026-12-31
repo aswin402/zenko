@@ -1566,9 +1566,9 @@ export const PromptComposer = memo(function PromptComposer({
           ) : isFabricKitMinimal ? (
             <div
               data-slot="fabrickit-corner-dock"
-              className="flex items-center justify-between gap-2 px-2.5 pb-2 pt-0.5"
+              className="@container flex items-center justify-between gap-2 px-2.5 pb-2 pt-0.5"
             >
-              <div className="flex min-w-0 flex-wrap items-center gap-1">
+              <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1 overflow-hidden">
                 {attachPopoverNode}
                 {modelPickerNode}
                 {extraTools}
