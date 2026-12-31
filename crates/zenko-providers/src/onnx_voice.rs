@@ -11,7 +11,8 @@ use crate::native_voice::{
     encode_pcm16_mono_wav, phonemes_to_chunks_progressive, trim_pcm_silence,
 };
 use crate::onnx_runtime::{
-    build_cpu_session, extract_f32_vec, load_npz_f32_arrays, load_raw_f32_bin, phonemize_english,
+    OnnxQuantPrecision, build_cpu_session, build_cpu_session_configured, extract_f32_vec,
+    load_npz_f32_arrays, load_raw_f32_bin, optimal_audio_cpu_threads, phonemize_english,
 };
 use crate::voice::{SttResult, TtsAudio};
 use half::f16;
@@ -590,7 +591,13 @@ fn load_onnx_tts_engine(
                     "Kitten-TTS-2 `{model_id}` not downloaded yet."
                 )));
             }
-            let session = build_cpu_session(&model_path)?;
+            // Kitten-TTS-2 Mini INT4 uses opset-21 block-quantized INT4 DequantizeLinear with fp16
+            // scales; ORT 1.23's `x64quantprecision=1` + Level3 fusion overflows on non-VNNI AVX2.
+            let session = build_cpu_session_configured(
+                &model_path,
+                optimal_audio_cpu_threads(),
+                OnnxQuantPrecision::Standard,
+            )?;
             let vocab = load_json_vocab(&vocab_path)?;
             let voices = load_npz_f32_arrays(&voices_path)?;
             let lexicon_path = dir.join("g2p").join("cmu_misaki_us.json");

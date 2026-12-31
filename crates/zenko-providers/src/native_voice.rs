@@ -10,7 +10,7 @@ use candle_core::{DType, Device, IndexOp, Tensor};
 use candle_nn::{VarBuilder, ops::softmax};
 use candle_transformers::models::whisper::{self as whisper_mod, Config as WhisperConfig};
 use candle_transformers::quantized_var_builder;
-use misaki_rs::{G2P, Language};
+use misaki_rs::G2P;
 use omp_voice_kokoro::{KModel, ModelConfig as KokoroConfig};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -29,6 +29,7 @@ use zenko_core::{
     find_voice_local_model,
 };
 
+use crate::onnx_runtime::phonemize_english;
 use crate::voice::{SttResult, TtsAudio};
 
 const WHISPER_HOP_LENGTH: usize = 160;
@@ -38,6 +39,12 @@ const WHISPER_SILENCE_TRAIL_FRAMES: usize = 30;
 const WHISPER_COMPACT_TAIL_FRAMES: usize = 128;
 const WHISPER_MIN_CTX_FRAMES: usize = 448;
 const WHISPER_NO_SPEECH_EARLY_EXIT: f64 = 0.88;
+/// Matches OpenAI Whisper `SuppressBlank`: when `no_speech_prob` is below this ceiling,
+/// suppress premature `<|endoftext|>` on `step == 0` so quantized Q4_0 weights do not
+/// drop clearly audible speech segments with an immediate EOT token.
+const WHISPER_SUPPRESS_BLANK_NO_SPEECH_MAX: f64 = 0.60;
+const WHISPER_NGRAM_MAX_SHORT_PERIOD: usize = 9;
+const WHISPER_NGRAM_MAX_CLAUSE_PERIOD: usize = 48;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct NativeVoiceStatus {
@@ -1170,8 +1177,9 @@ pub fn compute_whisper_mel_fast(
     mel
 }
 
-/// Detects trailing 1-token or multi-token (2..=12) repetition hallucination loops and returns
-/// the redundant suffix length to trim.
+/// Detects trailing 1-token, short n-gram (2..=9 repeated 3×), or full-clause/sentence
+/// (10..=48 tokens repeated 2× back-to-back) Whisper repetition hallucination loops and
+/// returns the redundant suffix length to trim.
 pub fn detect_ngram_repeat_trim(generated: &[u32]) -> Option<usize> {
     let len = generated.len();
     if len >= 4 {
@@ -1180,7 +1188,7 @@ pub fn detect_ngram_repeat_trim(generated: &[u32]) -> Option<usize> {
             return Some(3);
         }
     }
-    for period in 2..=12 {
+    for period in 2..=WHISPER_NGRAM_MAX_SHORT_PERIOD {
         let needed = period * 3;
         if len >= needed {
             let a = &generated[len - period..len];
@@ -1189,6 +1197,14 @@ pub fn detect_ngram_repeat_trim(generated: &[u32]) -> Option<usize> {
             if a == b && b == c {
                 return Some(period * 2);
             }
+        }
+    }
+    let max_clause = (len / 2).min(WHISPER_NGRAM_MAX_CLAUSE_PERIOD);
+    for period in (WHISPER_NGRAM_MAX_SHORT_PERIOD + 1)..=max_clause {
+        let a = &generated[len - period..len];
+        let b = &generated[len - 2 * period..len - period];
+        if a == b {
+            return Some(period);
         }
     }
     None
@@ -1268,9 +1284,17 @@ fn run_whisper_segment(
             .and_then(|t| t.broadcast_add(&stt.suppress_tokens))
             .map_err(|e| ZenkoError::Provider(format!("Whisper logits failed: {e}")))?;
 
-        let logits_v: Vec<f32> = logits
+        let mut logits_v: Vec<f32> = logits
             .to_vec1()
             .map_err(|e| ZenkoError::Provider(format!("Whisper logits to_vec failed: {e}")))?;
+        // OpenAI Whisper `SuppressBlank`: prevent quantized Q4_0 logits from emitting premature
+        // `<|endoftext|>` on step 0 when the encoder already confirmed audible speech.
+        if step == 0
+            && no_speech_prob < WHISPER_SUPPRESS_BLANK_NO_SPEECH_MAX
+            && let Some(eot_slot) = logits_v.get_mut(stt.eot_token as usize)
+        {
+            *eot_slot = f32::NEG_INFINITY;
+        }
         let next_token = logits_v
             .iter()
             .enumerate()
@@ -1343,13 +1367,8 @@ fn ensure_and_prepare_kokoro(
     engine.last_used = used_at;
 
     let voice_pack = load_kokoro_voice_tensor(engine, kokoro_voice)?;
-    let g2p = match kokoro_voice.starts_with("bf_") || kokoro_voice.starts_with("bm_") {
-        true => engine.g2p_gb.get_or_insert_with(|| G2P::new(Language::EnglishGB)),
-        false => engine.g2p_us.get_or_insert_with(|| G2P::new(Language::EnglishUS)),
-    };
-    let (phonemes, _) = g2p
-        .g2p(text)
-        .map_err(|e| ZenkoError::Provider(format!("English G2P failed: {e}")))?;
+    let is_gb = kokoro_voice.starts_with("bf_") || kokoro_voice.starts_with("bm_");
+    let phonemes = phonemize_english(&mut engine.g2p_us, &mut engine.g2p_gb, None, text, is_gb)?;
     let chunks = phonemes_to_chunks_progressive(
         &phonemes,
         &engine.config.vocab,
@@ -1927,6 +1946,18 @@ mod tests {
         let decoded = decode_wav_pcm_16k_mono(&wav).expect("decode synthetic wav");
         assert_eq!(decoded.len(), 1600);
         assert!(decoded.iter().all(|v| v.is_finite() && v.abs() <= 1.0));
+    }
+
+    #[test]
+    fn detect_ngram_repeat_trim_catches_full_sentence_whisper_loops() {
+        // 15-token clause repeated twice back-to-back (matching real Whisper Q8 sentence loops).
+        let clause: Vec<u32> = (100..115).collect();
+        let mut doubled = clause.clone();
+        doubled.extend_from_slice(&clause);
+        assert_eq!(detect_ngram_repeat_trim(&doubled), Some(15));
+        // Distinct non-repeating 20-token sequence stays untouched.
+        let unique: Vec<u32> = (200..220).collect();
+        assert_eq!(detect_ngram_repeat_trim(&unique), None);
     }
 
     /// Live pure-Rust end-to-end Kokoro-82M (mmap safetensors) -> Whisper Tiny EN Q4_0 & Q8_0 roundtrip.

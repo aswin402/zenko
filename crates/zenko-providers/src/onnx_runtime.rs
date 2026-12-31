@@ -70,9 +70,34 @@ pub fn optimal_audio_cpu_threads() -> usize {
     (cores / 2).clamp(2, 6)
 }
 
+/// Controls ONNX Runtime x64 quantization precision behavior per model family.
+/// - `SafeInt8Avx2`: enables `session.x64quantprecision = "1"` to avoid 16-bit `vpmaddubsw`
+///   saturation on dynamic QInt8 `MatMulInteger` weights on non-VNNI AVX2 CPUs.
+/// - `Standard`: disables `session.x64quantprecision` (`"0"`), required for opset-21 INT4
+///   block-quantized `DequantizeLinear` graphs (e.g. Kitten-TTS-2 Mini INT4) where ORT 1.23's
+///   Level3 + `x64quantprecision=1` fusion overflows fp16 block scales on AVX2 CPUs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnnxQuantPrecision {
+    SafeInt8Avx2,
+    Standard,
+}
+
+impl OnnxQuantPrecision {
+    const fn ort_flag(self) -> &'static str {
+        match self {
+            Self::SafeInt8Avx2 => "1",
+            Self::Standard => "0",
+        }
+    }
+}
+
 /// Builds an optimized CPU `ort::session::Session` with an explicit intra-op thread count,
-/// overflow-free AVX2 INT8 quantization precision, and zero idle thread spinning.
-pub fn build_cpu_session_with_threads(model_path: &Path, intra_threads: usize) -> Result<Session> {
+/// declarative quantization precision mode, and zero idle thread spinning.
+pub fn build_cpu_session_configured(
+    model_path: &Path,
+    intra_threads: usize,
+    quant_precision: OnnxQuantPrecision,
+) -> Result<Session> {
     ensure_onnx_runtime_loaded()?;
     let mut builder = Session::builder()
         .map_err(|e| ZenkoError::Provider(format!("ORT session builder failed: {e}")))?
@@ -82,7 +107,7 @@ pub fn build_cpu_session_with_threads(model_path: &Path, intra_threads: usize) -
         .map_err(|e| ZenkoError::Provider(format!("ORT intra_threads failed: {e}")))?
         .with_inter_threads(1)
         .map_err(|e| ZenkoError::Provider(format!("ORT inter_threads failed: {e}")))?
-        .with_config_entry(VOICE_ORT_CONFIG_X64_QUANT_PRECISION, "1")
+        .with_config_entry(VOICE_ORT_CONFIG_X64_QUANT_PRECISION, quant_precision.ort_flag())
         .map_err(|e| ZenkoError::Provider(format!("ORT x64quantprecision failed: {e}")))?
         .with_config_entry(VOICE_ORT_CONFIG_INTRA_ALLOW_SPINNING, "0")
         .map_err(|e| ZenkoError::Provider(format!("ORT allow_spinning failed: {e}")))?;
@@ -94,9 +119,19 @@ pub fn build_cpu_session_with_threads(model_path: &Path, intra_threads: usize) -
     })
 }
 
+/// Builds an optimized CPU `ort::session::Session` with an explicit intra-op thread count,
+/// overflow-free AVX2 INT8 quantization precision, and zero idle thread spinning.
+pub fn build_cpu_session_with_threads(model_path: &Path, intra_threads: usize) -> Result<Session> {
+    build_cpu_session_configured(model_path, intra_threads, OnnxQuantPrecision::SafeInt8Avx2)
+}
+
 /// Builds an optimized CPU `ort::session::Session` from a local `.onnx` file.
 pub fn build_cpu_session(model_path: &Path) -> Result<Session> {
-    build_cpu_session_with_threads(model_path, optimal_audio_cpu_threads())
+    build_cpu_session_configured(
+        model_path,
+        optimal_audio_cpu_threads(),
+        OnnxQuantPrecision::SafeInt8Avx2,
+    )
 }
 
 /// Extracts an `f32` flat vector from either a Float32 or Float16 ONNX output tensor.
@@ -302,9 +337,278 @@ pub fn load_npz_f32_arrays(path: &Path) -> Result<HashMap<String, (Vec<usize>, V
     Ok(arrays)
 }
 
+/// Declarative longest-match English grapheme-to-IPA rules for OOV words (proper nouns,
+/// identifiers, neologisms) where dictionary G2P would otherwise spell the word letter-by-letter.
+/// Ordered longest-prefix first so trigraphs and digraphs match deterministically without regex.
+const OOV_G2P_MULTI_RULES: &[(&str, &str)] = &[
+    ("tion", "ʃən"),
+    ("sion", "ʒən"),
+    ("ough", "oʊ"),
+    ("eigh", "eɪ"),
+    ("igh", "aɪ"),
+    ("tch", "tʃ"),
+    ("dge", "dʒ"),
+    ("sch", "sk"),
+    ("ing", "ɪŋ"),
+    ("ank", "æŋk"),
+    ("ink", "ɪŋk"),
+    ("unk", "ʌŋk"),
+    ("enk", "ɛŋk"),
+    ("onk", "ɑŋk"),
+    ("ch", "tʃ"),
+    ("sh", "ʃ"),
+    ("th", "θ"),
+    ("ph", "f"),
+    ("wh", "w"),
+    ("ck", "k"),
+    ("qu", "kw"),
+    ("ng", "ŋ"),
+    ("nk", "ŋk"),
+    ("kn", "n"),
+    ("wr", "ɹ"),
+    ("ee", "iː"),
+    ("ea", "iː"),
+    ("oo", "uː"),
+    ("ou", "aʊ"),
+    ("ow", "oʊ"),
+    ("ai", "eɪ"),
+    ("ay", "eɪ"),
+    ("ei", "eɪ"),
+    ("ey", "iː"),
+    ("oi", "ɔɪ"),
+    ("oy", "ɔɪ"),
+    ("au", "ɔː"),
+    ("aw", "ɔː"),
+    ("oa", "oʊ"),
+    ("ue", "uː"),
+    ("ui", "uː"),
+    ("ie", "iː"),
+    ("ar", "ɑːɹ"),
+    ("er", "ɜːɹ"),
+    ("ir", "ɜːɹ"),
+    ("or", "ɔːɹ"),
+    ("ur", "ɜːɹ"),
+];
+
+const fn is_ascii_vowel(b: u8) -> bool {
+    matches!(b, b'a' | b'e' | b'i' | b'o' | b'u' | b'y')
+}
+
+/// Pure-Rust deterministic rule-based English grapheme-to-IPA phonemizer for OOV words.
+/// Emits Misaki/Kokoro-compatible IPA with primary stress on the first vowel nucleus.
+pub fn phonemize_oov_rule_based(word: &str) -> String {
+    let lower = word.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len * 2 + 4);
+    let mut stressed = false;
+    let mut i = 0usize;
+
+    let push_vowel = |out: &mut String, stressed: &mut bool, ipa: &str| {
+        if !*stressed {
+            out.push('ˈ');
+            *stressed = true;
+        }
+        out.push_str(ipa);
+    };
+
+    while i < len {
+        let rest = &lower[i..];
+
+        // 1. Longest-prefix multi-letter grapheme table match.
+        if let Some(&(pat, ipa)) = OOV_G2P_MULTI_RULES
+            .iter()
+            .find(|&&(pat, _)| rest.starts_with(pat))
+        {
+            if pat.as_bytes().first().copied().is_some_and(is_ascii_vowel) {
+                push_vowel(&mut out, &mut stressed, ipa);
+            } else {
+                out.push_str(ipa);
+            }
+            i += pat.len();
+            continue;
+        }
+
+        // 2. Collapse doubled identical consonants (e.g. "tt" -> "t").
+        if i + 1 < len && bytes[i] == bytes[i + 1] && !is_ascii_vowel(bytes[i]) {
+            i += 1;
+            continue;
+        }
+
+        // 3. Single-letter contextual grapheme-to-IPA mapping.
+        let b = bytes[i];
+        let next = bytes.get(i + 1).copied();
+        let at_end = i + 1 == len;
+        let followed_by_c_silent_e =
+            i + 2 < len && !is_ascii_vowel(bytes[i + 1]) && bytes[i + 2] == b'e' && i + 3 == len;
+
+        match b {
+            b'a' => push_vowel(
+                &mut out,
+                &mut stressed,
+                match (followed_by_c_silent_e, at_end) {
+                    (true, _) => "eɪ",
+                    (false, true) => "ə",
+                    (false, false) => "æ",
+                },
+            ),
+            b'e' => {
+                // Word-final silent 'e' when an earlier vowel nucleus already exists.
+                if !(at_end && stressed && len >= 3) {
+                    push_vowel(
+                        &mut out,
+                        &mut stressed,
+                        match (followed_by_c_silent_e, at_end) {
+                            (true, _) | (false, true) => "iː",
+                            (false, false) => "ɛ",
+                        },
+                    );
+                }
+            }
+            b'i' => push_vowel(
+                &mut out,
+                &mut stressed,
+                match (followed_by_c_silent_e, at_end) {
+                    (true, _) => "aɪ",
+                    (false, true) => "iː",
+                    (false, false) => "ɪ",
+                },
+            ),
+            b'o' => push_vowel(
+                &mut out,
+                &mut stressed,
+                match (followed_by_c_silent_e, at_end) {
+                    (true, _) | (false, true) => "oʊ",
+                    (false, false) => "ɑ",
+                },
+            ),
+            b'u' => push_vowel(
+                &mut out,
+                &mut stressed,
+                match (followed_by_c_silent_e, at_end) {
+                    (true, _) | (false, true) => "uː",
+                    (false, false) => "ʌ",
+                },
+            ),
+            b'y' => match i == 0 {
+                true => out.push('j'),
+                false => push_vowel(
+                    &mut out,
+                    &mut stressed,
+                    match at_end {
+                        true => "iː",
+                        false => "ɪ",
+                    },
+                ),
+            },
+            b'b' => out.push('b'),
+            b'c' => out.push(match matches!(next, Some(b'e' | b'i' | b'y')) {
+                true => 's',
+                false => 'k',
+            }),
+            b'd' => out.push('d'),
+            b'f' => out.push('f'),
+            b'g' => out.push_str(match matches!(next, Some(b'e' | b'i' | b'y')) {
+                true => "dʒ",
+                false => "ɡ",
+            }),
+            b'h' => out.push('h'),
+            b'j' => out.push_str("dʒ"),
+            b'k' => out.push('k'),
+            b'l' => out.push('l'),
+            b'm' => out.push('m'),
+            b'n' => out.push('n'),
+            b'p' => out.push('p'),
+            b'q' => out.push('k'),
+            b'r' => out.push('ɹ'),
+            b's' => out.push('s'),
+            b't' => out.push('t'),
+            b'v' => out.push('v'),
+            b'w' => out.push('w'),
+            b'x' => out.push_str("ks"),
+            b'z' => out.push('z'),
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Resolves a single ASCII alphabetic token through optional lexicon -> `misaki-rs` without
+/// allowing letter-by-letter spelling fallback (returns `None` when `misaki-rs` spelled it out).
+fn lookup_known_word_ipa(
+    g2p: &mut G2P,
+    lexicon: Option<&HashMap<String, String>>,
+    word: &str,
+) -> Option<String> {
+    let lower = word.to_ascii_lowercase();
+    if let Some(dict) = lexicon
+        && let Some(ph) = dict.get(&lower)
+    {
+        return Some(ph.clone());
+    }
+    let (ph, _) = g2p.g2p(word).ok()?;
+    let trimmed = ph.trim();
+    if trimmed.is_empty() || trimmed.contains(' ') {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Resolves a single alphabetic word cleanly:
+/// 1. Lexicon or clean `misaki-rs` hit (`!contains(' ')`).
+/// 2. Preserves all-caps acronyms (`API`, `CLI`, `SQL`) via `misaki-rs` letter spelling.
+/// 3. Attempts deterministic compound-word decomposition (`hard` + `coding`, `work` + `tree`)
+///    where both halves are known dictionary words.
+/// 4. Falls back to rule-based English G2P (`Zenko` -> `zˈɛŋkoʊ`) instead of robotic spelling.
+fn phonemize_word_smart(
+    g2p: &mut G2P,
+    lexicon: Option<&HashMap<String, String>>,
+    word: &str,
+) -> String {
+    if let Some(known) = lookup_known_word_ipa(g2p, lexicon, word) {
+        return known;
+    }
+
+    // Keep true all-caps acronyms (e.g. API, CPU, SQL) spelled out naturally.
+    let is_acronym = word.len() >= 2
+        && word.len() <= 5
+        && word.bytes().all(|b| b.is_ascii_uppercase());
+    if is_acronym || word.len() < 3 {
+        return g2p
+            .g2p(word)
+            .map(|(ph, _)| ph.trim().to_string())
+            .unwrap_or_else(|_| phonemize_oov_rule_based(word));
+    }
+
+    // Attempt clean compound decomposition into two known dictionary words (len >= 3 each).
+    if word.is_ascii() && word.len() >= 6 {
+        let lower = word.to_ascii_lowercase();
+        let mut best: Option<String> = None;
+        for split in 3..=(lower.len() - 3) {
+            let (left, right) = lower.split_at(split);
+            if let (Some(l_ipa), Some(r_ipa)) = (
+                lookup_known_word_ipa(g2p, lexicon, left),
+                lookup_known_word_ipa(g2p, lexicon, right),
+            ) {
+                // Demote primary stress on the right constituent to secondary stress (`ˌ`).
+                let r_demoted = r_ipa.replacen('ˈ', "ˌ", 1);
+                best = Some(format!("{l_ipa}{r_demoted}"));
+                break;
+            }
+        }
+        if let Some(compound) = best {
+            return compound;
+        }
+    }
+
+    phonemize_oov_rule_based(word)
+}
+
 /// Converts English text to Misaki IPA phonemes using pure-Rust `misaki-rs`,
-/// optionally preferring a model-shipped CMU/Misaki lexicon (`cmu_misaki_us.json`)
-/// for word-level lookup before falling back to `misaki-rs`.
+/// optionally preferring a model-shipped CMU/Misaki lexicon (`cmu_misaki_us.json`),
+/// with automatic compound-word decomposition and deterministic rule-based G2P for OOV words
+/// so proper nouns and technical terms are spoken naturally instead of spelled letter-by-letter.
 pub fn phonemize_english(
     g2p_us: &mut Option<G2P>,
     g2p_gb: &mut Option<G2P>,
@@ -317,51 +621,74 @@ pub fn phonemize_english(
         false => g2p_us.get_or_insert_with(|| G2P::new(Language::EnglishUS)),
     };
 
-    if let Some(dict) = lexicon
-        && !dict.is_empty()
-    {
-        // Fast word-wise lookup in Kitten's exact training lexicon (`cmu_misaki_us.json`),
-        // delegating any OOV word (proper nouns, numbers, symbols) to `misaki-rs`.
-        let mut out = String::with_capacity(text.len() * 2);
-        let chars: Vec<char> = text.chars().collect();
-        let mut i = 0usize;
-        while i < chars.len() {
-            let c = chars[i];
-            if c.is_ascii_alphabetic() {
-                let start = i;
-                while i < chars.len() && (chars[i].is_ascii_alphabetic() || chars[i] == '\'') {
-                    i += 1;
-                }
-                let word: String = chars[start..i].iter().collect();
-                let lower = word.to_ascii_lowercase();
-                if let Some(ph) = dict.get(&lower) {
-                    out.push_str(ph);
-                } else if let Ok((ph, _)) = g2p.g2p(&word) {
-                    out.push_str(&ph);
-                }
-            } else if c.is_ascii_digit() {
-                let start = i;
-                while i < chars.len()
-                    && (chars[i].is_ascii_digit() || chars[i] == '.' || chars[i] == ',')
-                {
-                    i += 1;
-                }
-                let num_tok: String = chars[start..i].iter().collect();
-                if let Ok((ph, _)) = g2p.g2p(&num_tok) {
-                    out.push_str(&ph);
-                }
-            } else {
-                out.push(c);
+    let mut out = String::with_capacity(text.len() * 2);
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_ascii_alphabetic() {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphabetic() || chars[i] == '\'') {
                 i += 1;
             }
+            let word: String = chars[start..i].iter().collect();
+            out.push_str(&phonemize_word_smart(g2p, lexicon, &word));
+        } else if c.is_ascii_digit() {
+            let start = i;
+            while i < chars.len()
+                && (chars[i].is_ascii_digit() || chars[i] == '.' || chars[i] == ',')
+            {
+                i += 1;
+            }
+            let num_tok: String = chars[start..i].iter().collect();
+            if let Ok((ph, _)) = g2p.g2p(&num_tok) {
+                out.push_str(ph.trim());
+            }
+        } else {
+            out.push(c);
+            i += 1;
         }
-        if !out.trim().is_empty() {
-            return Ok(out);
-        }
+    }
+
+    if !out.trim().is_empty() {
+        return Ok(out);
     }
 
     let (phonemes, _) = g2p
         .g2p(text)
         .map_err(|e| ZenkoError::Provider(format!("English G2P failed: {e}")))?;
     Ok(phonemes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oov_english_g2p_pronounces_proper_nouns_and_splits_compounds_without_spelling() {
+        let mut g2p_us = None;
+        let mut g2p_gb = None;
+        let ph = phonemize_english(
+            &mut g2p_us,
+            &mut g2p_gb,
+            None,
+            "Zenko builds deterministic native Rust tools with zero hardcoding.",
+            false,
+        )
+        .expect("phonemize");
+        // Neither "Zenko" nor "hardcoding" should ever collapse into double-spaced letter spelling.
+        assert!(
+            !ph.contains("  "),
+            "OOV words must not fall back to letter-by-letter spelling: {ph}"
+        );
+        // "Zenko" resolves via rule-based G2P to "zˈɛŋkoʊ" (not "zˈi  ˈiː  ˈɛn...")
+        assert!(
+            ph.starts_with("zˈɛŋkoʊ"),
+            "expected natural spoken Zenko phoneme prefix, got: {ph}"
+        );
+        // All-caps acronyms stay spelled out cleanly.
+        let acro = phonemize_english(&mut g2p_us, &mut g2p_gb, None, "Use CLI", false)
+            .expect("phonemize acronym");
+        assert!(!acro.trim().is_empty());
+    }
 }
