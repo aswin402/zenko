@@ -824,6 +824,73 @@ function normalizeSwatchColor(raw: string | null): string | null {
   return trimmed
 }
 
+const BLOCKED_SVG_ELEMENTS = new Set([
+  'script',
+  'foreignobject',
+  'iframe',
+  'object',
+  'embed',
+  'applet',
+  'meta',
+  'link',
+  'base',
+])
+
+const URL_BEARING_SVG_ATTRS = new Set([
+  'href',
+  'xlink:href',
+  'src',
+  'action',
+  'formaction',
+])
+
+const BLOCKED_URI_SCHEMES = ['javascript:', 'vbscript:', 'data:text/html', 'data:application/']
+
+function isUnsafeSvgUri(raw: string): boolean {
+  // Strip ASCII control characters and whitespace before checking scheme prefix.
+  let normalized = ''
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i)
+    if (code > 32 && code !== 127) {
+      normalized += raw[i].toLowerCase()
+    }
+  }
+  return BLOCKED_URI_SCHEMES.some((scheme) => normalized.startsWith(scheme))
+}
+
+function sanitizeSvgTree(root: Element): void {
+  const stack: Element[] = [root]
+  while (stack.length > 0) {
+    const el = stack.pop()
+    if (!el) continue
+    const tag = (el.tagName.toLowerCase().split(':').pop() || el.tagName.toLowerCase()).trim()
+    if (el !== root && BLOCKED_SVG_ELEMENTS.has(tag)) {
+      el.remove()
+      continue
+    }
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase().trim()
+      if (name.startsWith('on')) {
+        el.removeAttribute(attr.name)
+        continue
+      }
+      if (URL_BEARING_SVG_ATTRS.has(name) && isUnsafeSvgUri(attr.value)) {
+        el.removeAttribute(attr.name)
+        continue
+      }
+      if (name === 'style') {
+        const lower = attr.value.toLowerCase()
+        if (lower.includes('javascript:') || lower.includes('expression(')) {
+          el.removeAttribute(attr.name)
+        }
+      }
+    }
+    for (const child of Array.from(el.children)) {
+      stack.push(child)
+    }
+  }
+}
+
 export function parseSvgForInspection(svgText: string): ParsedSvgInspection | null {
   if (typeof DOMParser === 'undefined' || !svgText.trim()) return null
   try {
@@ -832,9 +899,9 @@ export function parseSvgForInspection(svgText: string): ParsedSvgInspection | nu
     const svgEl = doc.querySelector('svg')
     if (!svgEl) return null
 
-    // Strip any embedded <script> tags defensively before inline DOM inspection
-    const scripts = svgEl.querySelectorAll('script')
-    scripts.forEach((el) => el.remove())
+    // Strip active elements (<script>, <foreignObject>, etc.), all inline `on*` handlers,
+    // and javascript:/vbscript:/data:text/html URIs defensively before inline DOM inspection.
+    sanitizeSvgTree(svgEl)
 
     let totalElements = 0
     let pathCount = 0

@@ -4,6 +4,19 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.372] - 2026-12-31
+
+Shipped **Track 5 Release Packaging, GitHub Actions CI/CD, Dependency CVE Upgrades & SVG Inspector XSS Hardening** (`.github/workflows/{ci,release}.yml`, `Cargo.lock`, `webui/src/components/preview/image/analysis.ts`, `.gitignore`):
+
+### Security Hardening & Dependency CVE Patches (`safe-anything` Audit)
+- **Rust Dependency CVE Upgrades (`Cargo.lock`):** Upgraded `serde_json` (`1.0.154 -> 1.0.158`, fixing `RUSTSEC-2026-0649`), `url` (`2.5.8 -> 2.5.9`, fixing `RUSTSEC-2026-0592`), `zbus` (`5.16.0 -> 5.19.2`, fixing `RUSTSEC-2026-0724`), and `zvariant` (`5.12.0 -> 5.15.2`), with `0` leaked secrets across `1,055` scanned files (`safe-anything`).
+- **SVG Inspector Active-Content XSS Sanitizer (`webui/src/components/preview/image/analysis.ts`):** Hardened `parseSvgForInspection` via deterministic stack-based DOM tree sanitization (`sanitizeSvgTree`) removing all active/embed elements (`script`, `foreignObject`, `iframe`, `object`, `embed`, `applet`, `meta`, `link`, `base`), all inline `on*` event handler attributes, and unsafe `javascript:` / `vbscript:` / `data:text/html` URIs & `style` expressions before inline inspector rendering.
+
+### GitHub Actions CI/CD & Release Packaging
+- **Automated CI Pipeline (`.github/workflows/ci.yml`):** Added two-stage CI building the embedded React/Tailwind WebUI (`tsc && vite build`), checking out companion `aswin402/zenko-browser`, and running `cargo check --workspace --tests` + `cargo test --workspace --locked` with Cargo caching and concurrency cancellation.
+- **Automated Release Packaging (`.github/workflows/release.yml`):** Added `v*` tag-triggered Linux `x86_64` release workflow building the stripped `zenko` binary, generating `zenko-<tag>-linux-x86_64.tar.gz` + `SHA256SUMS.txt`, and publishing GitHub Releases cleanly.
+- **Hygiene (`.gitignore`):** Ignored local `.zdoctor-cache.json` and `NEEDEDFIX.md` artifacts.
+
 ## [0.1.371] - 2026-12-31
 
 Shipped **Track 4 Local-First Offline Autonomy & 14-Model Native-Rust Voice Pipeline Hardening** (`crates/zenko-providers/src/{onnx_runtime,onnx_voice,native_voice}.rs`, zero hardcoded word dictionaries, zero ad-hoc regex, zero `.unwrap()`/`.expect()` in production paths):

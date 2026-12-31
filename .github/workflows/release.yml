@@ -1,0 +1,87 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  release-linux-x86_64:
+    name: Build & Publish Linux x86_64 Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout zenko
+        uses: actions/checkout@v4
+        with:
+          path: zenko
+
+      - name: Checkout companion zenko-browser
+        uses: actions/checkout@v4
+        with:
+          repository: aswin402/zenko-browser
+          path: zenko-browser
+          token: ${{ secrets.ZENKO_BROWSER_TOKEN || github.token }}
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: zenko/webui/package-lock.json
+
+      - name: Build embedded WebUI bundle
+        working-directory: zenko/webui
+        run: npm ci && npm run build
+
+      - name: Install Linux system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libasound2-dev \
+            libxdo-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: zenko
+
+      - name: Build stripped release binary (zenko)
+        working-directory: zenko
+        run: cargo build --release --locked -p zenko-cli --bin zenko
+
+      - name: Package tarball & SHA256 checksums
+        working-directory: zenko
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          mkdir -p dist
+          cp target/release/zenko dist/zenko
+          chmod +x dist/zenko
+          tar -C dist -czf "dist/zenko-${RELEASE_TAG}-linux-x86_64.tar.gz" zenko
+          (cd dist && sha256sum "zenko-${RELEASE_TAG}-linux-x86_64.tar.gz" > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            zenko/dist/zenko-*-linux-x86_64.tar.gz
+            zenko/dist/SHA256SUMS.txt
