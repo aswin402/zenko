@@ -397,11 +397,17 @@ impl SubagentSupervisor {
         .await
         .map_err(|reason| ZenkoError::PolicyDenied(format!("Blocked by SubagentStart hook: {reason}")))?;
 
+        let inherited_parent_model = match req.cognitive_tier {
+            None => rt.active_model_override_for_session(&parent_sid),
+            Some(_) => None,
+        };
         let resolved_model = resolve_specialist_model(
             &cfg,
             role,
             req.cognitive_tier,
-            req.model_override.as_deref(),
+            req.model_override
+                .as_deref()
+                .or(inherited_parent_model.as_deref()),
         );
         let child_title = format!(
             "[{}] {}",

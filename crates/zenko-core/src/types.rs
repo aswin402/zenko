@@ -6067,6 +6067,9 @@ pub struct GoalLoopCreateRequest {
     pub workspace_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// Optional calling session ID so agent-created goal loops inherit the caller's active model override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_session_id: Option<String>,
     #[serde(default)]
     pub interval_secs: Option<u64>,
     #[serde(default)]

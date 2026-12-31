@@ -4883,3 +4883,162 @@ fn phase5_batch_tools_unwraps_inner_steps_into_case_and_workflow_traces() {
         "batched fail -> edit -> pass sequence must be visible to case_miner"
     );
 }
+
+#[tokio::test]
+async fn cross_restart_kv_prefix_and_frozen_demotions_persist_and_hit_full_cache() {
+    let dir = std::env::temp_dir().join(format!("zenko_kv_persist_{}", new_id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let mut cfg = ZenkoConfig::default();
+    cfg.general.data_dir = dir.display().to_string();
+    cfg.general.workspace_dir = dir.display().to_string();
+    cfg.context.freeze_tool_schemas = true;
+
+    let (rt1, _) = AgentRuntime::build(dir.join("zenko.toml"), cfg.clone()).expect("build rt1");
+    let sess = rt1
+        .store
+        .create_session("KV Persist QA", "cli", None, None, PermissionMode::Autonomous)
+        .expect("create session");
+    let baseline_ctx = rt1
+        .inspect_session_context(&sess.id)
+        .await
+        .expect("baseline context");
+
+    let mut demoted = BTreeSet::new();
+    demoted.insert(zenko_core::TOOL_GLOB_FIND.to_string());
+    demoted.insert(zenko_core::TOOL_HASH_EDIT.to_string());
+    demoted.insert(zenko_core::TOOL_CODE_SEARCH.to_string());
+    rt1.set_frozen_tool_demotions(&sess.id, demoted.clone());
+
+    let sys = "Zenko frozen system base prompt for cross-restart KV persistence check.";
+    let tools = vec![zenko_core::ToolSpec {
+        name: "read_file".into(),
+        description: "Read workspace file".into(),
+        parameters: json!({"type":"object","properties":{"path":{"type":"string"}}}),
+        risk: zenko_core::RiskLevel::Safe,
+    }];
+    let mk_msg = |role: EventRole, text: &str| zenko_core::ChatMessage {
+        role,
+        content: text.to_string(),
+        reasoning_content: None,
+        reasoning_items: Vec::new(),
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+        name: None,
+        images: Vec::new(),
+    };
+    let msgs_t1 = vec![mk_msg(EventRole::User, "Turn 1 prompt")];
+    let eval1 = rt1
+        .prefix_cache
+        .evaluate_and_record(&sess.id, sys, &tools, &msgs_t1, false);
+    assert_eq!(eval1.drift_reason, zenko_core::PrefixDriftReason::FirstTurn);
+    let _ = rt1.prefix_cache.record_prompt_token_sample(&sess.id, 20_000, 5_000);
+    rt1.persist_session_prefix_cache(&sess.id);
+
+    // Brand-new AgentRuntime simulating standalone CLI `--session` resume / daemon restart
+    let (rt2, _) = AgentRuntime::build(dir.join("zenko.toml"), cfg).expect("build rt2");
+    assert_eq!(
+        rt2.frozen_tool_demotions_for(&sess.id),
+        Some(demoted),
+        "frozen demotions must hydrate from SQLite kv_state after restart"
+    );
+
+    let restarted_ctx = rt2
+        .inspect_session_context(&sess.id)
+        .await
+        .expect("restarted context");
+    assert!(
+        restarted_ctx.tool_schema_tokens < baseline_ctx.tool_schema_tokens,
+        "context breakdown must subtract persisted frozen tool demotions ({} < {})",
+        restarted_ctx.tool_schema_tokens,
+        baseline_ctx.tool_schema_tokens
+    );
+    assert_eq!(
+        restarted_ctx.prefix_cache_key.as_deref(),
+        Some(eval1.prompt_cache_key.as_str())
+    );
+
+    let msgs_t2 = vec![
+        mk_msg(EventRole::User, "Turn 1 prompt"),
+        mk_msg(EventRole::Assistant, "Turn 1 reply"),
+        mk_msg(EventRole::User, "Turn 2 follow-up"),
+    ];
+    let eval2 = rt2
+        .prefix_cache
+        .evaluate_and_record(&sess.id, sys, &tools, &msgs_t2, false);
+    assert_eq!(
+        eval2.drift_reason,
+        zenko_core::PrefixDriftReason::FullHit,
+        "Turn 2 after process restart must hit FullHit against persisted Turn 1 chain"
+    );
+    assert_eq!(eval2.hit_ratio_pct, 100);
+    assert_eq!(eval2.prompt_cache_key, eval1.prompt_cache_key);
+
+    // Session deletion must purge persisted kv_state entries cleanly
+    assert!(rt2.store.delete_session(&sess.id).expect("delete session"));
+    assert!(
+        rt2.store
+            .get_kv(&format!("{}{}", zenko_core::PREFIX_FROZEN_DEMOTIONS_KV_PREFIX, sess.id))
+            .expect("kv")
+            .is_none()
+    );
+    assert!(
+        rt2.store
+            .get_kv(&format!("{}{}", zenko_core::PREFIX_CACHE_STATE_KV_PREFIX, sess.id))
+            .expect("kv")
+            .is_none()
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn active_model_override_propagates_to_subagents_and_goal_loops() {
+    let dir = std::env::temp_dir().join(format!("zenko_model_inherit_{}", new_id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let mut cfg = ZenkoConfig::default();
+    cfg.general.data_dir = dir.display().to_string();
+    cfg.general.workspace_dir = dir.display().to_string();
+    cfg.provider.lead_model = "local/small.gguf".into();
+    cfg.provider.fast_model = "local/small.gguf".into();
+
+    let (rt, _) = AgentRuntime::build(dir.join("zenko.toml"), cfg).expect("build rt");
+    let sess = rt
+        .store
+        .create_session("Cloud Override", "cli", None, None, PermissionMode::Autonomous)
+        .expect("session");
+    assert_eq!(rt.active_model_override_for_session(&sess.id), None);
+
+    {
+        let ctrl = rt.session_control(&sess.id);
+        let _guard = ActiveSessionModelGuard::enter(
+            ctrl,
+            Some("openai_codex::gpt-6.2-sol".into()),
+        );
+        assert_eq!(
+            rt.active_model_override_for_session(&sess.id).as_deref(),
+            Some("openai_codex::gpt-6.2-sol")
+        );
+        let goal = rt
+            .create_goal_loop(zenko_core::GoalLoopCreateRequest {
+                name: "inherit-qa".into(),
+                goal_text: "verify tests".into(),
+                verify_cmd: vec!["git".into(), "status".into()],
+                workspace_dir: Some(dir.display().to_string()),
+                session_id: None,
+                caller_session_id: Some(sess.id.clone()),
+                interval_secs: None,
+                max_iterations: Some(1),
+                max_budget_usd: Some(0.5),
+                max_consecutive_stalls: None,
+                checkpoint_each_iter: Some(false),
+                auto_rewind_on_stall: Some(false),
+                model: None,
+                notify_channel: None,
+            })
+            .expect("create goal");
+        assert_eq!(goal.model.as_deref(), Some("openai_codex::gpt-6.2-sol"));
+    }
+
+    // RAII drop restores previous None slot cleanly
+    assert_eq!(rt.active_model_override_for_session(&sess.id), None);
+    let _ = std::fs::remove_dir_all(dir);
+}

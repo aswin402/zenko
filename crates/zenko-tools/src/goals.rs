@@ -154,21 +154,21 @@ impl Tool for GoalLoopTool {
                     .ok_or_else(|| {
                         ZenkoError::Tool("missing `goal_text` for `goal_loop(create)`".into())
                     })?;
-                let verify_cmd: Vec<String> = args
-                    .get("verify_cmd")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
+                let verify_cmd: Vec<String> = match args.get("verify_cmd") {
+                    Some(Value::String(raw)) => zenko_core::split_argv_deterministic(raw.trim()),
+                    Some(Value::Array(arr)) => zenko_core::normalize_workflow_command_argv(
                         arr.iter()
                             .filter_map(Value::as_str)
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .map(String::from)
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                            .collect(),
+                    ),
+                    _ => Vec::new(),
+                };
                 if verify_cmd.is_empty() {
                     return Err(ZenkoError::Tool(
-                        "`verify_cmd` must be a non-empty argv array (e.g. [\"cargo\", \"test\"])"
+                        "`verify_cmd` must be a non-empty command string or argv array (e.g. [\"cargo\", \"test\"])"
                             .into(),
                     ));
                 }
@@ -178,6 +178,7 @@ impl Tool for GoalLoopTool {
                     verify_cmd,
                     workspace_dir: Some(ctx.workspace_dir.display().to_string()),
                     session_id: None,
+                    caller_session_id: Some(ctx.session_id.clone()),
                     interval_secs: args.get("interval_secs").and_then(Value::as_u64),
                     max_iterations: args
                         .get("max_iterations")

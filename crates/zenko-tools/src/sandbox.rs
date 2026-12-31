@@ -33,6 +33,9 @@ impl ShellSandboxPolicy {
         };
 
         push_dir(workspace_dir.to_path_buf());
+        if let Some(wt_gitdir) = resolve_isolated_worktree_gitdir(workspace_dir) {
+            push_dir(wt_gitdir);
+        }
         if let Some(hub) = hub_dir {
             push_dir(hub.to_path_buf());
         }
@@ -354,5 +357,62 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn resolve_isolated_worktree_gitdir_allows_only_worktree_subdir() {
+        let root = std::env::temp_dir().join(format!("zenko_wt_gitdir_{}", zenko_core::new_id()));
+        let main_git_wt = root.join("repo").join(".git").join("worktrees").join("wt1");
+        let wt_ws = root.join("wt_ws");
+        std::fs::create_dir_all(&main_git_wt).expect("mkdir wt gitdir");
+        std::fs::create_dir_all(&wt_ws).expect("mkdir wt ws");
+        std::fs::write(
+            wt_ws.join(".git"),
+            format!("gitdir: {}\n", main_git_wt.display()),
+        )
+        .expect("write .git pointer");
+        let resolved = resolve_isolated_worktree_gitdir(&wt_ws).expect("resolved wt gitdir");
+        assert_eq!(resolved, main_git_wt.canonicalize().expect("canon"));
+
+        // Must reject non-worktree `.git` pointer targets (e.g., pointing at main `.git` or arbitrary dir)
+        std::fs::write(
+            wt_ws.join(".git"),
+            format!("gitdir: {}\n", root.join("repo").join(".git").display()),
+        )
+        .expect("write unsafe .git pointer");
+        assert!(resolve_isolated_worktree_gitdir(&wt_ws).is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+/// Safely resolves the isolated `.git/worktrees/<name>` metadata directory when `workspace_dir`
+/// is a Git worktree, allowing `git add`/`git status` inside Landlock without ever granting
+/// write access to the parent repository or main `.git` hooks/config.
+fn resolve_isolated_worktree_gitdir(workspace_dir: &Path) -> Option<PathBuf> {
+    let dot_git = workspace_dir.join(".git");
+    if !dot_git.is_file() {
+        return None;
+    }
+    let raw = std::fs::read_to_string(&dot_git).ok()?;
+    let first_line = raw.lines().next()?.trim();
+    let target = first_line.strip_prefix("gitdir:")?.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let candidate = match Path::new(target).is_absolute() {
+        true => PathBuf::from(target),
+        false => workspace_dir.join(target),
+    };
+    let canon = candidate.canonicalize().ok()?;
+    if !canon.is_dir() {
+        return None;
+    }
+    let parent = canon.parent()?;
+    let grandparent = parent.parent()?;
+    let is_worktrees_dir = parent.file_name() == Some(std::ffi::OsStr::new("worktrees"));
+    let is_git_dir = grandparent.file_name() == Some(std::ffi::OsStr::new(".git"));
+    match is_worktrees_dir && is_git_dir {
+        true => Some(canon),
+        false => None,
     }
 }

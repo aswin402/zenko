@@ -919,6 +919,7 @@ fn main() -> Result<()> {
                                 verify_cmd,
                                 workspace_dir: workspace.map(|p| p.display().to_string()),
                                 session_id: None,
+                                caller_session_id: None,
                                 interval_secs: interval,
                                 max_iterations,
                                 max_budget_usd: max_budget,

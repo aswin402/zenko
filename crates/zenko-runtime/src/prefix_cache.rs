@@ -13,6 +13,7 @@
 //!    `read_file` / `knowledge_catalog` payloads already sitting in the live prompt prefix,
 //!    auto-invalidating on file `mtime`/`size` changes, file edits, or context compaction.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use similar::{DiffOp, TextDiff};
@@ -33,11 +34,21 @@ use zenko_core::{
 };
 use zenko_memory::estimate_tokens;
 
-#[derive(Debug, Clone)]
-struct ChainedPromptChunk {
-    kind: PromptChunkKind,
-    chained_hash: [u8; 32],
-    approx_tokens: usize,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChainedPromptChunk {
+    pub kind: PromptChunkKind,
+    pub chained_hash: [u8; 32],
+    pub approx_tokens: usize,
+}
+
+/// Compact serializable snapshot of a session's KV prefix chain, last evaluation, calibrated
+/// bytes-per-token EMA, and monotonic step counter persisted across CLI runs & daemon restarts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PersistedPrefixCacheState {
+    pub last_chain: Vec<ChainedPromptChunk>,
+    pub last_eval: Option<PrefixCacheEvaluation>,
+    pub calibrated_bpt: f64,
+    pub monotonic_step: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -587,6 +598,55 @@ impl SessionPrefixTracker {
         let step = state.monotonic_step;
         guard.evict_if_needed();
         step
+    }
+
+    /// Returns `true` when `session_id` already has an in-memory prefix chain loaded.
+    pub fn has_chain(&self, session_id: &str) -> bool {
+        self.inner
+            .lock()
+            .ok()
+            .is_some_and(|g| g.sessions.get(session_id).is_some_and(|s| !s.last_chain.is_empty()))
+    }
+
+    /// Exports the compact durable prefix-cache snapshot for SQLite `kv_state` persistence.
+    pub fn export_persisted_state(&self, session_id: &str) -> Option<PersistedPrefixCacheState> {
+        let guard = self.inner.lock().ok()?;
+        let s = guard.sessions.get(session_id)?;
+        if s.last_chain.is_empty() && s.last_eval.is_none() {
+            return None;
+        }
+        Some(PersistedPrefixCacheState {
+            last_chain: s.last_chain.clone(),
+            last_eval: s.last_eval.clone(),
+            calibrated_bpt: s.calibrated_bpt,
+            monotonic_step: s.monotonic_step,
+        })
+    }
+
+    /// Hydrates a persisted prefix-cache snapshot when the in-memory session state is empty
+    /// (e.g., standalone CLI `--session` resume, `zenko context`, or post-restart daemon turns).
+    pub fn hydrate_persisted_state(&self, session_id: &str, saved: PersistedPrefixCacheState) {
+        let Ok(mut guard) = self.inner.lock() else {
+            return;
+        };
+        guard.touch(session_id);
+        let state = guard.sessions.entry(session_id.to_string()).or_default();
+        if state.last_chain.is_empty() && !saved.last_chain.is_empty() {
+            state.last_chain = saved.last_chain;
+        }
+        if state.last_eval.is_none() && saved.last_eval.is_some() {
+            state.last_eval = saved.last_eval;
+        }
+        if saved.calibrated_bpt.is_finite()
+            && saved.calibrated_bpt >= zenko_core::TOKEN_CALIBRATION_MIN_BYTES_PER_TOK
+            && saved.calibrated_bpt <= zenko_core::TOKEN_CALIBRATION_MAX_BYTES_PER_TOK
+        {
+            state.calibrated_bpt = saved.calibrated_bpt;
+        }
+        if state.monotonic_step < saved.monotonic_step {
+            state.monotonic_step = saved.monotonic_step;
+        }
+        guard.evict_if_needed();
     }
 
     /// Returns the most recent prefix-cache evaluation for `session_id` (used by `context_inspect`).

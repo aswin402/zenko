@@ -972,6 +972,7 @@ impl AgentRuntime {
                 .unwrap_or_else(|| economy_pruned_tools.clone()),
             false => economy_pruned_tools.clone(),
         };
+        self.hydrate_session_prefix_cache(&session_id);
         let has_frozen_demotions =
             cfg.context.freeze_tool_schemas && self.frozen_tool_demotions_for(&session_id).is_some();
 
@@ -1220,6 +1221,10 @@ impl AgentRuntime {
         let session_ctrl = self.session_control(&session_id);
         let _active_scope_guard =
             ActiveSessionScopeGuard::enter(session_ctrl.clone(), session_scope.clone());
+        let _active_model_guard = ActiveSessionModelGuard::enter(
+            session_ctrl.clone(),
+            orch.has_explicit_model_override.then(|| model.clone()),
+        );
         session_ctrl
             .explicit_model_locked
             .store(orch.has_explicit_model_override, Ordering::Relaxed);
@@ -3001,6 +3006,7 @@ impl AgentRuntime {
                     usage.prompt_tokens,
                 );
             }
+            self.persist_session_prefix_cache(&session_id);
 
             if usage.prompt_tokens > 0 || usage.completion_tokens > 0 || usage.cost_usd > 0.0 {
                 let _ = self.store.record_usage(
@@ -5278,6 +5284,7 @@ impl AgentRuntime {
             self.dream_notify.notify_one();
         }
 
+        self.persist_session_prefix_cache(&session_id);
         let mut touched_set: BTreeSet<String> = case_trace.all_mutated_files().into_iter().collect();
         touched_set.extend(orch.guard.mutated_files_set().iter().cloned());
         let touched_files: Vec<String> = touched_set.into_iter().collect();

@@ -267,7 +267,11 @@ async fn run_single_stage(
             let stage_model = stage
                 .model_tier
                 .and_then(|role| select_turn_model(&cfg, None, None, role, None))
-                .map(|d| d.model_id);
+                .map(|d| d.model_id)
+                .or_else(|| {
+                    caller_session_id
+                        .and_then(|sid| runtime.active_model_override_for_session(sid))
+                });
             let turn_res = runtime
                 .run_turn_with_options(
                     &stage_session.id,

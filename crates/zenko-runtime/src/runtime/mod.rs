@@ -518,7 +518,35 @@ pub(crate) struct SessionControl {
     anchored_reminders: Mutex<HashMap<String, Vec<String>>>,
     /// Turn-bounded saturating context pin leases (`PinWithLease`) shielding files/invariants from eviction.
     pin_leases: Mutex<zenko_core::ContextPinRegistry>,
+    /// Active explicit model override (`provider::model` or model ID) currently executing on this session,
+    /// inherited by spawned subagents, workflow `agent_loop` stages, and created goal loops.
+    active_turn_model: Mutex<Option<String>>,
     session_turn_counter: AtomicU64,
+}
+
+/// RAII guard binding the active explicit turn model override while a turn executes.
+pub(crate) struct ActiveSessionModelGuard {
+    ctrl: Arc<SessionControl>,
+    prev: Option<String>,
+}
+
+impl ActiveSessionModelGuard {
+    pub(crate) fn enter(ctrl: Arc<SessionControl>, model: Option<String>) -> Self {
+        let prev = ctrl
+            .active_turn_model
+            .lock()
+            .ok()
+            .and_then(|mut slot| std::mem::replace(&mut *slot, model));
+        Self { ctrl, prev }
+    }
+}
+
+impl Drop for ActiveSessionModelGuard {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.ctrl.active_turn_model.lock() {
+            *slot = self.prev.take();
+        }
+    }
 }
 
 /// RAII guard binding the live `SessionToolScope` while a turn executes (restores previous scope on drop).
@@ -3486,16 +3514,14 @@ impl AgentRuntime {
         let context_window =
             self.resolve_context_window_for(active_provider.as_deref(), &active_model);
 
+        self.hydrate_session_prefix_cache(session_id);
         let scope = self.effective_session_scope(session_id);
         let economy_pruned_tools = match cfg.economy.enabled && cfg.economy.auto_tool_prune {
             true => self.store.list_pruned_tools(&repo_scope).unwrap_or_default(),
             false => BTreeSet::new(),
         };
         let effective_demotions = self
-            .frozen_tool_demotions
-            .lock()
-            .ok()
-            .and_then(|m| m.get(session_id).cloned())
+            .frozen_tool_demotions_for(session_id)
             .unwrap_or_else(|| economy_pruned_tools.clone());
         let active_micro_skills = match cfg.economy.enabled && cfg.economy.auto_micro_skills {
             true => self
@@ -6513,16 +6539,73 @@ impl AgentRuntime {
         ));
     }
 
+    pub(crate) fn active_model_override_for_session(&self, session_id: &str) -> Option<String> {
+        let live = self
+            .session_control(session_id)
+            .active_turn_model
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .filter(|m| !m.trim().is_empty());
+        if live.is_some() {
+            return live;
+        }
+        self.store
+            .get_session(session_id)
+            .ok()
+            .flatten()
+            .and_then(|s| s.model_override)
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty())
+    }
+
     pub(crate) fn frozen_tool_demotions_for(&self, session_id: &str) -> Option<BTreeSet<String>> {
-        self.frozen_tool_demotions
+        if let Some(cached) = self
+            .frozen_tool_demotions
             .lock()
             .ok()
             .and_then(|map| map.get(session_id).cloned())
+        {
+            return Some(cached);
+        }
+        let kv_key = format!("{}{session_id}", zenko_core::PREFIX_FROZEN_DEMOTIONS_KV_PREFIX);
+        let raw = self.store.get_kv(&kv_key).ok().flatten()?;
+        let parsed: BTreeSet<String> = serde_json::from_str(&raw).ok()?;
+        if let Ok(mut map) = self.frozen_tool_demotions.lock() {
+            map.insert(session_id.to_string(), parsed.clone());
+        }
+        Some(parsed)
     }
 
     pub(crate) fn set_frozen_tool_demotions(&self, session_id: &str, demotions: BTreeSet<String>) {
+        if let Ok(raw) = serde_json::to_string(&demotions) {
+            let kv_key = format!("{}{session_id}", zenko_core::PREFIX_FROZEN_DEMOTIONS_KV_PREFIX);
+            let _ = self.store.set_kv(&kv_key, &raw);
+        }
         if let Ok(mut map) = self.frozen_tool_demotions.lock() {
             map.insert(session_id.to_string(), demotions);
+        }
+    }
+
+    pub(crate) fn hydrate_session_prefix_cache(&self, session_id: &str) {
+        if self.prefix_cache.has_chain(session_id) {
+            return;
+        }
+        let kv_key = format!("{}{session_id}", zenko_core::PREFIX_CACHE_STATE_KV_PREFIX);
+        if let Ok(Some(raw)) = self.store.get_kv(&kv_key)
+            && let Ok(saved) =
+                serde_json::from_str::<crate::prefix_cache::PersistedPrefixCacheState>(&raw)
+        {
+            self.prefix_cache.hydrate_persisted_state(session_id, saved);
+        }
+    }
+
+    pub(crate) fn persist_session_prefix_cache(&self, session_id: &str) {
+        if let Some(state) = self.prefix_cache.export_persisted_state(session_id)
+            && let Ok(raw) = serde_json::to_string(&state)
+        {
+            let kv_key = format!("{}{session_id}", zenko_core::PREFIX_CACHE_STATE_KV_PREFIX);
+            let _ = self.store.set_kv(&kv_key, &raw);
         }
     }
 

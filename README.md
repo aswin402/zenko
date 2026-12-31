@@ -275,7 +275,7 @@ Zenko's WebUI, Desktop App, and TUI strictly obey a **60 / 30 / 10** color disci
 <summary><strong>Documentation, Roadmap &amp; Contributing</strong></summary>
 <br />
 
-- [`CHANGELOG.md`](./CHANGELOG.md) — Complete release history through `v0.1.368`
+- [`CHANGELOG.md`](./CHANGELOG.md) — Complete release history through `v0.1.369`
 - [`docs/DESIGN.md`](./docs/DESIGN.md) — WebUI Design System &amp; Customization Specification
 - [`docs/IMPLEMENTATION_PLAN.md`](./docs/IMPLEMENTATION_PLAN.md) — Rust Systems Architecture
 - [`docs/PRD.md`](./docs/PRD.md) — Product Requirements Document
@@ -316,7 +316,7 @@ Zenko's WebUI, Desktop App, and TUI strictly obey a **60 / 30 / 10** color disci
 </div>
 
 <!-- MARKDOWN LINKS & IMAGES -->
-[release-shield]: https://img.shields.io/badge/RELEASE-v0.1.368-ff2414?style=for-the-badge&labelColor=0d090a
+[release-shield]: https://img.shields.io/badge/RELEASE-v0.1.369-ff2414?style=for-the-badge&labelColor=0d090a
 [release-url]: ./CHANGELOG.md
 [runtime-shield]: https://img.shields.io/badge/STACK-RUST_2024_%C2%B7_ZERO_NODE-ff8c42?style=for-the-badge&labelColor=0d090a
 [quickstart-url]: #quick-start

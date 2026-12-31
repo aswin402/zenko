@@ -430,7 +430,13 @@ impl AgentRuntime {
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(String::from),
+                .map(String::from)
+                .or_else(|| {
+                    req.caller_session_id
+                        .as_deref()
+                        .or(req.session_id.as_deref())
+                        .and_then(|sid| self.active_model_override_for_session(sid))
+                }),
             notify_channel: req
                 .notify_channel
                 .as_deref()

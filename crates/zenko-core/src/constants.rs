@@ -305,6 +305,9 @@ pub const TRANSIENT_STREAM_ERROR_SIGNATURES: &[&str] = &[
     "channel closed",
     "all generated tool calls were hallucinated",
     "tool_use_failed",
+    "currently overloaded",
+    "overloaded",
+    "temporarily unavailable",
 ];
 pub const NOTE_KIND_BRANCH_SUMMARY: &str = "branch_summary";
 
@@ -4052,6 +4055,12 @@ pub const ECONOMY_SHELL_NON_SKILL_BINS: &[&str] = &[
 /// and persisted in SQLite `kv_state` so multi-turn histories reproduce byte-identically for KV caches.
 pub const PREFIX_ANCHORED_REMINDERS_MAX_PER_SESSION: usize = 64;
 pub const PREFIX_ANCHORED_REMINDERS_KV_PREFIX: &str = "anchored_reminders_v1:";
+/// SQLite `kv_state` key prefix persisting each session's frozen Turn-1 demoted tool schemas
+/// so resumed CLI/daemon turns and `zenko context` preserve byte-identical tool prefixes.
+pub const PREFIX_FROZEN_DEMOTIONS_KV_PREFIX: &str = "frozen_tool_demotions_v1:";
+/// SQLite `kv_state` key prefix persisting each session's parent-chained prefix hash state,
+/// last `PrefixCacheEvaluation`, calibrated bytes-per-token EMA, and monotonic step counter.
+pub const PREFIX_CACHE_STATE_KV_PREFIX: &str = "prefix_cache_state_v1:";
 
 /// Declarative shell wrapper prefixes skipped when extracting the primary executable command.
 pub const ECONOMY_SHELL_WRAPPERS: &[&str] = &["env", "time", "nice", "timeout", "command", "nohup"];
