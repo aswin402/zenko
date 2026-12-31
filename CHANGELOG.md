@@ -4,6 +4,14 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.367] - 2026-12-31
+
+Refreshed **Zenko's Brand Identity & Kurohi Master README** (`README.md`, `assets/{logo.png,hero-dark.jpg,hero-light.jpg,footer-kurohi-sumie-waves-dark.png,footer-kurohi-sumie-waves-light.png}`):
+
+- **Japanese Neo-Traditional Ink & Watercolor Kitsune Emblem (`assets/logo.png`):** Reimagined Zenko's multi-tailed Kitsune crest in hand-drawn Ukiyo-e & Sumi-e ink-and-watercolor craftsmanship on vintage ivory washi paper while faithfully preserving Zenko's signature curled left-facing silhouette and burnt-orange/ivory/charcoal palette.
+- **Adaptive Dark & Light Panoramic Hero Banners (`assets/hero-dark.jpg`, `assets/hero-light.jpg`):** Generated matching `1280×488` Kurohi Obsidian (dark) and double-bordered Kurohi Washi (light) panoramic README banners integrating the new Kitsune emblem, editorial `ZENKO` typography, and Sumi-e ink & flame waves, paired with transparent-top Sumi-e wave PNG footers.
+- **Kurohi Master (Clean Final) `README.md`:** Rewrote `README.md` with adaptive dark/light `<picture>` hero and footer art, Kurohi `for-the-badge` shields, emoji-free 2×2 Highlights, dual-audience Human & AI-Agent Quick Start, verified `v0.1.366` local SLM & `tool-lattice` benchmark charts, Mermaid execution pipeline, verified environment/secrets contract, and emoji-free Deep-Dive Accordion.
+
 ## [0.1.366] - 2026-12-31
 
 Shipped **Local-Model Constrained GBNF Tool Calling (CRANE-Unified O(1)-Stack Grammar + 1-Shot GBNF Repair), Ultra-Compact Local Tool Profiles (`CompactNative` & `CompactTscgGbnf`), Proactive Pre-Turn Goldilocks Ready-Frontier Routing, Full `tool-lattice` v0.0.8 Mathematical Parity, Zero-Retry Wire Recovery, and the Multi-Scale `local_slm` Benchmark Harness** (`crates/zenko-core/src/{constants,types,config}.rs`, `crates/zenko-providers/src/{gbnf,dialect,client,lib}.rs`, `crates/zenko-memory/src/snapshot.rs`, `crates/zenko-tools/src/{coerce,polyglot,hybrid_search,mcp_security,lib}.rs`, `crates/zenko-runtime/src/{adaptive_loop,tool_router,tool_eval,runtime/{mod,turn}}.rs`, `crates/zenko-cli/src/{cli,debug,main}.rs`, zero new external crates, zero ad-hoc regex, zero `.unwrap()`/`.expect()` in production paths):

@@ -1,182 +1,328 @@
+<a id="readme-top"></a>
+
 <div align="center">
-  <a href="https://github.com/aswin402/zenko">
-    <img src="assets/logo.svg" alt="Zenko Logo" width="76" height="76" />
-  </a>
 
-  <h1>Zenko</h1>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/hero-dark.jpg">
+  <source media="(prefers-color-scheme: light)" srcset="./assets/hero-light.jpg">
+  <img alt="Zenko — Autonomous Local-First Rust AI Agent & Orchestrator" src="./assets/hero-dark.jpg" width="100%">
+</picture>
 
-  <p>
-    <strong>Autonomous local-first engineering — always on, always yours.</strong>
-    <br />
-    100% native Rust 24/7 AI agent &amp; multi-agent orchestrator with an embedded WebUI and zero Node.js at runtime.
-  </p>
+<br /><br />
 
-  <p>
-    <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.1.366-d95b26?style=flat-square" alt="Version 0.1.366" /></a>
-    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.88%2B-141417?style=flat-square&logo=rust&logoColor=f5f5f6" alt="Rust 1.88+" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-141417?style=flat-square" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/runtime-Zero%20Node%20%7C%20Zero%20Python%20%7C%20rustls-141417?style=flat-square" alt="Zero Runtime Dependencies" />
-  </p>
+[![Release][release-shield]][release-url]
+[![Runtime][runtime-shield]][quickstart-url]
+[![Stars][stars-shield]][stars-url]
+[![Storage][storage-shield]][architecture-url]
+[![License][license-shield]][license-url]
 
-  <p>
-    <a href="#getting-started">Getting Started</a>
-    &middot;
-    <a href="#key-capabilities">Capabilities</a>
-    &middot;
-    <a href="#cli-reference">CLI</a>
-    &middot;
-    <a href="#design-system">Design System</a>
-    &middot;
-    <a href="CHANGELOG.md">Changelog</a>
-  </p>
 </div>
 
 ---
 
-## About
+### One native Rust binary. Total local autonomy—zero Node.js, zero Python, zero cloud lock-in.
 
-**Zenko** compiles into a single stripped Rust binary (`~15 MB`) with its React/Tailwind WebUI embedded directly via `rust-embed`. It runs continuously at minimal RAM using `mimalloc`, `rustls`, bounded Tokio workers, and single-file SQLite WAL storage — serving both **humans** (WebUI, Telegram, Terminal TUI/REPL) and **agents** (`--json`/`--stream-json`, Unix IPC, OpenAI-compatible `/v1/*`, outbound MCP stdio).
+> *Most AI agent stacks glue together fragile Python environments, Node runtimes, bloated 12,000-token tool catalogs, and opaque cloud proxies just to edit a file or schedule a job. Zenko compiles its multi-agent orchestrator, GBNF-constrained local SLM router, SQLite memory vault, creative/document/data/browser engines, and React WebUI into a single stripped Rust binary built to run 24/7 on your own hardware.*
 
-### Built With
-
-- **Core Runtime:** Rust (Edition 2024), Tokio, Axum, SQLite (WAL + FTS5), `rustls`, `ChaCha20-Poly1305`, `mimalloc`
-- **Embedded WebUI:** React 19, TypeScript, Tailwind CSS v4, Motion, Apache ECharts, Assistant-UI Elements, `rust-embed`
-- **TUI & Gateways:** Ratatui, Telegram Bot API, MCP (`stdio` + Streamable HTTP), LSP JSON-RPC 2.0
+**Zenko** runs continuously at minimal RAM with `mimalloc`, `rustls` (zero OpenSSL), bounded Tokio workers, and single-file SQLite WAL storage. Its React 19 / Tailwind CSS v4 WebUI embeds directly inside the binary via `rust-embed`, while its native Tauri v2 desktop app, Ratatui TUI, Telegram gateway, Unix IPC, OpenAI-compatible `/v1/*` API, and outbound MCP stdio server serve humans and coding agents alike.
 
 ---
 
-## Key Capabilities
+## Highlights
 
-| Area | Highlights |
-| :--- | :--- |
-| **Orchestration & Safety** | LLM-sovereign Orchestrator v2 (`orchestrate_control` live posture & cognitive gear, iterative Metis/Momus brainstorming, dynamic `critic`/`researcher`/`custom` specialists, zero keyword blocks, zero `/commands`), Read-Only `Plan` mode, SQLite Task DAG, Shadow-Git checkpoints & 3-mode Rewind |
-| **Async Execution (`zenko_task`)** | 3-state parallel tool scheduler, live background build/dev runner with ANSI logs & log clearing, mid-flight steering, and `git worktree` subagents |
-| **Memory & Skills** | Surgical `patch_doc` with 1-click `.history/` rollback, hybrid FTS5/RRF/SimHash recall, auto-compaction, Dream consolidation, and `SKILL.md` drafting |
-| **Deep Engineering Tools** | Native `glob_find`, argv-only `git_tool`, pluggable `web_search` cascade, pooled LSP diagnostics-on-edit, and Universal MCP Client |
-| **24/7 Autonomy & Gateways** | 0-token Script Cron, bounded Goal Loops with `verify_cmd`, HMAC-signed webhook routing, file watchers, and Telegram Forum Topic sync |
-| **Visual Dashboard & Studio** | ECharts GitHub-style activity heatmap, storage & `zenko_vault` inspector, searchable Theme Studio, 9 card surfaces, 10 icon families, Fox & profile avatars |
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>LLM-Sovereign Orchestration &amp; Local SLMs</h3>
+      <p>Orchestrator v2 pairs live cognitive gears, a SQLite Task DAG, and shadow-Git rewind with CRANE-Unified O(1)-stack GBNF tool grammars and <code>tool-lattice</code> hybrid BM25+/TDWA routing—cutting Turn-1 tool schemas 14.6x (12,766 to 874 tokens) and lifting 1.7B local models to 100% (6/6) live task pass rate.</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>Native Creative, Document, Data &amp; Desktop Engines</h3>
+      <p>Pure-Rust domain engines run in-process without external runtimes: <code>ZStudio</code> (exact 3D CSG, fillets, skeletal skinning, glTF 2.0, SVG/raster, darkroom scopes, video &amp; DSP audio), <code>ZCraft</code> (PDF/DOCX/PPTX/XLSX), <code>ZData</code> (SQL analytics &amp; forecasting), <code>ZBrowser</code>, and AT-SPI2 + Set-of-Mark <code>desktop_gui</code>.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Persistent Memory, Skills &amp; 24/7 Autonomy</h3>
+      <p>Single-file SQLite WAL + FTS5/RRF/SimHash recall, surgical <code>patch_doc</code> edits with 1-click <code>.history/</code> rollback, Dream consolidation, automatic <code>SKILL.md</code> &amp; workflow distillation, 0-token script cron, bounded Goal Loops with <code>verify_cmd</code>, HMAC webhooks, and Telegram Forum Topic sync.</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>Single Binary, Zero-Trust Vault &amp; 60/30/10 Studio</h3>
+      <p>Ships an embedded WebUI, native Tauri v2 desktop shell with Kitsune tray, and Ratatui setup TUI governed by a strict 60/30/10 theme system. Every API key and token stays encrypted at rest in <code>~/.zenko/vault.enc</code> (<code>ChaCha20-Poly1305</code>, <code>0600</code>) and scrubbed from all logs and exports.</p>
+    </td>
+  </tr>
+</table>
+
+<div align="center">
+  <img src="./assets/logo.png" alt="Zenko — Japanese Neo-Traditional Ink and Watercolor Kitsune Emblem" width="240">
+  <br />
+  <sub>Zenko Kitsune Emblem &middot; Custom Japanese Neo-Traditional Ink &amp; Watercolor Identity</sub>
+</div>
 
 ---
 
-## Getting Started
+## Quick Start
 
-### Prerequisites
+### Human Quick Start (30 Seconds)
 
-- **Rust** `1.88+` — uses **[Forge](https://github.com/0xtlt/forge)** (`0xtlt/forge`, zero-LLVM Rust backend + shared build store) automatically when installed, with transparent fallback to `cargo` (`ZENKO_CARGO_DRIVER=auto|forge|cargo`)
-- **Bun** (or **Node.js 20+**) — build-time only for bundling `webui/dist` (zero JS runtime needed once compiled)
-
-### Build from Source
-
-```bash
-# 1. Clone the repository
-git clone https://github.com/aswin402/zenko.git
-cd zenko
-
-# 2. Install WebUI build dependencies
+```sh
+# 1. Clone and install build-time WebUI dependencies (zero Node.js at runtime)
+git clone https://github.com/aswin402/zenko.git && cd zenko
 cd webui && bun install && cd ..
 
-# 3. Build optimized stripped release binary (embeds WebUI automatically)
-./scripts/build.sh --release
-```
+# 2. Build the optimized stripped release binary (embeds webui/dist automatically)
+just release
 
-### Quick Start
-
-```bash
-# 1. Configure provider, model, streaming & optional Telegram via interactive TUI
+# 3. Run interactive setup and launch the 24/7 daemon + embedded WebUI (http://127.0.0.1:7878)
 ./target/release/zenko setup
-
-# 2. Launch the 24/7 daemon & embedded WebUI (http://127.0.0.1:7878)
 ./target/release/zenko web
+```
 
-# 3. Or launch the native Tauri v2 Desktop App (in-process runtime + Kitsune tray)
-just desktop              # dev desktop launch
-just desktop-install      # build release binary + install OS launcher & icon
+Zenko automatically builds with **[Forge](https://github.com/0xtlt/forge)** (`0xtlt/forge`, shared build store) when available and transparently falls back to `cargo` (`ZENKO_CARGO_DRIVER=auto|forge|cargo`).
 
-# 4. Optional: health check, terminal chat, or headless JSON execution
-./target/release/zenko doctor
-./target/release/zenko chat
-./target/release/zenko ask --json "Inspect workspace architecture"
+> [!TIP]
+> Launch the native Tauri v2 desktop app (in-process runtime + Kitsune system tray) with `just desktop` or install its OS launcher with `just desktop-install`. For headless automation, run `./target/release/zenko ask --json "Inspect workspace architecture"`.
+
+### For AI Coding Agents &amp; LLMs
+
+> [!NOTE]
+> **Agent Entrypoint:** Before modifying this repository, read [`onpkg.json`](./onpkg.json) (stack &amp; scripts), [`AGENTS.md`](./AGENTS.md) (mandatory engineering &amp; release rules), [`onpkg_docs/rust.md`](./onpkg_docs/rust.md), and [`docs/IMPLEMENTATION_PLAN.md`](./docs/IMPLEMENTATION_PLAN.md).
+
+**One-Line Setup Prompt** *(paste into Claude Code, Antigravity, or Cursor)*:
+
+```text
+Inspect onpkg.json and AGENTS.md in this repo, run `just verify` to confirm the WebUI and Rust workspace build and pass tests, then summarize any failing crates or missing local dependencies.
+```
+
+**Connect as an MCP Server** *(stdio)*:
+
+```json
+{
+  "mcpServers": {
+    "zenko": {
+      "command": "zenko",
+      "args": ["mcp"]
+    }
+  }
+}
 ```
 
 ---
 
-## CLI Reference
+## Visual Benchmark Breakdown
 
-```bash
-# Sessions & live steering
-zenko ask | chat | attach | steer | background | queue | context | sessions
+Measured on Zenko's 58-tool native catalog (`zenko debug tool-eval --suite local_slm`) on a Ryzen 7 7730U CPU (Q4 GGUF via `llama.cpp`). Across the 40-domain catalog discovery audit, hybrid BM25+ / TDWA routing achieves **38/40 Top-1 (95.0%)**, **100.0% Recall@3**, **0.975 MRR**, **4.56 BitsOverRandom**, and **0 false positives**.
 
-# Planning, Task DAG & workspace rewind
-zenko plan approve
-zenko dag list | ready | create | update | claim
-zenko checkpoints list | diff | rewind | prune
-zenko undo
+### Turn-1 Tool Wire Token Footprint (58 Registered Tools — Lower is Better)
 
-# Background tasks (zenko_task) & worktree subagents
-zenko tasks list | start | read | wait | follow | stop | delete | prune
-zenko agents list | spawn | wait | diff | merge | discard | kill
+```text
+local_tscg_gbnf          ███                                       874 tok  (14.6x smaller)
+local_compact            █████                                   1,657 tok  (7.7x smaller)
+main_agent (baseline)    ████████████████████████████████████████ 12,766 tok (1.0x)
+```
 
-# Memory, skills, 24/7 goal loops & triggers
-zenko memory search | add | dream | history | rollback
-zenko skills list | show | create | approve | toggle | history | rollback
-zenko goals list | show | create | pause | resume | run | delete
-zenko cron | triggers | export | mcp-client | lsp | mcp | gateway pair | logs | service
+### Live Local SLM Prompt Budget &amp; Latency (`LFM3-1.7B` Q4 CPU, 6-Case Suite)
+
+```text
+compact_tscg_gbnf        ███████████████████████                   20.1k tok · 170.3s · 6/6 pass (63.8% KV cached)
+compact_native           ████████████████████████████████████████  34.2k tok · 217.6s · 6/6 pass (66.4% KV cached)
+MiniCPM5-1B (compact)    ██████████████                            66.4s · 4/6 pass · 100% first-try valid (70.9% cached)
 ```
 
 ---
 
-## Architecture
+## Architecture &amp; Execution Pipeline
+
+```mermaid
+flowchart LR
+    A["Clients (WebUI · Desktop · TUI · Telegram · MCP · Cron)"] --> B["tool-lattice Frontier &amp; Policy Guard"]
+    B --> C["Orchestrator v2 + CRANE GBNF / Cloud Providers"]
+    C --> D["Native Engines (ZStudio · ZCraft · ZData · ZBrowser · desktop_gui · LSP)"]
+    D --> E[("SQLite WAL Memory &amp; ChaCha20-Poly1305 Vault")]
+```
+
+| Stage | Complexity | Strategy |
+| :--- | :---: | :--- |
+| Pre-Turn Ready-Frontier (`tool-lattice`) | `O(T)` | Hybrid BM25+ (`delta+ = 0.5`), ScaleMCP TDWA vectors, distinguishing-negation anti-patterns, and budget-capped deferred promotion (`< 1 ms`) |
+| Constrained Grammar Compilation (`gbnf.rs`) | `O(S)` | Zero-regex JSON Schema to CRANE-Unified `O(1)`-stack GBNF (`LazyXmlToolCall` / `StrictJsonToolCall`) + 1-shot repair micro-retries |
+| Tool Scheduling &amp; Policy Guard | `O(1)` | Resource-keyed 3-state parallel scheduler (`Shared` / `Keyed` / `Exclusive`), argv-only execution, and deterministic lifecycle hooks |
+| Hybrid Recall &amp; Persistence | `O(log N)` | Single-file SQLite WAL + FTS5/RRF/SimHash memory recall, `.history/` rollback snapshots, and Dream consolidation |
+
+---
+
+## Configuration &amp; Secrets Contract
+
+> [!CAUTION]
+> Never commit real API keys, tokens, or credentials to version control. Store provider and gateway secrets in `~/.zenko/vault.enc` (`ChaCha20-Poly1305`, `0600`) via `zenko setup` or inject them via environment variables.
+
+| Environment Variable | Type | Default | Sensitive | Validation / Notes |
+| :--- | :---: | :--- | :---: | :--- |
+| `ZENKO_CARGO_DRIVER` | `enum` | `auto` | No | Build driver selector: `auto` (prefer Forge, fallback Cargo), `forge`, or `cargo` |
+| `ZENKO_BUILD_LLVM` | `bool` (`0`/`1`) | `1` | No | `1` uses Forge `--llvm` on runnable builds for SIMD local ML speed; `0` uses Forge zero-LLVM backend |
+| `ZENKO_PRETTY` | `enum` | `auto` | No | Interactive build renderer: `auto` (`scripts/cargo_pretty.py`), `external`, or `0` (raw) |
+| `ZENKO_TARGET_MAX_MB` | `integer` | `1500` | No | Maximum `target/` size in MB before `scripts/build.sh` runs `cargo-sweep` |
+| `ZENKO_DEBUG_WIRE` | `bool` (`0`/`1`) | `0` | No | Enables raw provider wire trace logging for local/cloud protocol diagnostics |
+| `ZENKO_HOOK_PROFILE` | `string` | *(none)* | No | Overrides active deterministic lifecycle hook profile (`PreToolUse` / `PostToolUse`) |
+| `ZENKO_DISABLED_HOOKS` | `csv` | *(none)* | No | Comma-separated hook IDs to disable without editing `zenko.toml` |
+| `ZENKO_MCP_PROFILE` | `string` | *(none)* | No | Selects an outbound/inbound MCP server profile at CLI startup |
+| `ZENKO_MODEL2VEC_PATH` | `path` | *(auto)* | No | Optional local directory for Model2Vec static semantic embedding weights |
+| `HF_TOKEN` | `string` | *(none)* | **Yes** | Optional Hugging Face bearer token for downloading gated local voice/STT/GGUF weights |
+
+---
+
+## Deep-Dive Accordion
+
+<details>
+<summary><strong>CLI Commands &amp; Workflows</strong></summary>
+<br />
+
+| Command | Purpose |
+| :--- | :--- |
+| `zenko setup` / `zenko doctor` | Interactive Ratatui setup wizard and full runtime/environment diagnostics |
+| `zenko web` | Launch the 24/7 daemon, Axum REST/SSE API, and embedded WebUI (`127.0.0.1:7878`) |
+| `zenko ask` / `zenko chat` / `zenko attach` | One-shot headless (`--json`/`--stream-json`), terminal REPL, or live session attach |
+| `zenko steer` / `zenko queue` / `zenko context` | Mid-flight steering, prompt queueing, and live token/budget inspection |
+| `zenko plan approve` / `zenko dag ...` | Approve read-only plans and inspect/mutate the SQLite Task DAG |
+| `zenko checkpoints ...` / `zenko undo` | List, diff, rewind, and prune shadow-Git workspace checkpoints |
+| `zenko tasks ...` / `zenko agents ...` | Manage background `zenko_task` jobs and isolated `git worktree` subagents |
+| `zenko memory ...` / `zenko skills ...` | Search, edit, rollback, and Dream-consolidate memory and `SKILL.md` playbooks |
+| `zenko goals ...` / `zenko cron` / `zenko triggers` | 24/7 bounded Goal Loops, 0-token script cron, file watchers, and HMAC webhooks |
+| `zenko mcp` / `zenko mcp-client` / `zenko lsp` | Outbound MCP stdio server, universal MCP client, and pooled LSP diagnostics |
+| `zenko debug tool-eval --suite local_slm` | Run deterministic tool retrieval audits and live local SLM A/B benchmarks |
+| `just verify` / `just build` / `just release` | Full WebUI + workspace check + test verification, debug build, or stripped release |
+
+</details>
+
+<details>
+<summary><strong>Workspace Crate Architecture (12 Crates)</strong></summary>
+<br />
 
 ```text
 crates/
-├── zenko-core       # Types, config, ChaCha20-Poly1305 vault, registries, Studio schema
-├── zenko-memory     # SQLite WAL + FTS5/RRF/SimHash search, snapshots, Dream consolidation
-├── zenko-providers  # Streaming OpenRouter, MiniMax, Anthropic, OpenAI, Gemini, Ollama
-├── zenko-tools      # FS/hash-edit, shell, glob, git, web search, LSP pool, MCP client
-├── zenko-zcraft     # Native Rust document engine (PDF, DOCX, PPTX, XLSX, Markdown)
-├── zenko-zstudio    # Native Rust programmatic visual media & motion engine (PNG, SVG, MP4)
-├── zenko-zdata      # Native Rust local data science, SQL analytics, forecasting & BI bridge
-├── zenko-runtime    # ReAct loop, scheduler, orchestrator, subagents, checkpoints, goals
-├── zenko-gateways   # Telegram bot gateway & HMAC webhook router
-├── zenko-webui      # Axum REST/SSE API, dashboard analytics & embedded SPA (rust-embed)
-├── zenko-cli        # Single native binary, Ratatui setup TUI, REPL, IPC & outbound MCP
-└── zenko-desktop    # Native Tauri v2 desktop app (embedded runtime + Kitsune system tray)
+├── zenko-core       # Types, config, ChaCha20-Poly1305 vault, registries, themes & constants
+├── zenko-memory     # SQLite WAL + FTS5/RRF/SimHash search, prompt snapshots, Dream consolidation
+├── zenko-providers  # Streaming OpenRouter, Anthropic, OpenAI, Gemini, MiniMax, Ollama, llama.cpp + GBNF
+├── zenko-zcraft     # Pure-Rust native document engine (PDF, DOCX, PPTX, XLSX, Markdown)
+├── zenko-zstudio    # Pure-Rust 3D CAD/CSG/glTF, 2D SVG/raster, darkroom scopes, video & DSP audio engine
+├── zenko-zdata      # Pure-Rust local data science, SQL analytics, forecasting & BI bridge
+├── zenko-tools      # FS/hash-edit, shell, glob, git, web search, AT-SPI2 desktop_gui, LSP, MCP client
+├── zenko-runtime    # ReAct loop, Orchestrator v2, tool-lattice router, scheduler, subagents, goals
+├── zenko-gateways   # Telegram bot gateway (Forum Topics + draft streaming) & HMAC webhook router
+├── zenko-webui      # Axum REST/SSE API, ZStudio project bus & embedded React 19 SPA (rust-embed)
+├── zenko-cli        # Single native binary, Ratatui setup TUI, REPL, IPC, eval harness & outbound MCP
+└── zenko-desktop    # Native Tauri v2 desktop shell (embedded runtime + Kitsune system tray)
 ```
 
----
+*Companion workspace `../zenko-browser` (`zenko-browser-core`, `zenko-browser`, `zenko-webkit`) wires `ZBrowser` via Cargo path dependencies and is synced automatically by `scripts/build.sh`.*
 
-## Design System
+</details>
 
-Zenko's WebUI, Desktop App, and TUI follow a strict **60 / 30 / 10** visual hierarchy (default **Warm Terracotta**), with every surface, chart, tooltip, icon family, font, and Kitsune logo dynamically adapting live in Theme Studio (`⌘.`).
+<details>
+<summary><strong>Configuration File Reference (zenko.toml)</strong></summary>
+<br />
+
+Copy [`config/zenko.example.toml`](./config/zenko.example.toml) to `~/.zenko/zenko.toml` or generate it interactively with `zenko setup`:
+
+```toml
+[general]
+data_dir = "~/.zenko"
+workspace_dir = "."
+log_level = "info"
+max_tool_iterations = 24
+daily_spend_limit_usd = 5.0
+
+[webui]
+enabled = true
+bind = "127.0.0.1"
+port = 7878
+require_auth = true
+
+[provider]
+kind = "openrouter"
+base_url = "https://openrouter.ai/api/v1"
+lead_model = "anthropic/claude-sonnet-4"
+fast_model = "google/gemini-2.5-flash"
+compaction_model = "google/gemini-2.5-flash"
+dream_model = "google/gemini-2.5-flash"
+enable_prompt_caching = true
+sticky_session_routing = true
+temperature = 0.2
+max_tokens = 4096
+
+[policy]
+mode = "autonomous" # "plan" | "strict" | "balanced" | "autonomous"
+shell_timeout_secs = 60
+max_output_bytes = 16384
+```
+
+</details>
+
+<details>
+<summary><strong>Design System (60/30/10 Obsidian Vermilion)</strong></summary>
+<br />
+
+Zenko's WebUI, Desktop App, and TUI strictly obey a **60 / 30 / 10** color discipline, with every surface, chart, icon family, font, and Kitsune emblem adapting live inside Theme Studio:
 
 | Role | Share | Token | Default Value | Usage |
 | :--- | :---: | :--- | :--- | :--- |
-| **Dominant Canvas** | 60% | `--bg` | `#0e0c0a` | Warm matte obsidian primary backdrop |
-| **Secondary Surface** | 30% | `--surface` / `--card` | `#15120f` / `#1c1814` | Sidebars, docks, ghost-hairline cards |
-| **Primary / Muted Text** | — | `--fg` / `--muted` | `#f8f4ef` / `#9d9287` | Editorial Obel Mono prose & metadata |
-| **Single Accent** | 10% | `--accent` | `#d95b26` | Active indicators, theme-adaptive Kitsune emblem, heatmap ramp |
+| **Dominant Canvas** | 60% | `--bg` | `#0a0a0b` | Matte obsidian primary workspace backdrop |
+| **Secondary Surface** | 30% | `--surface` / `--fg` | `#141417` / `#f5f5f6` | Sidebars, docks, hairline cards, and high-contrast editorial prose |
+| **Single Accent** | 10% | `--accent` | `#ea5829` | Active indicators, Kitsune identity highlights, and heatmap ramp |
 
-- **Typography:** Inter / Obel Mono / JetBrains Mono / Fontzz typefaces + custom local font uploads.
-- **Surfaces:** Minimal top-hairline cards by default (`minimal_top`) with 9 selectable global card surface styles and borderless data tables.
-- **Privacy & Security:** All API keys and tokens are encrypted at rest in `~/.zenko/vault.enc` (`ChaCha20-Poly1305`, `0600`), scrubbed from all logs/exports, and never exposed in the Dashboard vault inspector.
+</details>
+
+<details>
+<summary><strong>Documentation, Roadmap &amp; Contributing</strong></summary>
+<br />
+
+- [`CHANGELOG.md`](./CHANGELOG.md) — Complete release history through `v0.1.367`
+- [`docs/DESIGN.md`](./docs/DESIGN.md) — WebUI Design System &amp; Customization Specification
+- [`docs/IMPLEMENTATION_PLAN.md`](./docs/IMPLEMENTATION_PLAN.md) — Rust Systems Architecture
+- [`docs/PRD.md`](./docs/PRD.md) — Product Requirements Document
+- [`config/zenko.example.toml`](./config/zenko.example.toml) — Example daemon configuration
+
+**Milestones:**
+- [x] Single-binary Rust runtime + embedded React 19 WebUI + native Tauri v2 desktop app
+- [x] Native `ZStudio` (exact 3D CSG, fillets, glTF 2.0 GPU skinning, 2D/photo/video/audio), `ZCraft`, `ZData`, `ZBrowser`, and `desktop_gui`
+- [x] CRANE-Unified GBNF constrained tool calling, ultra-compact local SLM profiles, and `tool-lattice` hybrid routing (`v0.1.366`)
+- [ ] Expanded multi-node distributed worker pools and pluggable WASM skill sandboxes
+
+**Contributing:** Fork the repository, create a feature branch (`feat/your-change`), run `just verify` to confirm WebUI compilation, Rust checks, and workspace tests pass with zero warnings, and open a pull request.
+
+</details>
 
 ---
 
-## Documentation
+<div align="center">
 
-- [CHANGELOG.md](CHANGELOG.md) — Release history (`v0.0.11`)
-- [docs/DESIGN.md](docs/DESIGN.md) — WebUI Design System & Customization Spec
-- [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) — Rust Systems Architecture
-- [docs/PRD.md](docs/PRD.md) — Product Requirements
-- [config/zenko.example.toml](config/zenko.example.toml) — Example daemon configuration
+![Rust 2024](https://img.shields.io/badge/Rust_2024-0d090a?style=for-the-badge&logo=rust&logoColor=ff8c42)
+![Tokio + Axum](https://img.shields.io/badge/Tokio_%2B_Axum-0d090a?style=for-the-badge&logo=rust&logoColor=ffd07b)
+![SQLite WAL](https://img.shields.io/badge/SQLite_WAL-0d090a?style=for-the-badge&logo=sqlite&logoColor=5ee6b0)
+![React 19](https://img.shields.io/badge/React_19-0d090a?style=for-the-badge&logo=react&logoColor=78dcff)
+![Tailwind CSS v4](https://img.shields.io/badge/Tailwind_v4-0d090a?style=for-the-badge&logo=tailwindcss&logoColor=c482ff)
+![Tauri v2](https://img.shields.io/badge/Tauri_v2-0d090a?style=for-the-badge&logo=tauri&logoColor=ff2414)
 
----
+<br />
 
-## License
+<sub>Built with Kurohi craftsmanship &middot; Distributed under the <strong>MIT License</strong> &middot; <a href="#readme-top">Back to top ↑</a></sub>
 
-Distributed under the **MIT License**. See [LICENSE](LICENSE) for details.
+<br /><br />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/footer-kurohi-sumie-waves-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="./assets/footer-kurohi-sumie-waves-light.png">
+  <img alt="Kurohi Sumi-e Ink & Watercolor Waves Footer" src="./assets/footer-kurohi-sumie-waves-dark.png" width="100%">
+</picture>
 
-## Acknowledgments
+</div>
 
-- [Best-README-Template](https://github.com/othneildrew/Best-README-Template) &amp; [awesome-design-md](https://github.com/voltagent/awesome-design-md)
-- [Apache ECharts](https://echarts.apache.org/) · [Assistant-UI](https://www.assistant-ui.com/) · [Ratatui](https://ratatui.rs/) · [Axum](https://github.com/tokio-rs/axum)
+<!-- MARKDOWN LINKS & IMAGES -->
+[release-shield]: https://img.shields.io/badge/RELEASE-v0.1.367-ff2414?style=for-the-badge&labelColor=0d090a
+[release-url]: ./CHANGELOG.md
+[runtime-shield]: https://img.shields.io/badge/STACK-RUST_2024_%C2%B7_ZERO_NODE-ff8c42?style=for-the-badge&labelColor=0d090a
+[quickstart-url]: #quick-start
+[stars-shield]: https://img.shields.io/github/stars/aswin402/zenko?style=for-the-badge&labelColor=0d090a&color=ffd07b
+[stars-url]: https://github.com/aswin402/zenko/stargazers
+[storage-shield]: https://img.shields.io/badge/STORAGE-SQLITE_WAL_%C2%B7_RUSTLS-5ee6b0?style=for-the-badge&labelColor=0d090a
+[architecture-url]: #architecture--execution-pipeline
+[license-shield]: https://img.shields.io/badge/LICENSE-MIT-78dcff?style=for-the-badge&labelColor=0d090a
+[license-url]: ./LICENSE
