@@ -898,6 +898,8 @@ pub(crate) enum ClarifyCmd {
 pub(crate) enum CheckpointsCmd {
     /// List saved workspace checkpoints (optionally filtered by session ID)
     List {
+        /// Optional positional session ID (alternative to `--session`)
+        session_id: Option<String>,
         #[arg(short, long)]
         session: Option<String>,
         #[arg(short = 'n', long, default_value_t = zenko_core::CHECKPOINT_LIST_DEFAULT_LIMIT)]

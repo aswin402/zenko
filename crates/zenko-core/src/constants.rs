@@ -285,8 +285,9 @@ pub const STREAM_ROUTE_EXCLUDE_AFTER_DROPS: usize = 2;
 pub const STREAM_READ_RETRY_BACKOFF_MS: &[u64] = &[600, 1_500];
 pub const PROVIDER_HTTP_TCP_KEEPALIVE_SECS: u64 = 30;
 pub const PROVIDER_HTTP_POOL_IDLE_TIMEOUT_SECS: u64 = 30;
-pub const PROVIDER_TTFB_TIMEOUT_SECS: u64 = 45;
-pub const PROVIDER_STREAM_IDLE_TIMEOUT_SECS: u64 = 35;
+pub const PROVIDER_TTFB_TIMEOUT_SECS: u64 = 90;
+pub const PROVIDER_STREAM_IDLE_TIMEOUT_SECS: u64 = 90;
+pub const PROVIDER_REASONING_STREAM_IDLE_TIMEOUT_SECS: u64 = 120;
 pub const PROVIDER_LOCAL_TTFB_TIMEOUT_SECS: u64 = 180;
 pub const PROVIDER_LOCAL_STREAM_IDLE_TIMEOUT_SECS: u64 = 120;
 /// Declarative case-insensitive substrings identifying transient mid-stream SSE transport drops
@@ -4520,6 +4521,12 @@ pub const ADAPTIVE_LOOP_DECOMPOSE_STRIKE_THRESHOLD: u32 = 3;
 pub const MODEL_RELIABILITY_MIN_TURNS: u64 = 3;
 pub const MODEL_RELIABILITY_HIGH_FRICTION_ERROR_RATE: f64 = 0.25;
 pub const MODEL_RELIABILITY_HIGH_COERCION_RATE: f64 = 0.20;
+/// Minimum tool error rate required before high silent JSON coercion alone triggers high-friction
+/// mode on models that otherwise maintain a strong pass rate.
+pub const MODEL_RELIABILITY_HIGH_COERCION_MIN_ERROR_RATE: f64 = 0.15;
+/// Pass-rate threshold above which silent zero-retry JSON coercions alone do not mark a model
+/// high-friction (e.g. cloud strict-schema stringified arrays that coerce cleanly with 0 retries).
+pub const MODEL_RELIABILITY_COERCION_HIGH_PASS_EXEMPT: f64 = 0.85;
 pub const MODEL_RELIABILITY_LOW_PASS_RATE: f64 = 0.72;
 pub const MODEL_RELIABILITY_DEFAULT_LIMIT: usize = 32;
 pub const MODEL_BOOSTER_ESCALATE_STRIKE_THRESHOLD: u32 = 2;

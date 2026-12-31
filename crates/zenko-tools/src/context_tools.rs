@@ -2020,11 +2020,21 @@ impl Tool for SkillManageTool {
 }
 
 fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
-    args.get(key)
+    let primary = args
+        .get(key)
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| ZenkoError::Tool(format!("missing `{key}` for `skill_manage`")))
+        .filter(|s| !s.is_empty());
+    let resolved = match (primary, key) {
+        (Some(v), _) => Some(v),
+        (None, "slug") => args
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        _ => None,
+    };
+    resolved.ok_or_else(|| ZenkoError::Tool(format!("missing `{key}` for `skill_manage`")))
 }
 
 fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {

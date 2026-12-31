@@ -4,6 +4,23 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.368] - 2026-12-31
+
+Fixed **all P0–P2 runtime, 3D DSL, workflow/skill/KG schema, telemetry, and CLI issues** uncovered during the 5-phase live `openai_codex::gpt-6.2-sol` end-to-end QA suite (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-providers/src/client.rs`, `crates/zenko-memory/src/sqlite/model_reliability.rs`, `crates/zenko-runtime/src/{activity_logger,case_miner,workflows,runtime/turn}.rs`, `crates/zenko-zstudio/src/engine3d/dsl.rs`, `crates/zenko-tools/src/{workflow_tool,context_tools,knowledge_graph_tool,fs_tools,desktop_gui/mod}.rs`, `crates/zenko-cli/src/{cli,main,commands/ask_chat}.rs`, `README.md`, zero ad-hoc regex, zero `.unwrap()`/`.expect()` in production paths):
+
+### Cloud Reasoning Stream Stability, Model Telemetry & Frontier Reliability Calibration
+- **Reasoning-Aware Cloud SSE Idle Timeout (`constants.rs`, `client.rs`):** Raised `PROVIDER_STREAM_IDLE_TIMEOUT_SECS` (`35s -> 90s`), `PROVIDER_TTFB_TIMEOUT_SECS` (`45s -> 90s`), and introduced `PROVIDER_REASONING_STREAM_IDLE_TIMEOUT_SECS` (`120s`) selected for Responses API / OpenAI Codex and thinking-budget requests — eliminating false mid-reasoning stream drops and unwanted fallbacks on `gpt-6.2-sol`.
+- **Accurate Per-Turn Model Logging (`activity_logger.rs`):** Tracked active session turn models from `OrchestratorUpdated { model: Some(...) }` events inside `ActivityTracker` so `thinking...`, `responding...`, and `done` logs always report the actual active/override/failover model instead of leaking `config.provider.lead_model`.
+- **Frontier Silent-Coercion Calibration (`constants.rs`, `model_reliability.rs`):** Required elevated tool error rate (`>= 0.15`) or sub-`0.85` pass rate before high silent zero-retry JSON coercion rate triggers `high_friction`, preventing 97%-pass frontier cloud models from being misclassified into high-friction scaffolding rails.
+
+### Native 3D DSL CSG Operand Consumption & Workflow / Skill / KG Zero-Friction Schema Handling
+- **ZStudio-Pipe CSG Operand Consumption (`engine3d/dsl.rs`):** Tracked named variables consumed by CSG boolean pipe stages (`union`, `cut`, `sub`, `subtract`, `intersect`) — including piped operands like `cut(hole | at(...))` while preserving spatial references (`on(...)`) and in-place re-assignments (`a = a | cut(b)`) — eliminating Z-fighting and plugged bores on idiomatic `blank = box(...); bore = cyl(...); block = blank | cut(bore)` scripts.
+- **Deterministic Workflow Command Argv Tokenization & Schema Aliases (`types.rs`, `workflow_tool.rs`, `workflows.rs`, `context_tools.rs`, `knowledge_graph_tool.rs`):** Added zero-regex POSIX quote-aware `split_argv_deterministic` + `normalize_workflow_command_argv` deserializers and execution normalizers so string commands (`"echo wf_ok"`) and single-element whitespace arrays (`["echo wf_ok"]`) tokenize cleanly before ExecPolicy validation and `Command::new`; added `name` -> `title`/`slug` aliases on `WorkflowStage`, `workflow_tool`, and `skill_manage`, and `description`/`why_exists`/`content` fallback for `knowledge_graph(upsert_concept)` `summary`.
+
+### `touched_files` Telemetry, Recursive `list_dir`, Fail-Fast `--workspace`, CLI & Wayland Polish
+- **Complete `TurnResult.touched_files` Tracking (`case_miner.rs`, `runtime/turn.rs`):** Added zero-regex `extract_apply_patch_paths` (`*** Update/Add/Delete/Move File:`) and unconditional `TurnCaseTrace::all_mutated_files()` unioned with `orch.guard.mutated_files_set()`, populating `touched_files` accurately on clean 1-shot edit turns without affecting causal case-mining purity.
+- **Recursive `list_dir`, Fail-Fast `--workspace`, Positional `checkpoints list`, Wayland AT-SPI2 Hint & Docs (`fs_tools.rs`, `ask_chat.rs`, `cli.rs`, `main.rs`, `desktop_gui/mod.rs`, `README.md`):** Added `recursive` + `max_depth` (`ignore::WalkBuilder`, `.git`-excluded, 200-entry bounded) to `ListDirTool`; validated `--workspace` directory existence before launching `zenko ask`; accepted positional `zenko checkpoints list <SESSION_ID>` alongside `--session`; added an actionable GNOME/Wayland `toolkit-accessibility` hint when `desktop_gui(windows)` sees 0 windows; corrected `zenko debug eval-tools` references in `README.md`.
+
 ## [0.1.367] - 2026-12-31
 
 Refreshed **Zenko's Brand Identity & Kurohi Master README** (`README.md`, `assets/{logo.png,hero-dark.jpg,hero-light.jpg,footer-kurohi-sumie-waves-dark.png,footer-kurohi-sumie-waves-light.png}`):

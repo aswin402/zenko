@@ -5278,7 +5278,9 @@ impl AgentRuntime {
             self.dream_notify.notify_one();
         }
 
-        let touched_files = case_trace.mutated_files();
+        let mut touched_set: BTreeSet<String> = case_trace.all_mutated_files().into_iter().collect();
+        touched_set.extend(orch.guard.mutated_files_set().iter().cloned());
+        let touched_files: Vec<String> = touched_set.into_iter().collect();
         Ok(TurnResult {
             session_id,
             reply: final_assistant_text,

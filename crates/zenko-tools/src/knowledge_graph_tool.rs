@@ -324,12 +324,16 @@ impl Tool for KnowledgeGraphTool {
             KnowledgeGraphAction::UpsertConcept => {
                 let title = args
                     .get("title")
+                    .or_else(|| args.get("name"))
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| ZenkoError::Tool("`upsert_concept` requires `title`".into()))?;
                 let summary = args
                     .get("summary")
+                    .or_else(|| args.get("description"))
+                    .or_else(|| args.get("why_exists"))
+                    .or_else(|| args.get("content"))
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())

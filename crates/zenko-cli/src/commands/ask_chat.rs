@@ -36,6 +36,14 @@ fn resolve_prompt_text(args: &[String]) -> Result<String> {
 
 pub async fn run_ask(config_path: &Path, params: AskParams) -> Result<()> {
     let prompt = resolve_prompt_text(&params.prompt)?;
+    if let Some(ref ws) = params.workspace
+        && !ws.is_dir()
+    {
+        anyhow::bail!(
+            "Workspace directory does not exist or is not a directory: {}",
+            ws.display()
+        );
+    }
     let cfg = ZenkoConfig::load_or_default(config_path)?;
     let timeout = params.timeout_secs.map(Duration::from_secs);
     let perm_override = params.mode.as_deref().map(PermissionMode::from_str_loose);

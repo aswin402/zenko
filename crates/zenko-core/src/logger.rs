@@ -272,11 +272,16 @@ pub fn format_tokens(n: u64) -> String {
     }
 }
 
-/// Extracts concise model display name (`anthropic/claude-sonnet-4` -> `claude-sonnet-4`).
+/// Extracts concise model display name (`anthropic/claude-sonnet-4` -> `claude-sonnet-4`,
+/// `openai_codex::gpt-6.2-sol` -> `gpt-6.2-sol`).
 pub fn short_model_name(model_id: &str) -> &str {
-    match model_id.rsplit_once('/') {
-        Some((_, short)) if !short.is_empty() => short,
+    let after_provider = match model_id.rsplit_once("::") {
+        Some((_, rest)) if !rest.is_empty() => rest,
         _ => model_id,
+    };
+    match after_provider.rsplit_once('/') {
+        Some((_, short)) if !short.is_empty() => short,
+        _ => after_provider,
     }
 }
 

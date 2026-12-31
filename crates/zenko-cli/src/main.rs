@@ -577,10 +577,15 @@ fn main() -> Result<()> {
             }
             Commands::Checkpoints { action } => {
                 match action {
-                    CheckpointsCmd::List { session, limit } => {
+                    CheckpointsCmd::List {
+                        session_id,
+                        session,
+                        limit,
+                    } => {
+                        let effective_session = session.or(session_id);
                         commands::run_checkpoints_list(
                             &config_path,
-                            session.as_deref(),
+                            effective_session.as_deref(),
                             limit,
                             json_out,
                         )

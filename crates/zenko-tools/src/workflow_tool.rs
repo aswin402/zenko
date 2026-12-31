@@ -175,10 +175,7 @@ impl Tool for WorkflowTool {
             }
             WorkflowAction::Get => {
                 let effective_ws = resolve_optional_workflow_cwd(&ctx.workspace_dir, &args)?;
-                let slug = args
-                    .get("slug")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| ZenkoError::Tool("`get` requires `slug`".into()))?;
+                let slug = req_workflow_slug(&args, "get")?;
                 let Some((wf, tel)) = self.bridge.get_workflow(&effective_ws, slug)? else {
                     return Err(ZenkoError::NotFound(format!("workflow `{slug}` not found")));
                 };
@@ -258,10 +255,7 @@ impl Tool for WorkflowTool {
                 })
             }
             WorkflowAction::Patch => {
-                let slug = args
-                    .get("slug")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| ZenkoError::Tool("`patch` requires `slug`".into()))?;
+                let slug = req_workflow_slug(&args, "patch")?;
                 let parse_str_vec = |k: &str| -> Vec<String> {
                     args.get(k)
                         .and_then(Value::as_array)
@@ -275,11 +269,12 @@ impl Tool for WorkflowTool {
                         })
                         .unwrap_or_default()
                 };
-                let upsert_stages: Vec<WorkflowStage> = match args.get("upsert_stages") {
+                let mut upsert_stages: Vec<WorkflowStage> = match args.get("upsert_stages") {
                     Some(v) => serde_json::from_value(v.clone())
                         .map_err(|e| ZenkoError::Tool(format!("invalid `upsert_stages`: {e}")))?,
                     None => Vec::new(),
                 };
+                finalize_stage_defaults(&mut upsert_stages);
                 let patch = WorkflowPatchSpec {
                     name: args.get("name").and_then(Value::as_str).map(String::from),
                     description: args
@@ -318,10 +313,7 @@ impl Tool for WorkflowTool {
                 })
             }
             WorkflowAction::Approve => {
-                let slug = args
-                    .get("slug")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| ZenkoError::Tool("`approve` requires `slug`".into()))?;
+                let slug = req_workflow_slug(&args, "approve")?;
                 let approved = self.bridge.approve_workflow(&ctx.workspace_dir, slug)?;
                 Ok(ToolOutput {
                     content: format!(
@@ -335,10 +327,7 @@ impl Tool for WorkflowTool {
                 })
             }
             WorkflowAction::Archive => {
-                let slug = args
-                    .get("slug")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| ZenkoError::Tool("`archive` requires `slug`".into()))?;
+                let slug = req_workflow_slug(&args, "archive")?;
                 let archived = self.bridge.set_workflow_status(
                     &ctx.workspace_dir,
                     slug,
@@ -406,10 +395,7 @@ impl Tool for WorkflowTool {
                 })
             }
             WorkflowAction::Delete => {
-                let slug = args
-                    .get("slug")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| ZenkoError::Tool("`delete` requires `slug`".into()))?;
+                let slug = req_workflow_slug(&args, "delete")?;
                 let removed = self.bridge.delete_workflow(&ctx.workspace_dir, slug)?;
                 Ok(ToolOutput {
                     content: match removed {
@@ -448,10 +434,7 @@ impl Tool for WorkflowTool {
                 })
             }
             WorkflowAction::Run => {
-                let slug = args
-                    .get("slug")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| ZenkoError::Tool("`run` requires `slug`".into()))?;
+                let slug = req_workflow_slug(&args, "run")?;
                 let effective_ws = resolve_optional_workflow_cwd(&ctx.workspace_dir, &args)?;
                 let goal = args
                     .get("goal")
@@ -517,12 +500,31 @@ impl Tool for WorkflowTool {
     }
 }
 
-fn parse_workflow_spec_arg(args: &Value, default_status: WorkflowStatus) -> Result<WorkflowSpec> {
-    let slug = args
-        .get("slug")
+fn req_workflow_slug<'a>(args: &'a Value, action: &str) -> Result<&'a str> {
+    args.get("slug")
+        .or_else(|| args.get("name"))
         .and_then(Value::as_str)
-        .ok_or_else(|| ZenkoError::Tool("workflow requires `slug`".into()))?
-        .to_string();
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ZenkoError::Tool(format!("`{action}` requires `slug`")))
+}
+
+fn finalize_stage_defaults(stages: &mut [WorkflowStage]) {
+    for st in stages {
+        if st.title.trim().is_empty() {
+            st.title = st.id.clone();
+        }
+        st.command = zenko_core::normalize_workflow_command_argv(std::mem::take(&mut st.command));
+        st.parallel_commands = std::mem::take(&mut st.parallel_commands)
+            .into_iter()
+            .map(zenko_core::normalize_workflow_command_argv)
+            .filter(|a| !a.is_empty())
+            .collect();
+    }
+}
+
+fn parse_workflow_spec_arg(args: &Value, default_status: WorkflowStatus) -> Result<WorkflowSpec> {
+    let slug = req_workflow_slug(args, "create")?.to_string();
     let name = args
         .get("name")
         .and_then(Value::as_str)
@@ -549,8 +551,9 @@ fn parse_workflow_spec_arg(args: &Value, default_status: WorkflowStatus) -> Resu
         .get("stages")
         .cloned()
         .ok_or_else(|| ZenkoError::Tool("workflow requires non-empty `stages` array".into()))?;
-    let stages: Vec<WorkflowStage> = serde_json::from_value(stages_val)
+    let mut stages: Vec<WorkflowStage> = serde_json::from_value(stages_val)
         .map_err(|e| ZenkoError::Tool(format!("invalid `stages` definition: {e}")))?;
+    finalize_stage_defaults(&mut stages);
     let status = args
         .get("status")
         .and_then(Value::as_str)

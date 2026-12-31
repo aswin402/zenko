@@ -38,9 +38,20 @@ pub struct ActivityTracker {
     logged_thinking: HashSet<String>,
     logged_streaming: HashSet<String>,
     approval_tools: HashMap<String, String>,
+    active_models: HashMap<String, String>,
 }
 
 impl ActivityTracker {
+    fn effective_model<F>(&self, session_id: &str, resolve_session: &F) -> String
+    where
+        F: Fn(&str) -> (String, String),
+    {
+        self.active_models
+            .get(session_id)
+            .cloned()
+            .unwrap_or_else(|| resolve_session(session_id).1)
+    }
+
     pub fn render_event<F>(
         &mut self,
         ev: &AgentEvent,
@@ -82,7 +93,7 @@ impl ActivityTracker {
             } => match self.logged_thinking.insert(turn_id.clone()) {
                 false => None,
                 true => {
-                    let (_, model) = resolve_session(session_id);
+                    let model = self.effective_model(session_id, &resolve_session);
                     Some(RenderedActivity {
                         dir: LogDirection::Work,
                         channel: LogChannel::Agent,
@@ -104,7 +115,7 @@ impl ActivityTracker {
             } => match self.logged_streaming.insert(turn_id.clone()) {
                 false => None,
                 true => {
-                    let (_, model) = resolve_session(session_id);
+                    let model = self.effective_model(session_id, &resolve_session);
                     Some(RenderedActivity {
                         dir: LogDirection::Work,
                         channel: LogChannel::Agent,
@@ -280,7 +291,7 @@ impl ActivityTracker {
                     .remove(session_id)
                     .map(|started| started.elapsed());
                 let elapsed = elapsed_dur.map(format_latency);
-                let (_, model) = resolve_session(session_id);
+                let model = self.effective_model(session_id, &resolve_session);
 
                 let mut meta_parts: Vec<String> = Vec::with_capacity(3);
                 if let Some(lat) = elapsed {
@@ -435,27 +446,36 @@ impl ActivityTracker {
                 tier,
                 detail,
                 model,
-            } => Some(RenderedActivity {
-                dir: LogDirection::Work,
-                channel: LogChannel::Agent,
-                subject: format!(
-                    "orch [{}:{}] {}",
-                    tier.as_str(),
-                    stage,
-                    compact_preview(detail, LOG_PREVIEW_ARGS_CHARS)
-                ),
-                status: Some((stage.clone(), LogStatusTone::Info)),
-                meta: model.as_deref().map(|m| short_model_name(m).to_string()),
-                session_id: Some(session_id.clone()),
-                turn_id: None,
-                call_id: None,
-                payload: Some(json!({
-                    "stage": stage,
-                    "tier": tier.as_str(),
-                    "detail": detail,
-                    "model": model,
-                })),
-            }),
+            } => {
+                if let Some(m) = model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    if self.active_models.len() > 256 && !self.active_models.contains_key(session_id)
+                    {
+                        self.active_models.clear();
+                    }
+                    self.active_models.insert(session_id.clone(), m.to_string());
+                }
+                Some(RenderedActivity {
+                    dir: LogDirection::Work,
+                    channel: LogChannel::Agent,
+                    subject: format!(
+                        "orch [{}:{}] {}",
+                        tier.as_str(),
+                        stage,
+                        compact_preview(detail, LOG_PREVIEW_ARGS_CHARS)
+                    ),
+                    status: Some((stage.clone(), LogStatusTone::Info)),
+                    meta: model.as_deref().map(|m| short_model_name(m).to_string()),
+                    session_id: Some(session_id.clone()),
+                    turn_id: None,
+                    call_id: None,
+                    payload: Some(json!({
+                        "stage": stage,
+                        "tier": tier.as_str(),
+                        "detail": detail,
+                        "model": model,
+                    })),
+                })
+            }
 
             AgentEvent::BrainstormRecorded { session_id, spec } => Some(RenderedActivity {
                 dir: LogDirection::Out,
@@ -1085,5 +1105,44 @@ mod tests {
             dummy_resolver,
         );
         assert!(ignored.is_none());
+    }
+
+    #[test]
+    fn orchestrator_model_override_updates_thinking_and_done_logs() {
+        let mut tracker = ActivityTracker::default();
+        let default_resolver = |_: &str| ("cli".to_string(), "local/LFM3-1.7B.gguf".to_string());
+        let _ = tracker.render_event(
+            &AgentEvent::OrchestratorUpdated {
+                session_id: "s_ov".into(),
+                stage: "triaged".into(),
+                tier: zenko_core::ExecutionTier::Orchestrated,
+                detail: "turn override".into(),
+                model: Some("openai_codex::gpt-6.2-sol".into()),
+            },
+            default_resolver,
+        );
+        let think = tracker
+            .render_event(
+                &AgentEvent::ThinkingDelta {
+                    session_id: "s_ov".into(),
+                    turn_id: "t_ov".into(),
+                    text: "checking...".into(),
+                },
+                default_resolver,
+            )
+            .expect("thinking");
+        assert_eq!(think.subject, "gpt-6.2-sol · thinking...");
+        let done = tracker
+            .render_event(
+                &AgentEvent::TurnCompleted {
+                    session_id: "s_ov".into(),
+                    turn_id: "t_ov".into(),
+                    event_id: "e_ov".into(),
+                    usage: UsageStats::default(),
+                },
+                default_resolver,
+            )
+            .expect("done");
+        assert_eq!(done.subject, "gpt-6.2-sol");
     }
 }

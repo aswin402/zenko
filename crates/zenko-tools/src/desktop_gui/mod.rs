@@ -178,8 +178,12 @@ impl DesktopGuiTool {
             _ => ("cli-fallback", input::list_windows_cli().await),
         };
         if wins.is_empty() {
+            let wayland_hint = match std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                true => " Hint: on GNOME/Wayland, apps expose windows over AT-SPI2 only when `org.gnome.desktop.interface toolkit-accessibility` is enabled.",
+                false => "",
+            };
             return Ok(ToolOutput::ok(format!(
-                "No open desktop windows discovered (backend={backend})."
+                "No open desktop windows discovered (backend={backend}).{wayland_hint}"
             )));
         }
         let mut out = format!("Open Desktop Windows ({}, backend={backend}):\n", wins.len());

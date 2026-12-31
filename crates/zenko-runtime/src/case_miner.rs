@@ -35,6 +35,7 @@ pub struct TurnCaseTrace {
     primary_command: Option<String>,
     symptom_excerpt: Option<String>,
     mutated_files: BTreeSet<String>,
+    all_mutated_files: BTreeSet<String>,
     verified_command: Option<String>,
     explicit_case_written: bool,
 }
@@ -42,6 +43,11 @@ pub struct TurnCaseTrace {
 impl TurnCaseTrace {
     pub fn mutated_files(&self) -> Vec<String> {
         self.mutated_files.iter().cloned().collect()
+    }
+
+    /// Returns every workspace file mutated during the turn (including clean 1-shot edits).
+    pub fn all_mutated_files(&self) -> Vec<String> {
+        self.all_mutated_files.iter().cloned().collect()
     }
 
     pub fn is_recovered(&self) -> bool {
@@ -76,6 +82,30 @@ fn extract_diagnostic_line(output: &str) -> Option<String> {
     fallback.map(|line| compact_preview(line, CASE_MINER_MAX_SYMPTOM_CHARS))
 }
 
+const APPLY_PATCH_FILE_PREFIXES: &[&str] = &[
+    "*** Update File:",
+    "*** Add File:",
+    "*** Delete File:",
+    "*** Move to:",
+];
+
+fn extract_apply_patch_paths(patch_text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in patch_text.lines() {
+        let trimmed = line.trim();
+        for prefix in APPLY_PATCH_FILE_PREFIXES {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                let path = rest.trim();
+                if !path.is_empty() {
+                    out.push(path.to_string());
+                }
+                break;
+            }
+        }
+    }
+    out
+}
+
 fn extract_mutated_paths(args: &Value) -> Vec<String> {
     let mut paths = Vec::new();
     for key in ["path", "file_path", "target"] {
@@ -87,6 +117,9 @@ fn extract_mutated_paths(args: &Value) -> Vec<String> {
         {
             paths.push(p.to_string());
         }
+    }
+    if let Some(patch) = args.get("patch").and_then(Value::as_str) {
+        paths.extend(extract_apply_patch_paths(patch));
     }
     if let Some(arr) = args.get("files").and_then(Value::as_array) {
         for item in arr {
@@ -185,13 +218,17 @@ impl TurnCaseTrace {
             (name, false)
                 if MUTATING_FILE_TOOLS.contains(&name) || name == TOOL_CODE_REFACTOR =>
             {
+                let extracted = extract_mutated_paths(args);
+                for p in &extracted {
+                    self.all_mutated_files.insert(p.clone());
+                }
                 if matches!(
                     self.phase,
                     CaseMinerPhase::ObservedFailure
                         | CaseMinerPhase::EditedAfterFailure
                         | CaseMinerPhase::VerifiedRecovery
                 ) {
-                    for p in extract_mutated_paths(args) {
+                    for p in extracted {
                         if self.mutated_files.len() < CASE_MINER_MAX_FILES {
                             self.mutated_files.insert(p);
                         }
@@ -345,5 +382,25 @@ mod tests {
             "Saved",
         );
         assert!(trace.distill_verified_case(&[]).is_none());
+
+        // 4. Clean 1-shot apply_patch + write_file populates all_mutated_files without false case mining
+        let mut clean_patch = TurnCaseTrace::new();
+        clean_patch.record_tool_outcome(
+            zenko_core::TOOL_APPLY_PATCH,
+            &json!({ "patch": "*** Begin Patch\n*** Update File: src/calc.py\n@@\n-a\n+b\n*** End Patch" }),
+            false,
+            "patched",
+        );
+        clean_patch.record_tool_outcome(
+            zenko_core::TOOL_WRITE_FILE,
+            &json!({ "path": "out/qa_verified.txt", "content": "qa_ok" }),
+            false,
+            "wrote",
+        );
+        assert!(clean_patch.distill_verified_case(&[]).is_none());
+        assert_eq!(
+            clean_patch.all_mutated_files(),
+            vec!["out/qa_verified.txt".to_string(), "src/calc.py".to_string()]
+        );
     }
 }

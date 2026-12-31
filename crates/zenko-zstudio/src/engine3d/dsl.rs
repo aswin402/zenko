@@ -40,8 +40,20 @@ use super::{
     ShadingMode3D, ToneMapping3D, UvTransform2D, ViewPreset3D, flatten_object_aabb_t0,
 };
 use crate::error::{ZStudioError, ZStudioResult};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
+
+/// CSG boolean pipe stages whose named geometry operands are consumed into the resulting solid
+/// rather than remaining as separate overlapping scene parts (prevents Z-fighting & plugged holes).
+const CSG_CONSUMING_STAGES: &[&str] = &["union", "cut", "sub", "subtract", "intersect"];
+
+fn expr_pipe_root_var(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Var(name) => Some(name.as_str()),
+        Expr::Pipe { lhs, .. } => expr_pipe_root_var(lhs),
+        _ => None,
+    }
+}
 
 // ============================================================================
 // Deterministic Byte-Level Lexer (Zero Regex)
@@ -891,6 +903,7 @@ struct EvalCtx {
     vars: BTreeMap<String, DslVal>,
     macros: BTreeMap<String, MacroDef>,
     named_parts: BTreeMap<String, Object3D>,
+    consumed_named_parts: BTreeSet<String>,
     anonymous_parts: Vec<Object3D>,
     part_animations: Vec<PartAnimation3D>,
     part_groups: Vec<PartGroup3D>,
@@ -926,6 +939,7 @@ impl EvalCtx {
             vars,
             macros: BTreeMap::new(),
             named_parts: BTreeMap::new(),
+            consumed_named_parts: BTreeSet::new(),
             anonymous_parts: Vec::new(),
             part_animations: Vec::new(),
             part_groups: Vec::new(),
@@ -1085,6 +1099,19 @@ impl EvalCtx {
                 stage_name,
                 args,
             } => {
+                if CSG_CONSUMING_STAGES.contains(&stage_name.as_str()) {
+                    if let Some(lhs_var) = expr_pipe_root_var(lhs) {
+                        self.consumed_named_parts.insert(lhs_var.to_string());
+                    }
+                    if let Some(first_arg) = args.first() {
+                        let arg_expr = match first_arg {
+                            Arg::Pos(e) | Arg::Kw(_, e) => e,
+                        };
+                        if let Some(rhs_var) = expr_pipe_root_var(arg_expr) {
+                            self.consumed_named_parts.insert(rhs_var.to_string());
+                        }
+                    }
+                }
                 let piped = self.eval_expr(lhs)?;
                 let (pos, kw) = self.eval_args(args)?;
                 self.eval_call(stage_name, Some(piped), &pos, &kw)
@@ -3494,6 +3521,8 @@ pub fn compile_zstudio_dsl(
             Stmt::Assign { name, expr } => {
                 let val = ctx.eval_expr(&expr)?;
                 ctx.vars.insert(name.clone(), val.clone());
+                // Re-assigning a variable (e.g. `a = a | cut(b)`) produces a fresh active part.
+                ctx.consumed_named_parts.remove(&name);
                 // Names starting with `_` are private local helpers (not emitted to scene).
                 if !name.starts_with('_') {
                     let mut collected = Vec::new();
@@ -3523,6 +3552,10 @@ pub fn compile_zstudio_dsl(
         }
     }
 
+    for consumed in &ctx.consumed_named_parts {
+        ctx.named_parts.remove(consumed);
+    }
+
     let _ = Vec3::ZERO;
     Ok(CompiledDsl3D {
         named_parts: ctx.named_parts,
@@ -3546,4 +3579,33 @@ pub fn compile_zstudio_dsl(
         shadow_catcher_ground: ctx.shadow_catcher_ground,
         post: ctx.post,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csg_consumes_named_operands_without_hiding_spatial_references() {
+        let script = r##"
+blank = box(8,2.4,5.6)
+bore = cyl(1.35,4)
+block = blank | cut(bore) | bevel("csg_seam", 0.16) | mat(color="#a8adb4", metal=0.88, rough=0.3)
+"##;
+        let compiled = compile_zstudio_dsl(script, &BTreeMap::new()).expect("compile csg dsl");
+        let keys: Vec<&String> = compiled.named_parts.keys().collect();
+        assert_eq!(keys, vec!["block"], "blank & bore must be consumed by cut()");
+
+        // Spatial `on(...)` reference must NOT consume base object
+        let stacked = "base = box(2,1,2)\ntop = box(1,1,1) | on(base)\n";
+        let compiled_stack = compile_zstudio_dsl(stacked, &BTreeMap::new()).expect("compile stack");
+        let stack_keys: Vec<&String> = compiled_stack.named_parts.keys().collect();
+        assert_eq!(stack_keys, vec!["base", "top"]);
+
+        // Re-assigning the same variable (`a = a | cut(b)`) keeps `a` active and hides `b`
+        let reassign = "a = box(4,2,4)\nb = cyl(0.8,3)\na = a | cut(b)\n";
+        let compiled_re = compile_zstudio_dsl(reassign, &BTreeMap::new()).expect("compile reassign");
+        let re_keys: Vec<&String> = compiled_re.named_parts.keys().collect();
+        assert_eq!(re_keys, vec!["a"]);
+    }
 }

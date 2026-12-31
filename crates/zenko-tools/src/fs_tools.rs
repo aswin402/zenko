@@ -2678,7 +2678,9 @@ impl Tool for ListDirTool {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Directory path (default '.') or `zenko://...` virtual context URI" }
+                    "path": { "type": "string", "description": "Directory path (default '.') or `zenko://...` virtual context URI" },
+                    "recursive": { "type": "boolean", "description": "Recursively list subdirectories up to `max_depth` (skips `.git`, default false)" },
+                    "max_depth": { "type": "integer", "description": "Maximum recursion depth when `recursive=true` (1..=6, default 3)" }
                 }
             }),
             risk: RiskLevel::Safe,
@@ -2728,6 +2730,60 @@ impl Tool for ListDirTool {
             req_path,
             true,
         )?;
+        let recursive = args
+            .get("recursive")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if recursive {
+            let max_depth = args
+                .get("max_depth")
+                .and_then(Value::as_u64)
+                .map(|d| d.clamp(1, 6) as usize)
+                .unwrap_or(3);
+            let base = path.clone();
+            let rows = tokio::task::spawn_blocking(move || -> std::io::Result<(Vec<String>, bool)> {
+                let mut rows = Vec::new();
+                let mut truncated = false;
+                let walker = ignore::WalkBuilder::new(&base)
+                    .max_depth(Some(max_depth))
+                    .hidden(false)
+                    .git_ignore(true)
+                    .filter_entry(|e| e.file_name() != ".git")
+                    .build();
+                for entry in walker.flatten() {
+                    if entry.depth() == 0 {
+                        continue;
+                    }
+                    if rows.len() >= 200 {
+                        truncated = true;
+                        break;
+                    }
+                    let Ok(meta) = entry.metadata() else {
+                        continue;
+                    };
+                    let kind = match meta.is_dir() {
+                        true => "dir ",
+                        false => "file",
+                    };
+                    let rel = entry
+                        .path()
+                        .strip_prefix(&base)
+                        .unwrap_or(entry.path())
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    rows.push(format!("{kind}  {:>8}  {rel}", meta.len()));
+                }
+                rows.sort();
+                Ok((rows, truncated))
+            })
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("list_dir worker failed: {e}")))??;
+            let mut out = rows.0.join("\n");
+            if rows.1 {
+                out.push_str("\n... [truncated at 200 entries; pass a narrower `path` or smaller `max_depth`]");
+            }
+            return Ok(ToolOutput::ok(out));
+        }
         let mut entries = tokio::fs::read_dir(&path).await?;
         let mut rows = Vec::new();
         while let Some(entry) = entries.next_entry().await? {

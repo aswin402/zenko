@@ -118,9 +118,12 @@ async fn run_single_stage(
 
     match stage.kind {
         WorkflowStageKind::Deterministic | WorkflowStageKind::VerifyGate => {
-            evaluate_verify_command_safety(&cfg.policy, &stage.command)
+            let normalized_cmd =
+                zenko_core::normalize_workflow_command_argv(stage.command.clone());
+            evaluate_verify_command_safety(&cfg.policy, &normalized_cmd)
                 .map_err(ZenkoError::PolicyDenied)?;
-            let outcome = run_verify_argv(&stage.command, workspace_dir, timeout, known_secrets).await;
+            let outcome =
+                run_verify_argv(&normalized_cmd, workspace_dir, timeout, known_secrets).await;
             let ok = outcome.exit_code == 0 && !outcome.timed_out;
             let receipt_note = match (ok, stage.kind == WorkflowStageKind::VerifyGate) {
                 (true, true) => runtime
@@ -128,7 +131,7 @@ async fn run_single_stage(
                     .issue_and_store_execution_receipt(
                         workflow_slug,
                         "workflow_verify_gate",
-                        &stage.command.join(" "),
+                        &normalized_cmd.join(" "),
                         &outcome.output_excerpt,
                         0,
                     )
@@ -153,10 +156,16 @@ async fn run_single_stage(
             ))
         }
         WorkflowStageKind::ParallelFanOut => {
-            for argv in &stage.parallel_commands {
+            let normalized_cmds: Vec<Vec<String>> = stage
+                .parallel_commands
+                .iter()
+                .cloned()
+                .map(zenko_core::normalize_workflow_command_argv)
+                .collect();
+            for argv in &normalized_cmds {
                 evaluate_verify_command_safety(&cfg.policy, argv).map_err(ZenkoError::PolicyDenied)?;
             }
-            let futs = stage.parallel_commands.iter().map(|argv| {
+            let futs = normalized_cmds.iter().map(|argv| {
                 let cmd_label = argv.join(" ");
                 async move {
                     let res = run_verify_argv(argv, workspace_dir, timeout, known_secrets).await;

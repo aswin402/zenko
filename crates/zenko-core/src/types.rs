@@ -8825,18 +8825,142 @@ impl WorkflowSource {
     }
 }
 
+/// Pure deterministic, zero-regex POSIX quote-aware argv tokenizer for workflow commands.
+pub fn split_argv_deterministic(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut has_token = false;
+
+    for ch in raw.chars() {
+        if escaped {
+            cur.push(ch);
+            escaped = false;
+            has_token = true;
+            continue;
+        }
+        match (in_single, in_double, ch) {
+            (true, _, '\'') => in_single = false,
+            (true, _, c) => {
+                cur.push(c);
+                has_token = true;
+            }
+            (false, true, '"') => in_double = false,
+            (false, true, '\\') => escaped = true,
+            (false, true, c) => {
+                cur.push(c);
+                has_token = true;
+            }
+            (false, false, '\'') => {
+                in_single = true;
+                has_token = true;
+            }
+            (false, false, '"') => {
+                in_double = true;
+                has_token = true;
+            }
+            (false, false, '\\') => escaped = true,
+            (false, false, c) if c.is_ascii_whitespace() => {
+                if has_token {
+                    out.push(std::mem::take(&mut cur));
+                    has_token = false;
+                }
+            }
+            (false, false, c) => {
+                cur.push(c);
+                has_token = true;
+            }
+        }
+    }
+    if has_token {
+        out.push(cur);
+    }
+    out
+}
+
+/// Normalizes a workflow argv vector: if a caller supplied a single whitespace-delimited command
+/// string (`["echo wf_ok"]`) whose value is not a literal existing path, tokenizes it cleanly into
+/// argv tokens (`["echo", "wf_ok"]`) so ExecPolicy and `Command::new` both see the real executable.
+pub fn normalize_workflow_command_argv(raw: Vec<String>) -> Vec<String> {
+    if raw.len() == 1 {
+        let trimmed = raw[0].trim();
+        if trimmed.chars().any(|c| c.is_ascii_whitespace())
+            && !std::path::Path::new(trimmed).exists()
+        {
+            return split_argv_deterministic(trimmed);
+        }
+    }
+    raw.into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn deserialize_command_argv<'de, D>(deserializer: D) -> std::result::Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum StrOrSeq {
+        One(String),
+        Many(Vec<String>),
+    }
+    let val = Option::<StrOrSeq>::deserialize(deserializer)?;
+    Ok(match val {
+        None => Vec::new(),
+        Some(StrOrSeq::One(s)) => split_argv_deterministic(s.trim()),
+        Some(StrOrSeq::Many(v)) => normalize_workflow_command_argv(v),
+    })
+}
+
+fn deserialize_parallel_commands_argv<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Vec<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum CmdItem {
+        One(String),
+        Many(Vec<String>),
+    }
+    let items = Option::<Vec<CmdItem>>::deserialize(deserializer)?.unwrap_or_default();
+    Ok(items
+        .into_iter()
+        .map(|item| match item {
+            CmdItem::One(s) => split_argv_deterministic(s.trim()),
+            CmdItem::Many(v) => normalize_workflow_command_argv(v),
+        })
+        .filter(|argv| !argv.is_empty())
+        .collect())
+}
+
 /// One typed node inside a declarative Zenko Workflow DAG.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkflowStage {
+    #[serde(alias = "step_id")]
     pub id: String,
+    #[serde(default, alias = "name")]
     pub title: String,
     #[serde(default)]
     pub kind: WorkflowStageKind,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_command_argv"
+    )]
     pub command: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_parallel_commands_argv"
+    )]
     pub parallel_commands: Vec<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
@@ -12430,4 +12554,35 @@ pub fn augmented_user_path_env() -> Option<std::ffi::OsString> {
         return None;
     }
     std::env::join_paths(dirs).ok()
+}
+
+#[cfg(test)]
+mod workflow_stage_argv_tests {
+    use super::*;
+
+    #[test]
+    fn workflow_stage_deserializes_string_and_single_element_commands_and_name_alias() {
+        assert_eq!(
+            split_argv_deterministic("echo 'hello world' \"foo bar\""),
+            vec!["echo", "hello world", "foo bar"]
+        );
+        let from_str: WorkflowStage = serde_json::from_value(serde_json::json!({
+            "id": "s1",
+            "name": "Echo check",
+            "kind": "deterministic",
+            "command": "echo wf_367_ok"
+        }))
+        .expect("deserialize string command + name alias");
+        assert_eq!(from_str.title, "Echo check");
+        assert_eq!(from_str.command, vec!["echo", "wf_367_ok"]);
+
+        let from_single_elem: WorkflowStage = serde_json::from_value(serde_json::json!({
+            "id": "s2",
+            "title": "Verify gate",
+            "kind": "verify_gate",
+            "command": ["echo wf_367_ok"]
+        }))
+        .expect("deserialize single-element whitespace command");
+        assert_eq!(from_single_elem.command, vec!["echo", "wf_367_ok"]);
+    }
 }

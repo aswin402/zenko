@@ -8,7 +8,8 @@ use super::{SqliteStore, parse_dt};
 use chrono::Utc;
 use rusqlite::{OptionalExtension, params};
 use zenko_core::{
-    MODEL_RELIABILITY_DEFAULT_LIMIT, MODEL_RELIABILITY_HIGH_COERCION_RATE,
+    MODEL_RELIABILITY_COERCION_HIGH_PASS_EXEMPT, MODEL_RELIABILITY_DEFAULT_LIMIT,
+    MODEL_RELIABILITY_HIGH_COERCION_MIN_ERROR_RATE, MODEL_RELIABILITY_HIGH_COERCION_RATE,
     MODEL_RELIABILITY_HIGH_FRICTION_ERROR_RATE, MODEL_RELIABILITY_LOW_PASS_RATE,
     MODEL_RELIABILITY_MIN_TURNS, ModelReliabilityRecord, ModelTurnObservation, Result,
 };
@@ -48,9 +49,12 @@ pub fn compute_model_reliability_metrics(
         0 => 1.0,
         n => turns_passed as f64 / n as f64,
     };
+    let coercion_indicates_friction = coercion_rate >= MODEL_RELIABILITY_HIGH_COERCION_RATE
+        && (tool_error_rate >= MODEL_RELIABILITY_HIGH_COERCION_MIN_ERROR_RATE
+            || raw_pass_rate < MODEL_RELIABILITY_COERCION_HIGH_PASS_EXEMPT);
     let high_friction = turns_total >= MODEL_RELIABILITY_MIN_TURNS
         && (tool_error_rate >= MODEL_RELIABILITY_HIGH_FRICTION_ERROR_RATE
-            || coercion_rate >= MODEL_RELIABILITY_HIGH_COERCION_RATE
+            || coercion_indicates_friction
             || raw_pass_rate < MODEL_RELIABILITY_LOW_PASS_RATE);
     (
         pass_rate,
@@ -299,6 +303,19 @@ mod tests {
         assert_eq!(listed[0].model_id, "vendor/strong-model");
         assert_eq!(listed[1].escalations, 1);
         assert!(listed[0].reliability_score > listed[1].reliability_score);
+
+        // High-pass frontier model with harmless zero-retry JSON coercions must NOT be misclassified
+        let (_, _, coerce_rate, _, high_friction) =
+            compute_model_reliability_metrics(142, 138, 814, 68, 280);
+        assert!(coerce_rate > 0.30);
+        assert!(
+            !high_friction,
+            "97%-pass low-error model with silent coercions must not trigger high_friction"
+        );
+        // Struggling model with high coercions AND elevated error rate MUST still trigger high_friction
+        let (_, _, _, _, struggling_friction) =
+            compute_model_reliability_metrics(10, 7, 40, 8, 12);
+        assert!(struggling_friction);
 
         let _ = std::fs::remove_dir_all(dir);
     }

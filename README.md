@@ -111,7 +111,7 @@ Inspect onpkg.json and AGENTS.md in this repo, run `just verify` to confirm the 
 
 ## Visual Benchmark Breakdown
 
-Measured on Zenko's 58-tool native catalog (`zenko debug tool-eval --suite local_slm`) on a Ryzen 7 7730U CPU (Q4 GGUF via `llama.cpp`). Across the 40-domain catalog discovery audit, hybrid BM25+ / TDWA routing achieves **38/40 Top-1 (95.0%)**, **100.0% Recall@3**, **0.975 MRR**, **4.56 BitsOverRandom**, and **0 false positives**.
+Measured on Zenko's 58-tool native catalog (`zenko debug eval-tools --suite local_slm`) on a Ryzen 7 7730U CPU (Q4 GGUF via `llama.cpp`). Across the 40-domain catalog discovery audit, hybrid BM25+ / TDWA routing achieves **38/40 Top-1 (95.0%)**, **100.0% Recall@3**, **0.975 MRR**, **4.56 BitsOverRandom**, and **0 false positives**.
 
 ### Turn-1 Tool Wire Token Footprint (58 Registered Tools — Lower is Better)
 
@@ -188,7 +188,7 @@ flowchart LR
 | `zenko memory ...` / `zenko skills ...` | Search, edit, rollback, and Dream-consolidate memory and `SKILL.md` playbooks |
 | `zenko goals ...` / `zenko cron` / `zenko triggers` | 24/7 bounded Goal Loops, 0-token script cron, file watchers, and HMAC webhooks |
 | `zenko mcp` / `zenko mcp-client` / `zenko lsp` | Outbound MCP stdio server, universal MCP client, and pooled LSP diagnostics |
-| `zenko debug tool-eval --suite local_slm` | Run deterministic tool retrieval audits and live local SLM A/B benchmarks |
+| `zenko debug eval-tools --suite local_slm` | Run deterministic tool retrieval audits and live local SLM A/B benchmarks |
 | `just verify` / `just build` / `just release` | Full WebUI + workspace check + test verification, debug build, or stripped release |
 
 </details>
@@ -275,7 +275,7 @@ Zenko's WebUI, Desktop App, and TUI strictly obey a **60 / 30 / 10** color disci
 <summary><strong>Documentation, Roadmap &amp; Contributing</strong></summary>
 <br />
 
-- [`CHANGELOG.md`](./CHANGELOG.md) — Complete release history through `v0.1.367`
+- [`CHANGELOG.md`](./CHANGELOG.md) — Complete release history through `v0.1.368`
 - [`docs/DESIGN.md`](./docs/DESIGN.md) — WebUI Design System &amp; Customization Specification
 - [`docs/IMPLEMENTATION_PLAN.md`](./docs/IMPLEMENTATION_PLAN.md) — Rust Systems Architecture
 - [`docs/PRD.md`](./docs/PRD.md) — Product Requirements Document
@@ -316,7 +316,7 @@ Zenko's WebUI, Desktop App, and TUI strictly obey a **60 / 30 / 10** color disci
 </div>
 
 <!-- MARKDOWN LINKS & IMAGES -->
-[release-shield]: https://img.shields.io/badge/RELEASE-v0.1.367-ff2414?style=for-the-badge&labelColor=0d090a
+[release-shield]: https://img.shields.io/badge/RELEASE-v0.1.368-ff2414?style=for-the-badge&labelColor=0d090a
 [release-url]: ./CHANGELOG.md
 [runtime-shield]: https://img.shields.io/badge/STACK-RUST_2024_%C2%B7_ZERO_NODE-ff8c42?style=for-the-badge&labelColor=0d090a
 [quickstart-url]: #quick-start

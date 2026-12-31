@@ -30,8 +30,10 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 use zenko_core::{
     ChatRequest, DEFAULT_PROVIDER_ID, DeltaStream, LlmDelta, LlmProvider, MINIMAX_TEMP_MAX,
-    MODEL_CACHE_TTL_SECS, ModelInfo, PROVIDER_ID_OPENAI_CODEX, PROVIDER_LOCAL_STREAM_IDLE_TIMEOUT_SECS,
-    PROVIDER_LOCAL_TTFB_TIMEOUT_SECS, PROVIDER_STREAM_IDLE_TIMEOUT_SECS, PROVIDER_TTFB_TIMEOUT_SECS,
+    MODEL_CACHE_TTL_SECS, ModelInfo, PROVIDER_ID_OPENAI_CODEX,
+    PROVIDER_LOCAL_STREAM_IDLE_TIMEOUT_SECS, PROVIDER_LOCAL_TTFB_TIMEOUT_SECS,
+    PROVIDER_REASONING_STREAM_IDLE_TIMEOUT_SECS, PROVIDER_STREAM_IDLE_TIMEOUT_SECS,
+    PROVIDER_TTFB_TIMEOUT_SECS,
     ProviderDescriptor, ProviderDialect, Result, SecretVault, ZenkoError, find_provider,
 };
 
@@ -384,9 +386,13 @@ impl UnifiedLlmProvider {
             true => PROVIDER_LOCAL_TTFB_TIMEOUT_SECS,
             false => PROVIDER_TTFB_TIMEOUT_SECS,
         });
-        let stream_idle_timeout = Duration::from_secs(match is_local_endpoint {
-            true => PROVIDER_LOCAL_STREAM_IDLE_TIMEOUT_SECS,
-            false => PROVIDER_STREAM_IDLE_TIMEOUT_SECS,
+        let is_reasoning_stream = is_responses_api
+            || req.reasoning_effort.is_some()
+            || req.local_controls.thinking_budget_tokens.is_some();
+        let stream_idle_timeout = Duration::from_secs(match (is_local_endpoint, is_reasoning_stream) {
+            (true, _) => PROVIDER_LOCAL_STREAM_IDLE_TIMEOUT_SECS,
+            (false, true) => PROVIDER_REASONING_STREAM_IDLE_TIMEOUT_SECS,
+            (false, false) => PROVIDER_STREAM_IDLE_TIMEOUT_SECS,
         });
         let provider_label = desc.label;
 
