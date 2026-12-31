@@ -14,6 +14,7 @@ export type GlobalPreviewKind =
   | 'video'
   | 'audio'
   | 'model3d'
+  | 'zstudio_project'
   | 'website'
   | 'launcher'
 
@@ -326,6 +327,7 @@ export function previewKindToCategory(kind: GlobalPreviewKind): PreviewLauncherC
     image: 'media',
     video: 'media',
     audio: 'media',
+    zstudio_project: 'media',
     sheet: 'sheet',
     markdown: 'code',
     code: 'code',
@@ -357,7 +359,13 @@ export function createDemo3DPreviewItem(): GlobalPreviewItem {
   }
 }
 
-export function classifyFilePreviewKind(ext: string): GlobalPreviewKind {
+export function isZStudioProjectPath(path: string): boolean {
+  const clean = path.trim().split('?')[0].split('#')[0].toLowerCase()
+  return clean.endsWith('.zstudio.json')
+}
+
+export function classifyFilePreviewKind(ext: string, path?: string): GlobalPreviewKind {
+  if (path && isZStudioProjectPath(path)) return 'zstudio_project'
   const lower = ext.trim().toLowerCase()
   if (SHEET_EXTS.has(lower)) return 'sheet'
   if (MARKDOWN_EXTS.has(lower)) return 'markdown'
@@ -421,7 +429,7 @@ export function createFilePreviewItem(
   const filename = extra?.title ?? (baseNameFromPath(cleanPath) || 'Document')
   return {
     id: `file:${cleanPath}`,
-    kind: extra?.kind ?? classifyFilePreviewKind(ext),
+    kind: extra?.kind ?? classifyFilePreviewKind(ext, cleanPath),
     title: filename,
     path: cleanPath,
     ext,

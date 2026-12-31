@@ -9,7 +9,7 @@
 //!   without ray-edge grazing failures.
 //! - Link-Condition coplanar edge collapse strips redundant planar triangles with 0.0000 volume error.
 
-use super::cad_ops::{DVec3, PolyFace, PolyMesh};
+use super::cad_ops::{AnalyticSurface, DVec3, FaceTag, PolyFace, PolyMesh};
 use super::geometry::RawMesh;
 use super::sdf::BooleanOp3D;
 use std::collections::{BTreeMap, BTreeSet};
@@ -91,35 +91,85 @@ struct Tri64 {
     b: DVec3,
     c: DVec3,
     normal: DVec3,
+    normals: [DVec3; 3],
+    uvs: [[f64; 2]; 3],
+    tag: FaceTag,
+    source_id: u32,
+    surface: Option<AnalyticSurface>,
     aabb: Aabb64,
 }
 
 impl Tri64 {
-    fn new(a: DVec3, b: DVec3, c: DVec3) -> Option<Self> {
+    fn new_with_meta(
+        a: DVec3,
+        b: DVec3,
+        c: DVec3,
+        normals: [DVec3; 3],
+        uvs: [[f64; 2]; 3],
+        tag: FaceTag,
+        source_id: u32,
+        surface: Option<AnalyticSurface>,
+    ) -> Option<Self> {
         let cr = b.sub(a).cross(c.sub(a));
         let len = cr.length();
         if len < 1e-12 {
             return None;
         }
+        let n = cr.scale(1.0 / len);
+        let safe_n = |vn: DVec3| if vn.len_sq() > 1e-12 { vn.normalize() } else { n };
         Some(Self {
             a,
             b,
             c,
-            normal: cr.scale(1.0 / len),
+            normal: n,
+            normals: [safe_n(normals[0]), safe_n(normals[1]), safe_n(normals[2])],
+            uvs,
+            tag,
+            source_id,
+            surface,
             aabb: Aabb64::from_tri(a, b, c),
         })
     }
 
-    fn centroid(&self) -> DVec3 {
-        self.a.add(self.b).add(self.c).scale(1.0 / 3.0)
+    /// Exact incenter `(la*a + lb*b + lc*c) / (la+lb+lc)` maximizes minimum distance from all
+    /// three triangle edges, eliminating grazing winding-number flips on thin seam slivers.
+    fn incenter(&self) -> DVec3 {
+        let la = self.c.sub(self.b).length();
+        let lb = self.a.sub(self.c).length();
+        let lc = self.b.sub(self.a).length();
+        let perim = la + lb + lc;
+        if perim < 1e-12 {
+            return self.a.add(self.b).add(self.c).scale(1.0 / 3.0);
+        }
+        let inv = 1.0 / perim;
+        self.a
+            .scale(la * inv)
+            .add(self.b.scale(lb * inv))
+            .add(self.c.scale(lc * inv))
     }
 
-    fn flipped(self) -> Self {
+    fn flipped_for_subtract(self) -> Self {
+        let flipped_surf = self.surface.map(|s| match s {
+            AnalyticSurface::Plane { origin, normal } => AnalyticSurface::Plane {
+                origin,
+                normal: [-normal[0], -normal[1], -normal[2]],
+            },
+            other => other,
+        });
         Self {
             a: self.a,
             b: self.c,
             c: self.b,
             normal: self.normal.scale(-1.0),
+            normals: [
+                self.normals[0].scale(-1.0),
+                self.normals[2].scale(-1.0),
+                self.normals[1].scale(-1.0),
+            ],
+            uvs: [self.uvs[0], self.uvs[2], self.uvs[1]],
+            tag: FaceTag::Hole,
+            source_id: self.source_id,
+            surface: flipped_surf,
             aabb: self.aabb,
         }
     }
@@ -355,9 +405,10 @@ impl Bvh4 {
         self.query_overlap(&q, query_buf);
         for &ti in query_buf.iter() {
             let t = &self.tris[ti];
-            if t.normal.dot(tri_n).abs() > 0.999 {
+            // Tight ~0.25 deg coplanar tolerance prevents grazing curved facets from dropping
+            if t.normal.dot(tri_n).abs() > 1.0 - 1e-5 {
                 let plane_d = p.sub(t.a).dot(t.normal).abs();
-                if plane_d < 1e-4 && point_in_tri_3d(p, t.a, t.b, t.c, t.normal) {
+                if plane_d < 1e-5 && point_in_tri_3d(p, t.a, t.b, t.c, t.normal) {
                     return Some(t.normal);
                 }
             }
@@ -367,31 +418,225 @@ impl Bvh4 {
 }
 
 fn point_in_tri_3d(p: DVec3, a: DVec3, b: DVec3, c: DVec3, n: DVec3) -> bool {
-    let e0 = b.sub(a).cross(p.sub(a)).dot(n);
-    let e1 = c.sub(b).cross(p.sub(b)).dot(n);
-    let e2 = a.sub(c).cross(p.sub(c)).dot(n);
-    e0 >= -1e-6 && e1 >= -1e-6 && e2 >= -1e-6
+    let ab = b.sub(a);
+    let bc = c.sub(b);
+    let ca = a.sub(c);
+    let tol = 1e-5_f64;
+    let e0 = ab.cross(p.sub(a)).dot(n);
+    let e1 = bc.cross(p.sub(b)).dot(n);
+    let e2 = ca.cross(p.sub(c)).dot(n);
+    e0 >= -tol * ab.length().max(1e-6)
+        && e1 >= -tol * bc.length().max(1e-6)
+        && e2 >= -tol * ca.length().max(1e-6)
 }
 
 // ============================================================================
-// Exact Plane-Splitting Along Intersecting Triangle Pairs (Zero T-Junctions)
+// Exact Plane-Splitting & Coplanar 2D Edge-Clipping (Preserves Normals & UVs)
 // ============================================================================
 
-/// Splits triangle `tri` by the plane `(plane_pt, plane_n)` ONLY when `tri` actually straddles
-/// the plane AND its intersection segment overlaps the opponent triangle `cutter`.
-fn split_tri_by_cutter(tri: Tri64, cutter: &Tri64, out: &mut Vec<Tri64>) {
+#[derive(Clone, Copy)]
+struct PolyVert64 {
+    pos: DVec3,
+    nrm: DVec3,
+    uv: [f64; 2],
+}
+
+impl PolyVert64 {
+    fn lerp(self, o: Self, t: f64) -> Self {
+        let pos = self.pos.lerp(o.pos, t);
+        let n_raw = self.nrm.lerp(o.nrm, t);
+        let nrm = if n_raw.len_sq() > 1e-12 {
+            n_raw.normalize()
+        } else {
+            self.nrm
+        };
+        let uv = [
+            self.uv[0] + (o.uv[0] - self.uv[0]) * t,
+            self.uv[1] + (o.uv[1] - self.uv[1]) * t,
+        ];
+        Self { pos, nrm, uv }
+    }
+}
+
+/// Computes the 1D projection interval `[min_t, max_t]` where triangle `t` crosses a plane
+/// along the line direction `line_dir`. Returns `None` if the triangle does not cross the plane.
+fn tri_plane_line_interval(
+    t: &Tri64,
+    plane_pt: DVec3,
+    plane_n: DVec3,
+    line_dir: DVec3,
+) -> Option<(f64, f64)> {
     let eps = 1e-7_f64;
-    // Check if `tri` straddles `cutter`'s supporting plane
-    let da = tri.a.sub(cutter.a).dot(cutter.normal);
-    let db = tri.b.sub(cutter.a).dot(cutter.normal);
-    let dc = tri.c.sub(cutter.a).dot(cutter.normal);
+    let pts = [t.a, t.b, t.c];
+    let ds = [
+        t.a.sub(plane_pt).dot(plane_n),
+        t.b.sub(plane_pt).dot(plane_n),
+        t.c.sub(plane_pt).dot(plane_n),
+    ];
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for i in 0..3 {
+        let j = (i + 1) % 3;
+        let d0 = ds[i];
+        let d1 = ds[j];
+        if d0.abs() <= eps {
+            let proj = pts[i].dot(line_dir);
+            lo = lo.min(proj);
+            hi = hi.max(proj);
+        }
+        if (d0 > eps && d1 < -eps) || (d0 < -eps && d1 > eps) {
+            let s = d0 / (d0 - d1);
+            let ip = pts[i].lerp(pts[j], s);
+            let proj = ip.dot(line_dir);
+            lo = lo.min(proj);
+            hi = hi.max(proj);
+        }
+    }
+    if lo <= hi {
+        Some((lo, hi))
+    } else {
+        None
+    }
+}
+
+/// Clips a single triangle by an oriented plane `(plane_pt, plane_n)` interpolating normals & UVs.
+fn clip_tri_by_plane_meta(
+    tri: Tri64,
+    plane_pt: DVec3,
+    plane_n: DVec3,
+    out: &mut Vec<Tri64>,
+) {
+    let eps = 1e-7_f64;
+    let da = tri.a.sub(plane_pt).dot(plane_n);
+    let db = tri.b.sub(plane_pt).dot(plane_n);
+    let dc = tri.c.sub(plane_pt).dot(plane_n);
     let has_pos = da > eps || db > eps || dc > eps;
     let has_neg = da < -eps || db < -eps || dc < -eps;
     if !(has_pos && has_neg) {
         out.push(tri);
         return;
     }
-    // Quick converse check: does `cutter` also intersect `tri`'s supporting plane?
+
+    let verts = [
+        (
+            PolyVert64 {
+                pos: tri.a,
+                nrm: tri.normals[0],
+                uv: tri.uvs[0],
+            },
+            da,
+        ),
+        (
+            PolyVert64 {
+                pos: tri.b,
+                nrm: tri.normals[1],
+                uv: tri.uvs[1],
+            },
+            db,
+        ),
+        (
+            PolyVert64 {
+                pos: tri.c,
+                nrm: tri.normals[2],
+                uv: tri.uvs[2],
+            },
+            dc,
+        ),
+    ];
+    let mut pos_poly = Vec::<PolyVert64>::with_capacity(4);
+    let mut neg_poly = Vec::<PolyVert64>::with_capacity(4);
+
+    for i in 0..3 {
+        let (v0, d0) = verts[i];
+        let (v1, d1) = verts[(i + 1) % 3];
+        if d0 >= -eps {
+            pos_poly.push(v0);
+        }
+        if d0 <= eps {
+            neg_poly.push(v0);
+        }
+        if (d0 > eps && d1 < -eps) || (d0 < -eps && d1 > eps) {
+            let t = d0 / (d0 - d1);
+            let iv = v0.lerp(v1, t);
+            pos_poly.push(iv);
+            neg_poly.push(iv);
+        }
+    }
+
+    for poly in [&pos_poly, &neg_poly] {
+        if poly.len() >= 3 {
+            for k in 1..(poly.len() - 1) {
+                if let Some(sub) = Tri64::new_with_meta(
+                    poly[0].pos,
+                    poly[k].pos,
+                    poly[k + 1].pos,
+                    [poly[0].nrm, poly[k].nrm, poly[k + 1].nrm],
+                    [poly[0].uv, poly[k].uv, poly[k + 1].uv],
+                    tri.tag,
+                    tri.source_id,
+                    tri.surface,
+                ) {
+                    out.push(sub);
+                }
+            }
+        }
+    }
+}
+
+/// Splits triangle `tri` by `cutter` ONLY when their exact Möller intersection intervals overlap
+/// (or when strictly coplanar & overlapping in 2D, clipping by `cutter`'s 3 edge planes).
+fn split_tri_by_cutter(tri: Tri64, cutter: &Tri64, out: &mut Vec<Tri64>) {
+    if !tri.aabb.expand(1e-5).overlaps(&cutter.aabb) {
+        out.push(tri);
+        return;
+    }
+    let eps = 1e-7_f64;
+    let da = tri.a.sub(cutter.a).dot(cutter.normal);
+    let db = tri.b.sub(cutter.a).dot(cutter.normal);
+    let dc = tri.c.sub(cutter.a).dot(cutter.normal);
+
+    // Coplanar overlapping case: clip `tri` by `cutter`'s 3 perpendicular edge planes in 2D!
+    if da.abs() <= 1e-5
+        && db.abs() <= 1e-5
+        && dc.abs() <= 1e-5
+        && tri.normal.dot(cutter.normal).abs() > 1.0 - 1e-5
+    {
+        let mut cur = vec![tri];
+        let mut next = Vec::with_capacity(4);
+        let c_edges = [
+            (cutter.a, cutter.b),
+            (cutter.b, cutter.c),
+            (cutter.c, cutter.a),
+        ];
+        for (e0, e1) in c_edges {
+            let e_n = cutter.normal.cross(e1.sub(e0));
+            if e_n.len_sq() < 1e-14 {
+                continue;
+            }
+            let e_n = e_n.normalize();
+            next.clear();
+            for &frag in &cur {
+                if frag.aabb.expand(1e-5).overlaps(&cutter.aabb) {
+                    clip_tri_by_plane_meta(frag, e0, e_n, &mut next);
+                } else {
+                    next.push(frag);
+                }
+            }
+            std::mem::swap(&mut cur, &mut next);
+            if cur.len() > 32 {
+                break;
+            }
+        }
+        out.extend_from_slice(&cur);
+        return;
+    }
+
+    let has_pos = da > eps || db > eps || dc > eps;
+    let has_neg = da < -eps || db < -eps || dc < -eps;
+    if !(has_pos && has_neg) {
+        out.push(tri);
+        return;
+    }
     let ca = cutter.a.sub(tri.a).dot(tri.normal);
     let cb = cutter.b.sub(tri.a).dot(tri.normal);
     let cc = cutter.c.sub(tri.a).dot(tri.normal);
@@ -400,62 +645,23 @@ fn split_tri_by_cutter(tri: Tri64, cutter: &Tri64, out: &mut Vec<Tri64>) {
         return;
     }
 
-    // Clip `tri` into positive and negative sub-polygons across `cutter`'s plane
-    let verts = [(tri.a, da), (tri.b, db), (tri.c, dc)];
-    let mut pos_poly = Vec::<DVec3>::with_capacity(4);
-    let mut neg_poly = Vec::<DVec3>::with_capacity(4);
-    let mut seg_pts = Vec::<DVec3>::with_capacity(2);
-
-    for i in 0..3 {
-        let (p0, d0) = verts[i];
-        let (p1, d1) = verts[(i + 1) % 3];
-        if d0 >= -eps {
-            pos_poly.push(p0);
-        }
-        if d0 <= eps {
-            neg_poly.push(p0);
-        }
-        if (d0 > eps && d1 < -eps) || (d0 < -eps && d1 > eps) {
-            let t = d0 / (d0 - d1);
-            let ip = p0.lerp(p1, t);
-            pos_poly.push(ip);
-            neg_poly.push(ip);
-            seg_pts.push(ip);
-        } else if d0.abs() <= eps {
-            seg_pts.push(p0);
-        }
-    }
-
-    // Verify intersection segment actually overlaps `cutter`'s padded AABB before splitting
-    if seg_pts.len() >= 2 {
-        let sbb = Aabb64 {
-            min: DVec3::new(
-                seg_pts[0].x.min(seg_pts[1].x),
-                seg_pts[0].y.min(seg_pts[1].y),
-                seg_pts[0].z.min(seg_pts[1].z),
-            ),
-            max: DVec3::new(
-                seg_pts[0].x.max(seg_pts[1].x),
-                seg_pts[0].y.max(seg_pts[1].y),
-                seg_pts[0].z.max(seg_pts[1].z),
-            ),
-        }
-        .expand(1e-5);
-        if !sbb.overlaps(&cutter.aabb) {
+    // Exact Möller 1D interval overlap along `L = n_tri × n_cutter` rejects non-intersecting pairs
+    // immediately (prevents infinite-plane over-splitting on curved cylinders/spheres!).
+    let line_dir = tri.normal.cross(cutter.normal);
+    let line_len = line_dir.length();
+    if line_len > 1e-9 {
+        let dir = line_dir.scale(1.0 / line_len);
+        if let (Some((a0, a1)), Some((b0, b1))) = (
+            tri_plane_line_interval(&tri, cutter.a, cutter.normal, dir),
+            tri_plane_line_interval(cutter, tri.a, tri.normal, dir),
+        ) && (a1 < b0 - 1e-5 || b1 < a0 - 1e-5)
+        {
             out.push(tri);
             return;
         }
     }
 
-    for poly in [&pos_poly, &neg_poly] {
-        if poly.len() >= 3 {
-            for k in 1..(poly.len() - 1) {
-                if let Some(sub) = Tri64::new(poly[0], poly[k], poly[k + 1]) {
-                    out.push(sub);
-                }
-            }
-        }
-    }
+    clip_tri_by_plane_meta(tri, cutter.a, cutter.normal, out);
 }
 
 fn split_active_mesh_against_bvh(
@@ -502,27 +708,35 @@ fn split_active_mesh_against_bvh(
     (untouched, active_split)
 }
 
-/// BVH4-localized exact polyhedral CSG (`Union`, `Subtract`, `Intersect`) followed by
-/// zero-error Link-Condition coplanar simplification.
+/// BVH4-localized exact polyhedral CSG (`Union`, `Subtract`, `Intersect`) on `RawMesh`.
 pub fn boolean_csg_exact(a: &RawMesh, b: &RawMesh, op: BooleanOp3D) -> RawMesh {
-    if a.indices.is_empty() {
+    let pa = PolyMesh::from_raw_mesh(a);
+    let pb = PolyMesh::from_raw_mesh(b);
+    boolean_csg_exact_poly(&pa, &pb, op).to_raw_mesh(38.0)
+}
+
+/// BVH4-localized exact polyhedral CSG directly on `f64` `PolyMesh`, preserving analytic
+/// surfaces, per-corner smooth normals, UVs, operand provenance `source_id`, and `FaceTag::Hole`.
+pub fn boolean_csg_exact_poly(a: &PolyMesh, b: &PolyMesh, op: BooleanOp3D) -> PolyMesh {
+    if a.faces.is_empty() {
         return match op {
             BooleanOp3D::Union => b.clone(),
-            _ => RawMesh::default(),
+            _ => PolyMesh::default(),
         };
     }
-    if b.indices.is_empty() {
+    if b.faces.is_empty() {
         return match op {
-            BooleanOp3D::Intersect => RawMesh::default(),
+            BooleanOp3D::Intersect => PolyMesh::default(),
             _ => a.clone(),
         };
     }
 
+    let source_offset_b = a.max_source_id().saturating_add(1);
+
     // 1. Scale-normalize both meshes jointly into [-1, 1]^3 for uniform precision
     let mut lo = DVec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
     let mut hi = DVec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for v in a.vertices.iter().chain(b.vertices.iter()) {
-        let p = DVec3::from_f32(v.pos);
+    for &p in a.positions.iter().chain(b.positions.iter()) {
         lo = DVec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
         hi = DVec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
     }
@@ -532,21 +746,40 @@ pub fn boolean_csg_exact(a: &RawMesh, b: &RawMesh, op: BooleanOp3D) -> RawMesh {
     let to_norm = |p: DVec3| p.sub(center).scale(inv_scale);
     let to_world = |p: DVec3| p.scale(max_span * 0.5).add(center);
 
-    let extract_tris = |raw: &RawMesh| -> Vec<Tri64> {
-        let mut out = Vec::with_capacity(raw.indices.len());
-        for &[i0, i1, i2] in &raw.indices {
-            let p0 = to_norm(DVec3::from_f32(raw.vertices[i0 as usize].pos));
-            let p1 = to_norm(DVec3::from_f32(raw.vertices[i1 as usize].pos));
-            let p2 = to_norm(DVec3::from_f32(raw.vertices[i2 as usize].pos));
-            if let Some(t) = Tri64::new(p0, p1, p2) {
+    let extract_tris = |poly: &PolyMesh, src_delta: u32| -> Vec<Tri64> {
+        let mut out = Vec::with_capacity(poly.faces.len());
+        for (fi, f) in poly.faces.iter().enumerate() {
+            let [i0, i1, i2] = f.verts;
+            let p0 = to_norm(poly.positions[i0 as usize]);
+            let p1 = to_norm(poly.positions[i1 as usize]);
+            let p2 = to_norm(poly.positions[i2 as usize]);
+            let fn_i = poly.face_normal(fi);
+            let normals = f.corner_normals.unwrap_or([fn_i, fn_i, fn_i]);
+            let uvs = f.corner_uvs.unwrap_or_else(|| {
+                [
+                    poly.uvs.get(i0 as usize).copied().unwrap_or([0.0, 0.0]),
+                    poly.uvs.get(i1 as usize).copied().unwrap_or([0.0, 0.0]),
+                    poly.uvs.get(i2 as usize).copied().unwrap_or([0.0, 0.0]),
+                ]
+            });
+            if let Some(t) = Tri64::new_with_meta(
+                p0,
+                p1,
+                p2,
+                normals,
+                uvs,
+                f.tag,
+                f.source_id.saturating_add(src_delta),
+                f.surface,
+            ) {
                 out.push(t);
             }
         }
         out
     };
 
-    let tris_a = extract_tris(a);
-    let tris_b = extract_tris(b);
+    let tris_a = extract_tris(a, 0);
+    let tris_b = extract_tris(b, source_offset_b);
     let bvh_a = Bvh4::build(tris_a.clone());
     let bvh_b = Bvh4::build(tris_b.clone());
 
@@ -555,15 +788,19 @@ pub fn boolean_csg_exact(a: &RawMesh, b: &RawMesh, op: BooleanOp3D) -> RawMesh {
         return match op {
             BooleanOp3D::Union => {
                 let mut merged = a.clone();
-                let base_v = merged.vertices.len() as u32;
-                merged.vertices.extend_from_slice(&b.vertices);
-                for &[i0, i1, i2] in &b.indices {
-                    merged.indices.push([base_v + i0, base_v + i1, base_v + i2]);
+                let base_v = merged.positions.len() as u32;
+                merged.positions.extend_from_slice(&b.positions);
+                merged.uvs.extend_from_slice(&b.uvs);
+                for f in &b.faces {
+                    let mut nf = f.clone();
+                    nf.verts = [base_v + f.verts[0], base_v + f.verts[1], base_v + f.verts[2]];
+                    nf.source_id = nf.source_id.saturating_add(source_offset_b);
+                    merged.faces.push(nf);
                 }
                 merged
             }
             BooleanOp3D::Subtract => a.clone(),
-            BooleanOp3D::Intersect => RawMesh::default(),
+            BooleanOp3D::Intersect => PolyMesh::default(),
         };
     }
 
@@ -574,10 +811,10 @@ pub fn boolean_csg_exact(a: &RawMesh, b: &RawMesh, op: BooleanOp3D) -> RawMesh {
     let (untouched_b, active_b) = split_active_mesh_against_bvh(&tris_b, &bvh_a, keep_untouched_b);
     result_tris.extend(untouched_b);
 
-    // 3. Classify active fragments via exact solid-angle generalized winding number
+    // 3. Classify active fragments via exact solid-angle generalized winding number at incenter
     let mut query_buf = Vec::with_capacity(16);
     for tri in active_a {
-        let c = tri.centroid();
+        let c = tri.incenter();
         if let Some(opp_n) = bvh_b.coplanar_normal_at(c, tri.normal, &mut query_buf) {
             let same_dir = opp_n.dot(tri.normal) > 0.0;
             let keep = match op {
@@ -600,7 +837,7 @@ pub fn boolean_csg_exact(a: &RawMesh, b: &RawMesh, op: BooleanOp3D) -> RawMesh {
     }
 
     for tri in active_b {
-        let c = tri.centroid();
+        let c = tri.incenter();
         if bvh_a.coplanar_normal_at(c, tri.normal, &mut query_buf).is_some() {
             continue; // Coplanar ownership resolved cleanly by mesh A above
         }
@@ -613,7 +850,7 @@ pub fn boolean_csg_exact(a: &RawMesh, b: &RawMesh, op: BooleanOp3D) -> RawMesh {
             }
             BooleanOp3D::Subtract => {
                 if inside_a {
-                    result_tris.push(tri.flipped());
+                    result_tris.push(tri.flipped_for_subtract());
                 }
             }
             BooleanOp3D::Intersect => {
@@ -624,32 +861,35 @@ pub fn boolean_csg_exact(a: &RawMesh, b: &RawMesh, op: BooleanOp3D) -> RawMesh {
         }
     }
 
-    // 4. Un-normalize directly into f64 welded `PolyMesh` (no premature f32 truncation!),
-    //    seal conforming T-junctions, remove duplicate/opposite faces, and coplanar-simplify.
+    // 4. Un-normalize directly into f64 welded `PolyMesh`, seal conforming T-junctions,
+    //    remove duplicate/opposite faces, and run provenance-preserving coplanar simplification.
     let mut poly = build_welded_polymesh_from_tris64(&result_tris, to_world, max_span);
     dedup_and_cancel_faces_poly(&mut poly);
     resolve_t_junctions_poly(&mut poly, max_span);
     dedup_and_cancel_faces_poly(&mut poly);
-    let simplified = simplify_coplanar_poly(&poly);
-    simplified.to_raw_mesh(38.0)
+    simplify_coplanar_poly(&poly)
 }
 
-/// Pairwise-disjoint batch subtraction: merges non-overlapping tool meshes into ONE single
-/// BVH4-localized CSG pass instead of N sequential rebuilds.
+/// Pairwise-disjoint batch subtraction on `RawMesh`.
 pub fn boolean_batch_subtract_exact(base: &RawMesh, tools: &[RawMesh]) -> RawMesh {
+    let base_poly = PolyMesh::from_raw_mesh(base);
+    let tool_polys: Vec<PolyMesh> = tools.iter().map(PolyMesh::from_raw_mesh).collect();
+    boolean_batch_subtract_exact_poly(&base_poly, &tool_polys).to_raw_mesh(38.0)
+}
+
+/// Pairwise-disjoint batch subtraction directly in `f64` `PolyMesh` (zero `f32` intermediate loss).
+pub fn boolean_batch_subtract_exact_poly(base: &PolyMesh, tools: &[PolyMesh]) -> PolyMesh {
     if tools.is_empty() {
         return base.clone();
     }
     if tools.len() == 1 {
-        return boolean_csg_exact(base, &tools[0], BooleanOp3D::Subtract);
+        return boolean_csg_exact_poly(base, &tools[0], BooleanOp3D::Subtract);
     }
-    // Partition tools into pairwise-disjoint batches via AABB overlap checks
     let tool_aabbs: Vec<Aabb64> = tools
         .iter()
         .map(|m| {
             let mut bb = Aabb64::empty();
-            for v in &m.vertices {
-                let p = DVec3::from_f32(v.pos);
+            for &p in &m.positions {
                 bb = bb.union(Aabb64 { min: p, max: p });
             }
             bb.expand(1e-4)
@@ -674,17 +914,22 @@ pub fn boolean_batch_subtract_exact(base: &RawMesh, tools: &[RawMesh]) -> RawMes
                 used[j] = true;
             }
         }
-        let mut combined_tool = RawMesh::default();
+        let mut combined_tool = PolyMesh::default();
+        let mut next_src = 0u32;
         for bi in batch_indices {
-            let base_v = combined_tool.vertices.len() as u32;
-            combined_tool.vertices.extend_from_slice(&tools[bi].vertices);
-            for &[a, b, c] in &tools[bi].indices {
-                combined_tool
-                    .indices
-                    .push([base_v + a, base_v + b, base_v + c]);
+            let base_v = combined_tool.positions.len() as u32;
+            combined_tool.positions.extend_from_slice(&tools[bi].positions);
+            combined_tool.uvs.extend_from_slice(&tools[bi].uvs);
+            let max_local = tools[bi].max_source_id();
+            for f in &tools[bi].faces {
+                let mut nf = f.clone();
+                nf.verts = [base_v + f.verts[0], base_v + f.verts[1], base_v + f.verts[2]];
+                nf.source_id = nf.source_id.saturating_add(next_src);
+                combined_tool.faces.push(nf);
             }
+            next_src = next_src.saturating_add(max_local).saturating_add(1);
         }
-        cur = boolean_csg_exact(&cur, &combined_tool, BooleanOp3D::Subtract);
+        cur = boolean_csg_exact_poly(&cur, &combined_tool, BooleanOp3D::Subtract);
     }
     cur
 }
@@ -749,7 +994,7 @@ fn build_welded_polymesh_from_tris64<F: Fn(DVec3) -> DVec3>(
     }
 
     let mut faces = Vec::with_capacity(tris.len());
-    for ti in 0..tris.len() {
+    for (ti, tri) in tris.iter().enumerate() {
         let a = weld_map[ti * 3];
         let b = weld_map[ti * 3 + 1];
         let c = weld_map[ti * 3 + 2];
@@ -764,20 +1009,31 @@ fn build_welded_polymesh_from_tris64<F: Fn(DVec3) -> DVec3>(
             continue;
         }
         let n = cr.normalize();
-        let tag = if n.y > 0.7 {
-            super::cad_ops::FaceTag::Top
-        } else if n.y < -0.7 {
-            super::cad_ops::FaceTag::Bottom
-        } else {
-            super::cad_ops::FaceTag::Side
+        let tag = match tri.tag {
+            FaceTag::Hole | FaceTag::Bevel | FaceTag::Cap | FaceTag::ShellInner => tri.tag,
+            _ => {
+                if n.y > 0.72 {
+                    FaceTag::Top
+                } else if n.y < -0.72 {
+                    FaceTag::Bottom
+                } else {
+                    FaceTag::Side
+                }
+            }
         };
+        let surface = tri.surface.or_else(|| {
+            Some(AnalyticSurface::Plane {
+                origin: pa.to_array(),
+                normal: n.to_array(),
+            })
+        });
         faces.push(PolyFace {
             verts: [a, b, c],
             tag,
-            surface: Some(super::cad_ops::AnalyticSurface::Plane {
-                origin: pa.to_array(),
-                normal: n.to_array(),
-            }),
+            surface,
+            source_id: tri.source_id,
+            corner_normals: Some(tri.normals),
+            corner_uvs: Some(tri.uvs),
         });
     }
     PolyMesh {
@@ -928,19 +1184,61 @@ fn resolve_t_junctions_poly(poly: &mut PolyMesh, _mesh_span: f64) {
                 if !splits.is_empty() {
                     splits.sort_unstable_by(|x, y| x.0.total_cmp(&y.0));
                     splits.dedup_by(|x, y| x.1 == y.1);
+                    let edge_slot = if u == a && v == b {
+                        (0usize, 1usize, 2usize)
+                    } else if u == b && v == c {
+                        (1usize, 2usize, 0usize)
+                    } else {
+                        (2usize, 0usize, 1usize)
+                    };
+                    let lerp_n = |t: f64| -> Option<DVec3> {
+                        let cns = f.corner_normals?;
+                        let nl = cns[edge_slot.0].lerp(cns[edge_slot.1], t);
+                        Some(if nl.len_sq() > 1e-12 { nl.normalize() } else { cns[edge_slot.0] })
+                    };
+                    let lerp_uv = |t: f64| -> Option<[f64; 2]> {
+                        let cuvs = f.corner_uvs?;
+                        let u0 = cuvs[edge_slot.0];
+                        let u1 = cuvs[edge_slot.1];
+                        Some([u0[0] + (u1[0] - u0[0]) * t, u0[1] + (u1[1] - u0[1]) * t])
+                    };
                     let mut prev = u;
-                    for &(_, w) in &splits {
+                    let mut prev_t = 0.0_f64;
+                    for &(t, w) in &splits {
+                        let cn = match (lerp_n(prev_t), lerp_n(t), f.corner_normals) {
+                            (Some(n0), Some(n1), Some(cns)) => Some([n0, n1, cns[edge_slot.2]]),
+                            _ => None,
+                        };
+                        let cuv = match (lerp_uv(prev_t), lerp_uv(t), f.corner_uvs) {
+                            (Some(uv0), Some(uv1), Some(cuvs)) => Some([uv0, uv1, cuvs[edge_slot.2]]),
+                            _ => None,
+                        };
                         next_faces.push(PolyFace {
                             verts: [prev, w, opp],
                             tag: f.tag,
                             surface: f.surface,
+                            source_id: f.source_id,
+                            corner_normals: cn,
+                            corner_uvs: cuv,
                         });
                         prev = w;
+                        prev_t = t;
                     }
+                    let cn_last = match (lerp_n(prev_t), f.corner_normals) {
+                        (Some(n0), Some(cns)) => Some([n0, cns[edge_slot.1], cns[edge_slot.2]]),
+                        _ => None,
+                    };
+                    let cuv_last = match (lerp_uv(prev_t), f.corner_uvs) {
+                        (Some(uv0), Some(cuvs)) => Some([uv0, cuvs[edge_slot.1], cuvs[edge_slot.2]]),
+                        _ => None,
+                    };
                     next_faces.push(PolyFace {
                         verts: [prev, v, opp],
                         tag: f.tag,
                         surface: f.surface,
+                        source_id: f.source_id,
+                        corner_normals: cn_last,
+                        corner_uvs: cuv_last,
                     });
                     split_count += 1;
                     did_split = true;
@@ -1082,8 +1380,10 @@ pub fn simplify_coplanar_poly(mesh: &PolyMesh) -> PolyMesh {
         }
 
         for (&(u, v), adj) in &edge_faces {
-            let is_interior_flat =
-                adj.len() == 2 && face_n[adj[0]].dot(face_n[adj[1]]) >= cos_coplanar;
+            let is_interior_flat = adj.len() == 2
+                && faces[adj[0]].source_id == faces[adj[1]].source_id
+                && faces[adj[0]].tag == faces[adj[1]].tag
+                && face_n[adj[0]].dot(face_n[adj[1]]) >= cos_coplanar;
             if !is_interior_flat {
                 pinned[u as usize] = true;
                 pinned[v as usize] = true;
@@ -1191,6 +1491,9 @@ pub fn simplify_coplanar_poly(mesh: &PolyMesh) -> PolyMesh {
                 verts,
                 tag: f.tag,
                 surface: f.surface,
+                source_id: f.source_id,
+                corner_normals: f.corner_normals,
+                corner_uvs: f.corner_uvs,
             });
         }
     }

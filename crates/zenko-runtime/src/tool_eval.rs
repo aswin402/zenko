@@ -18,7 +18,8 @@ use std::sync::Arc;
 use std::time::Instant;
 use zenko_core::{
     EventRole, PermissionMode, Result, TOOL_APPLY_PATCH, TOOL_ARCH_MAP, TOOL_BATCH_TOOLS,
-    TOOL_CODE_MINIMALISM, TOOL_CODE_REFACTOR, TOOL_CODE_SEARCH, TOOL_CRON, TOOL_DESKTOP_OPEN,
+    TOOL_CODE_MINIMALISM, TOOL_CODE_REFACTOR, TOOL_CODE_SEARCH, TOOL_CRON, TOOL_DESKTOP_GUI,
+    TOOL_DESKTOP_OPEN,
     TOOL_GIT, TOOL_GLOB_FIND, TOOL_GOAL_LOOP, TOOL_HASH_EDIT, TOOL_HOST_ENV,
     TOOL_KNOWLEDGE_CATALOG, TOOL_KNOWLEDGE_GRAPH, TOOL_LSP, TOOL_MEMORY, TOOL_PROJECT_BRAIN,
     TOOL_READ_FILE, TOOL_RESEARCH_VAULT, TOOL_SCRIPT_BLOCK, TOOL_SESSION_SEARCH, TOOL_SHELL_EXEC,
@@ -107,6 +108,10 @@ const FULL_CATALOG_DISCOVERY_CASES: &[(&str, &[&str])] = &[
     ("evaluate skill friction telemetry", &[TOOL_SKILL_EVAL]),
     ("installed desktop apps host environment bookmark", &[TOOL_HOST_ENV]),
     ("launch local desktop gui app open image", &[TOOL_DESKTOP_OPEN]),
+    (
+        "desktop screenshot accessibility tree click native gui app window",
+        &[TOOL_DESKTOP_GUI],
+    ),
     ("token economy ledger cache savings", &[TOOL_TOKEN_ECONOMY]),
     ("code minimalism verbosity audit debt", &[TOOL_CODE_MINIMALISM]),
     (

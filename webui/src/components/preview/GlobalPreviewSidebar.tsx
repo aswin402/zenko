@@ -52,6 +52,7 @@ import { resolveComponentChrome } from '@/lib/chrome'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import { ZenkoModel3DViewer } from '@/components/preview/ZenkoModel3DViewer'
 import { ZenkoImageSvgInspector } from '@/components/preview/ZenkoImageSvgInspector'
+import { ZenkoProjectStudioInspector } from '@/components/preview/ZenkoProjectStudioInspector'
 import { ZenkoVideoStudioInspector } from '@/components/preview/ZenkoVideoStudioInspector'
 import { ZenkoAudioStudioInspector } from '@/components/preview/ZenkoAudioStudioInspector'
 import { Markdown } from '@/components/ui/chatcn/markdown'
@@ -1492,6 +1493,26 @@ export function GlobalPreviewSidebar({
       ) : (
         <div className="flex h-full items-center justify-center text-xs text-[var(--muted)]">
           Image source unavailable.
+        </div>
+      )
+    }
+
+    if (target.kind === 'zstudio_project') {
+      return filePath ? (
+        <ZenkoProjectStudioInspector
+          key={filePath}
+          filePath={filePath}
+          title={target.title}
+          onOpenResultPath={
+            !inlinePreview ? (hubPath) => ctx.openItem(createFilePreviewItem(hubPath)) : undefined
+          }
+          onOpenFullscreenBrowser={
+            !inlinePreview ? () => void handleOpenFullscreenInZenkoBrowser() : undefined
+          }
+        />
+      ) : (
+        <div className="flex h-full items-center justify-center text-xs text-[var(--muted)]">
+          ZStudio project path unavailable.
         </div>
       )
     }

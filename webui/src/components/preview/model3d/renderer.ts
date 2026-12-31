@@ -12,7 +12,9 @@ import {
   type DecodedEquirectHdr,
 } from './envmap'
 import {
+  computeSkinPaletteData,
   computeWorldMatrices,
+  evaluateNodeMorphWeights,
   mat3NormalFromMat4,
   mat4Identity,
   mat4Invert,
@@ -26,7 +28,9 @@ import {
 import { PBR_FRAG_SHADER, PBR_VERT_SHADER, STAGE_FRAG_SHADER, STAGE_VERT_SHADER } from './shaders'
 import {
   ENV_PRESET_MAP,
+  MAX_MORPH_TARGETS,
   SHADING_MODE_INDEX,
+  SKIN_PALETTE_TEXELS_PER_JOINT,
   TONE_MAPPER_INDEX,
   type CameraOrbitState,
   type ParsedModel3D,
@@ -43,14 +47,26 @@ interface GpuSubMesh {
   tanBuf: WebGLBuffer
   uvBuf: WebGLBuffer
   colBuf: WebGLBuffer | null
+  jointsBuf: WebGLBuffer | null
+  weightsBuf: WebGLBuffer | null
+  morphTex: WebGLTexture | null
+  morphTexWidth: number
+  morphCount: number
   idxBuf: WebGLBuffer
   wireIdxBuf: WebGLBuffer
   indexCount: number
   wireIndexCount: number
   hasVColor: boolean
+  hasSkin: boolean
   centroidLocal: Vec3
   meta: ParsedSubMesh
   subMeshIndex: number
+}
+
+interface GpuSkinPalette {
+  tex: WebGLTexture
+  jointCount: number
+  data: Float32Array
 }
 
 interface ThemeRgbTokens {
@@ -175,6 +191,8 @@ export class Model3DWebGLRenderer {
   private readonly stageBuf: WebGLBuffer
   private readonly fallbackWhiteTex: WebGLTexture
   private readonly fallbackNormalTex: WebGLTexture
+  private readonly fallbackJointTex: WebGLTexture
+  private readonly fallbackMorphTex: WebGLTexture
   private readonly envCubeCache = new Map<ViewerEnvPreset, WebGLTexture>()
   private customEnvCube: WebGLTexture | null = null
   private customEnvKeyDir: Vec3 | null = null
@@ -183,6 +201,8 @@ export class Model3DWebGLRenderer {
   private model: ParsedModel3D | null = null
   private gpuMeshes: GpuSubMesh[] = []
   private gpuTextures: WebGLTexture[] = []
+  private gpuSkins: GpuSkinPalette[] = []
+  private readonly morphWeightUniformBuf = new Float32Array(MAX_MORPH_TARGETS)
   private modelBaseMat: Float32Array = mat4Identity()
   private normFloorY = -0.75
   private normShadowHalf: [number, number] = [0.7, 0.7]
@@ -206,6 +226,8 @@ export class Model3DWebGLRenderer {
 
     const pbrUniforms = [
       'u_mvp', 'u_model', 'u_normal_mat', 'u_view',
+      'u_joint_tex', 'u_has_skin', 'u_skin_mode',
+      'u_morph_tex', 'u_morph_count', 'u_morph_tex_w', 'u_morph_weights',
       'u_base_color', 'u_alpha', 'u_roughness', 'u_metallic', 'u_emissive',
       'u_normal_scale', 'u_ao_strength', 'u_alpha_mode', 'u_alpha_cutoff', 'u_unlit',
       'u_ior', 'u_spec_intensity', 'u_spec_color', 'u_clearcoat', 'u_clearcoat_rough',
@@ -235,6 +257,8 @@ export class Model3DWebGLRenderer {
     gl.uniform1i(this.pbrLoc.u_emissive_tex, 3)
     gl.uniform1i(this.pbrLoc.u_ao_tex, 4)
     gl.uniform1i(this.pbrLoc.u_env_cube, 5)
+    gl.uniform1i(this.pbrLoc.u_joint_tex, 6)
+    gl.uniform1i(this.pbrLoc.u_morph_tex, 7)
 
     // Stage floor quad (-1..+1 XZ)
     this.stageVao = gl.createVertexArray()!
@@ -248,6 +272,26 @@ export class Model3DWebGLRenderer {
 
     this.fallbackWhiteTex = createSolidTexture(gl, [255, 255, 255, 255])
     this.fallbackNormalTex = createSolidTexture(gl, [128, 128, 255, 255])
+
+    // Fallback 6x1 RGBA32F joint texture (identity matrix + identity dual-quat)
+    this.fallbackJointTex = gl.createTexture()!
+    gl.bindTexture(gl.TEXTURE_2D, this.fallbackJointTex)
+    const idJoint = new Float32Array(SKIN_PALETTE_TEXELS_PER_JOINT * 4)
+    idJoint[0] = 1; idJoint[5] = 1; idJoint[10] = 1; idJoint[15] = 1; idJoint[19] = 1
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, SKIN_PALETTE_TEXELS_PER_JOINT, 1, 0, gl.RGBA, gl.FLOAT, idJoint)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+
+    // Fallback 1x1x1 RGBA32F morph texture array
+    this.fallbackMorphTex = gl.createTexture()!
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.fallbackMorphTex)
+    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA32F, 1, 1, 1, 0, gl.RGBA, gl.FLOAT, new Float32Array(4))
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
   }
 
   private getEnvCube(preset: ViewerEnvPreset): WebGLTexture | null {
@@ -281,12 +325,17 @@ export class Model3DWebGLRenderer {
       gl.deleteBuffer(gm.tanBuf)
       gl.deleteBuffer(gm.uvBuf)
       if (gm.colBuf) gl.deleteBuffer(gm.colBuf)
+      if (gm.jointsBuf) gl.deleteBuffer(gm.jointsBuf)
+      if (gm.weightsBuf) gl.deleteBuffer(gm.weightsBuf)
+      if (gm.morphTex) gl.deleteTexture(gm.morphTex)
       gl.deleteBuffer(gm.idxBuf)
       gl.deleteBuffer(gm.wireIdxBuf)
     }
     for (const tex of this.gpuTextures) gl.deleteTexture(tex)
+    for (const sk of this.gpuSkins) gl.deleteTexture(sk.tex)
     this.gpuMeshes = []
     this.gpuTextures = []
+    this.gpuSkins = []
   }
 
   public setModel(model: ParsedModel3D): void {
@@ -333,6 +382,30 @@ export class Model3DWebGLRenderer {
       this.gpuTextures.push(tex)
     }
 
+    // Allocate RGBA32F joint palette textures (width=6, height=jointCount) per skin
+    for (const skin of model.skins) {
+      const jointCount = Math.max(1, skin.joints.length)
+      const data = new Float32Array(jointCount * SKIN_PALETTE_TEXELS_PER_JOINT * 4)
+      const tex = gl.createTexture()!
+      gl.bindTexture(gl.TEXTURE_2D, tex)
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.RGBA32F,
+        SKIN_PALETTE_TEXELS_PER_JOINT,
+        jointCount,
+        0,
+        gl.RGBA,
+        gl.FLOAT,
+        data,
+      )
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+      this.gpuSkins.push({ tex, jointCount, data })
+    }
+
     // Upload submesh VAOs
     for (let idx = 0; idx < model.subMeshes.length; idx++) {
       const sm = model.subMeshes[idx]
@@ -360,6 +433,71 @@ export class Model3DWebGLRenderer {
         gl.vertexAttrib3f(4, 1, 1, 1)
       }
 
+      let jointsBuf: WebGLBuffer | null = null
+      let weightsBuf: WebGLBuffer | null = null
+      const hasSkin = Boolean(sm.skinIndex >= 0 && sm.skinIndex < this.gpuSkins.length && sm.joints && sm.weights)
+      if (hasSkin && sm.joints && sm.weights) {
+        jointsBuf = gl.createBuffer()!
+        gl.bindBuffer(gl.ARRAY_BUFFER, jointsBuf)
+        gl.bufferData(gl.ARRAY_BUFFER, sm.joints, gl.STATIC_DRAW)
+        gl.enableVertexAttribArray(5)
+        gl.vertexAttribPointer(5, 4, gl.UNSIGNED_SHORT, false, 0, 0)
+        weightsBuf = bindAttr(6, sm.weights, 4)
+      } else {
+        gl.disableVertexAttribArray(5)
+        gl.vertexAttrib4f(5, 0, 0, 0, 0)
+        gl.disableVertexAttribArray(6)
+        gl.vertexAttrib4f(6, 1, 0, 0, 0)
+      }
+
+      // Upload Morph Target RGBA32F TEXTURE_2D_ARRAY (slice 2*i = POS delta, 2*i+1 = NORM delta)
+      let morphTex: WebGLTexture | null = null
+      let morphTexWidth = 0
+      const morphCount = Math.min(sm.morphTargets.length, MAX_MORPH_TARGETS)
+      if (morphCount > 0) {
+        const vCount = Math.floor(sm.positions.length / 3)
+        morphTexWidth = Math.max(1, Math.min(vCount, 2048))
+        const morphTexHeight = Math.max(1, Math.ceil(vCount / morphTexWidth))
+        const depth = morphCount * 2
+        const texData = new Float32Array(morphTexWidth * morphTexHeight * depth * 4)
+        const sliceStride = morphTexWidth * morphTexHeight * 4
+        for (let m = 0; m < morphCount; m++) {
+          const mt = sm.morphTargets[m]
+          const posSlice = (m * 2) * sliceStride
+          const normSlice = (m * 2 + 1) * sliceStride
+          for (let v = 0; v < vCount; v++) {
+            const pOff = posSlice + v * 4
+            texData[pOff] = mt.positionDeltas[v * 3]
+            texData[pOff + 1] = mt.positionDeltas[v * 3 + 1]
+            texData[pOff + 2] = mt.positionDeltas[v * 3 + 2]
+            if (mt.normalDeltas) {
+              const nOff = normSlice + v * 4
+              texData[nOff] = mt.normalDeltas[v * 3]
+              texData[nOff + 1] = mt.normalDeltas[v * 3 + 1]
+              texData[nOff + 2] = mt.normalDeltas[v * 3 + 2]
+            }
+          }
+        }
+        morphTex = gl.createTexture()!
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, morphTex)
+        gl.texImage3D(
+          gl.TEXTURE_2D_ARRAY,
+          0,
+          gl.RGBA32F,
+          morphTexWidth,
+          morphTexHeight,
+          depth,
+          0,
+          gl.RGBA,
+          gl.FLOAT,
+          texData,
+        )
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+      }
+
       const idxBuf = gl.createBuffer()!
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf)
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, sm.indices, gl.STATIC_DRAW)
@@ -379,11 +517,17 @@ export class Model3DWebGLRenderer {
         tanBuf,
         uvBuf,
         colBuf,
+        jointsBuf,
+        weightsBuf,
+        morphTex,
+        morphTexWidth,
+        morphCount,
         idxBuf,
         wireIdxBuf,
         indexCount: sm.indices.length,
         wireIndexCount: wireIndices.length,
         hasVColor: Boolean(sm.colors),
+        hasSkin,
         centroidLocal: [
           (sm.boundsMin[0] + sm.boundsMax[0]) * 0.5,
           (sm.boundsMin[1] + sm.boundsMax[1]) * 0.5,
@@ -436,7 +580,29 @@ export class Model3DWebGLRenderer {
 
     const activeAnim = animIndex >= 0 && animIndex < model.animations.length ? model.animations[animIndex] : null
     const worldMats = computeWorldMatrices(model.nodes, model.rootNodes, activeAnim, animTimeSec)
+    const animMorphWeights = evaluateNodeMorphWeights(model.nodes, activeAnim, animTimeSec)
     this.lastWorldMats = worldMats
+
+    // Update GPU RGBA32F joint palette textures (LBS mat4 + Dual-Quaternion) once per frame
+    for (let sIdx = 0; sIdx < this.gpuSkins.length; sIdx++) {
+      const gpuSkin = this.gpuSkins[sIdx]
+      const skinDef = model.skins[sIdx]
+      if (!skinDef) continue
+      computeSkinPaletteData(skinDef, worldMats, gpuSkin.data)
+      gl.activeTexture(gl.TEXTURE6)
+      gl.bindTexture(gl.TEXTURE_2D, gpuSkin.tex)
+      gl.texSubImage2D(
+        gl.TEXTURE_2D,
+        0,
+        0,
+        0,
+        SKIN_PALETTE_TEXELS_PER_JOINT,
+        gpuSkin.jointCount,
+        gl.RGBA,
+        gl.FLOAT,
+        gpuSkin.data,
+      )
+    }
 
     const theme = readLiveThemeTokens()
     const envDesc = ENV_PRESET_MAP[settings.envPreset]
@@ -479,8 +645,11 @@ export class Model3DWebGLRenderer {
 
     for (const gm of this.gpuMeshes) {
       if (settings.hiddenMeshes.has(gm.subMeshIndex)) continue
+      // Per glTF 2.0 §3.7.3.2, skinned meshes use joint world matrices directly (ignoring mesh node transform)
       const nodeMat =
-        gm.meta.nodeIndex >= 0 && gm.meta.nodeIndex < worldMats.length ? worldMats[gm.meta.nodeIndex] : null
+        !gm.hasSkin && gm.meta.nodeIndex >= 0 && gm.meta.nodeIndex < worldMats.length
+          ? worldMats[gm.meta.nodeIndex]
+          : null
       const meshWorld = nodeMat ? mat4Mul(this.modelBaseMat, nodeMat) : this.modelBaseMat
       const mvp = mat4Mul(viewProj, meshWorld)
       const normalMat = mat3NormalFromMat4(meshWorld)
@@ -526,6 +695,7 @@ export class Model3DWebGLRenderer {
     gl.uniform1f(this.pbrLoc.u_exposure, settings.exposure)
     gl.uniform1i(this.pbrLoc.u_shading_mode, SHADING_MODE_INDEX[settings.shading])
     gl.uniform1i(this.pbrLoc.u_tone_mapper, TONE_MAPPER_INDEX[settings.toneMapper])
+    gl.uniform1i(this.pbrLoc.u_skin_mode, settings.skinningMode === 'dual_quat' ? 1 : 0)
     gl.uniform3fv(this.pbrLoc.u_accent, theme.accent)
 
     gl.activeTexture(gl.TEXTURE5)
@@ -550,12 +720,47 @@ export class Model3DWebGLRenderer {
       gl.uniform1i(this.pbrLoc.u_wire_pass, wirePass ? 1 : 0)
       gl.uniform1i(this.pbrLoc.u_selected, settings.selectedMeshIdx === gm.subMeshIndex ? 1 : 0)
 
+      // Bind GPU skin palette texture (slot 6)
+      gl.activeTexture(gl.TEXTURE6)
+      if (gm.hasSkin && m.skinIndex >= 0 && m.skinIndex < this.gpuSkins.length) {
+        gl.bindTexture(gl.TEXTURE_2D, this.gpuSkins[m.skinIndex].tex)
+        gl.uniform1i(this.pbrLoc.u_has_skin, 1)
+      } else {
+        gl.bindTexture(gl.TEXTURE_2D, this.fallbackJointTex)
+        gl.uniform1i(this.pbrLoc.u_has_skin, 0)
+      }
+
+      // Bind GPU morph target array texture (slot 7) & live/overridden blendshape weights
+      gl.activeTexture(gl.TEXTURE7)
+      if (gm.morphTex && gm.morphCount > 0) {
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, gm.morphTex)
+        const nodeAnimW = m.nodeIndex >= 0 ? animMorphWeights.get(m.nodeIndex) : undefined
+        for (let k = 0; k < gm.morphCount; k++) {
+          const tName = m.morphTargets[k]?.name
+          const overrideW = tName !== undefined ? settings.morphWeightOverrides[tName] : undefined
+          this.morphWeightUniformBuf[k] =
+            overrideW !== undefined
+              ? overrideW
+              : nodeAnimW && k < nodeAnimW.length
+                ? nodeAnimW[k]
+                : (m.defaultMorphWeights[k] ?? 0)
+        }
+        gl.uniform1i(this.pbrLoc.u_morph_count, gm.morphCount)
+        gl.uniform1i(this.pbrLoc.u_morph_tex_w, gm.morphTexWidth)
+        gl.uniform1fv(this.pbrLoc.u_morph_weights, this.morphWeightUniformBuf)
+      } else {
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.fallbackMorphTex)
+        gl.uniform1i(this.pbrLoc.u_morph_count, 0)
+        gl.uniform1i(this.pbrLoc.u_morph_tex_w, 0)
+      }
+
       if (!wirePass) {
-        gl.uniform3fv(this.pbrLoc.u_base_color, m.color)
+        const matOv = settings.materialOverrides[gm.subMeshIndex]
+        gl.uniform3fv(this.pbrLoc.u_base_color, matOv?.color ?? m.color)
         gl.uniform1f(this.pbrLoc.u_alpha, m.alpha)
-        gl.uniform1f(this.pbrLoc.u_roughness, m.roughness)
-        gl.uniform1f(this.pbrLoc.u_metallic, m.metallic)
-        gl.uniform3fv(this.pbrLoc.u_emissive, m.emissive)
+        gl.uniform1f(this.pbrLoc.u_roughness, matOv?.roughness ?? m.roughness)
+        gl.uniform1f(this.pbrLoc.u_metallic, matOv?.metallic ?? m.metallic)
+        gl.uniform3fv(this.pbrLoc.u_emissive, matOv?.emissive ?? m.emissive)
         gl.uniform1f(this.pbrLoc.u_normal_scale, m.normalScale)
         gl.uniform1f(this.pbrLoc.u_ao_strength, m.occlusionStrength)
         gl.uniform1i(this.pbrLoc.u_alpha_mode, m.alphaMode)
@@ -565,7 +770,7 @@ export class Model3DWebGLRenderer {
         gl.uniform1f(this.pbrLoc.u_ior, m.ior)
         gl.uniform1f(this.pbrLoc.u_spec_intensity, m.specularIntensity)
         gl.uniform3fv(this.pbrLoc.u_spec_color, m.specularColor)
-        gl.uniform1f(this.pbrLoc.u_clearcoat, m.clearcoat)
+        gl.uniform1f(this.pbrLoc.u_clearcoat, matOv?.clearcoat ?? m.clearcoat)
         gl.uniform1f(this.pbrLoc.u_clearcoat_rough, m.clearcoatRoughness)
         gl.uniform1f(this.pbrLoc.u_transmission, m.transmission)
         gl.uniform1f(this.pbrLoc.u_thickness, m.thickness)
@@ -672,6 +877,8 @@ export class Model3DWebGLRenderer {
     }
     gl.deleteTexture(this.fallbackWhiteTex)
     gl.deleteTexture(this.fallbackNormalTex)
+    gl.deleteTexture(this.fallbackJointTex)
+    gl.deleteTexture(this.fallbackMorphTex)
     gl.deleteVertexArray(this.stageVao)
     gl.deleteBuffer(this.stageBuf)
     gl.deleteProgram(this.pbrProg)

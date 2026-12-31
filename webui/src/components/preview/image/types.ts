@@ -44,13 +44,19 @@ export interface LiveDarkroomParams {
   contrast: number
   highlights: number
   shadows: number
+  whites: number
+  blacks: number
   temperature: number
+  tint: number
+  vibrance: number
   saturation: number
   clarity: number
+  dehaze: number
   preset: string
   lut_strength: number
   auto_levels: boolean
   remove_bg: boolean
+  bit_depth: 8 | 16
 }
 
 export type NumericDarkroomKey =
@@ -58,9 +64,14 @@ export type NumericDarkroomKey =
   | 'contrast'
   | 'highlights'
   | 'shadows'
+  | 'whites'
+  | 'blacks'
   | 'temperature'
+  | 'tint'
+  | 'vibrance'
   | 'saturation'
   | 'clarity'
+  | 'dehaze'
 
 export interface DarkroomSliderDescriptor {
   key: NumericDarkroomKey
@@ -76,13 +87,19 @@ export const DEFAULT_LIVE_DARKROOM_PARAMS: LiveDarkroomParams = {
   contrast: 0,
   highlights: 0,
   shadows: 0,
+  whites: 0,
+  blacks: 0,
   temperature: 0,
+  tint: 0,
+  vibrance: 0,
   saturation: 0,
   clarity: 0,
+  dehaze: 0,
   preset: '',
   lut_strength: 1,
   auto_levels: false,
   remove_bg: false,
+  bit_depth: 8,
 }
 
 export const LIVE_DARKROOM_SLIDERS: readonly DarkroomSliderDescriptor[] = [
@@ -90,9 +107,14 @@ export const LIVE_DARKROOM_SLIDERS: readonly DarkroomSliderDescriptor[] = [
   { key: 'contrast', label: 'Contrast', min: -0.8, max: 0.8, step: 0.02, format: (v) => `${Math.round(v * 100)}` },
   { key: 'highlights', label: 'Highlights', min: -1.0, max: 1.0, step: 0.05, format: (v) => `${Math.round(v * 100)}` },
   { key: 'shadows', label: 'Shadows', min: -1.0, max: 1.0, step: 0.05, format: (v) => `${Math.round(v * 100)}` },
+  { key: 'whites', label: 'Whites', min: -1.0, max: 1.0, step: 0.05, format: (v) => `${Math.round(v * 100)}` },
+  { key: 'blacks', label: 'Blacks', min: -1.0, max: 1.0, step: 0.05, format: (v) => `${Math.round(v * 100)}` },
   { key: 'temperature', label: 'Temp', min: -0.8, max: 0.8, step: 0.02, format: (v) => `${Math.round(v * 100)}` },
+  { key: 'tint', label: 'Tint', min: -0.8, max: 0.8, step: 0.02, format: (v) => `${Math.round(v * 100)}` },
+  { key: 'vibrance', label: 'Vibrance', min: -1.0, max: 1.2, step: 0.02, format: (v) => `${Math.round(v * 100)}` },
   { key: 'saturation', label: 'Saturation', min: -1.0, max: 1.0, step: 0.02, format: (v) => `${Math.round(v * 100)}` },
   { key: 'clarity', label: 'Clarity', min: -0.8, max: 0.8, step: 0.05, format: (v) => `${Math.round(v * 100)}` },
+  { key: 'dehaze', label: 'Dehaze', min: -0.8, max: 0.8, step: 0.05, format: (v) => `${Math.round(v * 100)}` },
 ]
 
 export function isDarkroomModified(p: LiveDarkroomParams): boolean {
@@ -101,13 +123,121 @@ export function isDarkroomModified(p: LiveDarkroomParams): boolean {
     Math.abs(p.contrast) > 1e-3 ||
     Math.abs(p.highlights) > 1e-3 ||
     Math.abs(p.shadows) > 1e-3 ||
+    Math.abs(p.whites) > 1e-3 ||
+    Math.abs(p.blacks) > 1e-3 ||
     Math.abs(p.temperature) > 1e-3 ||
+    Math.abs(p.tint) > 1e-3 ||
+    Math.abs(p.vibrance) > 1e-3 ||
     Math.abs(p.saturation) > 1e-3 ||
     Math.abs(p.clarity) > 1e-3 ||
+    Math.abs(p.dehaze) > 1e-3 ||
     p.preset.trim().length > 0 ||
     p.auto_levels ||
     p.remove_bg
   )
+}
+
+/** Converts live darkroom sliders into canonical ZStudio `PhotoOp[]` JSON for `.zstudio.json` persistence. */
+export function buildPhotoOpsFromDarkroom(p: LiveDarkroomParams): Record<string, unknown>[] {
+  const ops: Record<string, unknown>[] = []
+  if (p.auto_levels) {
+    ops.push({ op: 'auto_levels', clip_percent: 0.01 })
+  }
+  if (
+    Math.abs(p.exposure) > 1e-3 ||
+    Math.abs(p.contrast) > 1e-3 ||
+    Math.abs(p.saturation) > 1e-3 ||
+    Math.abs(p.vibrance) > 1e-3 ||
+    Math.abs(p.temperature) > 1e-3 ||
+    Math.abs(p.tint) > 1e-3
+  ) {
+    ops.push({
+      op: 'adjust',
+      exposure: p.exposure,
+      brightness: 0,
+      contrast: p.contrast,
+      saturation: p.saturation,
+      vibrance: p.vibrance,
+      temperature: p.temperature,
+      tint: p.tint,
+      gamma: 1,
+      hue_deg: 0,
+    })
+  }
+  if (
+    Math.abs(p.highlights) > 1e-3 ||
+    Math.abs(p.shadows) > 1e-3 ||
+    Math.abs(p.whites) > 1e-3 ||
+    Math.abs(p.blacks) > 1e-3
+  ) {
+    ops.push({
+      op: 'tone_recovery',
+      highlights: p.highlights,
+      shadows: p.shadows,
+      whites: p.whites,
+      blacks: p.blacks,
+    })
+  }
+  if (Math.abs(p.clarity) > 1e-3 || Math.abs(p.dehaze) > 1e-3) {
+    ops.push({
+      op: 'clarity_dehaze',
+      clarity: p.clarity,
+      texture: 0,
+      dehaze: p.dehaze,
+      radius: 10,
+    })
+  }
+  if (p.preset.trim().length > 0) {
+    ops.push({
+      op: 'color_grade',
+      lift: [0, 0, 0],
+      gamma: [0, 0, 0],
+      gain: [0, 0, 0],
+      preset: p.preset.trim(),
+      strength: p.lut_strength,
+    })
+  }
+  if (p.remove_bg) {
+    ops.push({ op: 'smart_cutout', mode: 'subject' })
+  }
+  return ops
+}
+
+/** Hydrates darkroom sliders deterministically from persisted `PhotoOp[]` JSON inside `.zstudio.json`. */
+export function parseDarkroomFromPhotoOps(
+  ops: readonly Record<string, unknown>[],
+  bitDepth16 = false,
+): LiveDarkroomParams {
+  const out: LiveDarkroomParams = {
+    ...DEFAULT_LIVE_DARKROOM_PARAMS,
+    bit_depth: bitDepth16 ? 16 : 8,
+  }
+  for (const item of ops) {
+    const kind = typeof item.op === 'string' ? item.op : ''
+    if (kind === 'auto_levels') out.auto_levels = true
+    else if (kind === 'smart_cutout') out.remove_bg = true
+    else if (kind === 'adjust') {
+      if (typeof item.exposure === 'number') out.exposure = item.exposure
+      if (typeof item.contrast === 'number') out.contrast = item.contrast
+      if (typeof item.saturation === 'number') out.saturation = item.saturation
+      if (typeof item.vibrance === 'number') out.vibrance = item.vibrance
+      if (typeof item.temperature === 'number') out.temperature = item.temperature
+      if (typeof item.tint === 'number') out.tint = item.tint
+    } else if (kind === 'tone_recovery') {
+      const spec = (item.spec && typeof item.spec === 'object' ? item.spec : item) as Record<string, unknown>
+      if (typeof spec.highlights === 'number') out.highlights = spec.highlights
+      if (typeof spec.shadows === 'number') out.shadows = spec.shadows
+      if (typeof spec.whites === 'number') out.whites = spec.whites
+      if (typeof spec.blacks === 'number') out.blacks = spec.blacks
+    } else if (kind === 'clarity_dehaze') {
+      if (typeof item.clarity === 'number') out.clarity = item.clarity
+      if (typeof item.dehaze === 'number') out.dehaze = item.dehaze
+    } else if (kind === 'color_grade') {
+      if (typeof item.preset === 'string') out.preset = item.preset
+      if (typeof item.strength === 'number') out.lut_strength = item.strength
+    }
+  }
+  return out
 }
 
 export interface BackdropDescriptor {

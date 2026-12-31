@@ -139,6 +139,209 @@ pub struct PolyFace {
     pub verts: [u32; 3],
     pub tag: FaceTag,
     pub surface: Option<AnalyticSurface>,
+    /// Monotonic operand provenance ID preserved across CSG and CAD ops.
+    pub source_id: u32,
+    /// Optional exact per-corner smooth/analytic unit normals (preserved across CSG splits).
+    pub corner_normals: Option<[DVec3; 3]>,
+    /// Optional per-corner UVs (preserved across CSG splits).
+    pub corner_uvs: Option<[[f64; 2]; 3]>,
+}
+
+impl PolyFace {
+    pub const fn simple(
+        verts: [u32; 3],
+        tag: FaceTag,
+        surface: Option<AnalyticSurface>,
+    ) -> Self {
+        Self {
+            verts,
+            tag,
+            surface,
+            source_id: 0,
+            corner_normals: None,
+            corner_uvs: None,
+        }
+    }
+
+    pub const fn with_source(
+        verts: [u32; 3],
+        tag: FaceTag,
+        surface: Option<AnalyticSurface>,
+        source_id: u32,
+    ) -> Self {
+        Self {
+            verts,
+            tag,
+            surface,
+            source_id,
+            corner_normals: None,
+            corner_uvs: None,
+        }
+    }
+}
+
+impl AnalyticSurface {
+    /// Evaluates the exact outward unit surface normal at `p` (optionally oriented toward `hint`).
+    pub fn normal_at(&self, p: DVec3, hint: DVec3) -> DVec3 {
+        match *self {
+            Self::Plane { normal, .. } => {
+                let n = DVec3::new(normal[0], normal[1], normal[2]).normalize();
+                if n.dot(hint) < 0.0 { n.scale(-1.0) } else { n }
+            }
+            Self::Cylinder {
+                axis_origin,
+                axis_dir,
+                ..
+            } => {
+                let o = DVec3::new(axis_origin[0], axis_origin[1], axis_origin[2]);
+                let d = DVec3::new(axis_dir[0], axis_dir[1], axis_dir[2]).normalize();
+                let rel = p.sub(o);
+                let rad = rel.sub(d.scale(rel.dot(d)));
+                let n = if rad.len_sq() > 1e-12 {
+                    rad.normalize()
+                } else {
+                    hint.normalize()
+                };
+                if n.dot(hint) < 0.0 { n.scale(-1.0) } else { n }
+            }
+            Self::Sphere { center, .. } => {
+                let c = DVec3::new(center[0], center[1], center[2]);
+                let rad = p.sub(c);
+                let n = if rad.len_sq() > 1e-12 {
+                    rad.normalize()
+                } else {
+                    hint.normalize()
+                };
+                if n.dot(hint) < 0.0 { n.scale(-1.0) } else { n }
+            }
+        }
+    }
+
+    /// Projects point `p` orthogonally onto this analytic surface.
+    pub fn project_point(&self, p: DVec3) -> DVec3 {
+        match *self {
+            Self::Plane { origin, normal } => {
+                let o = DVec3::new(origin[0], origin[1], origin[2]);
+                let n = DVec3::new(normal[0], normal[1], normal[2]).normalize();
+                p.sub(n.scale(p.sub(o).dot(n)))
+            }
+            Self::Cylinder {
+                axis_origin,
+                axis_dir,
+                radius,
+            } => {
+                let o = DVec3::new(axis_origin[0], axis_origin[1], axis_origin[2]);
+                let d = DVec3::new(axis_dir[0], axis_dir[1], axis_dir[2]).normalize();
+                let rel = p.sub(o);
+                let axial = d.scale(rel.dot(d));
+                let rad = rel.sub(axial);
+                if rad.len_sq() > 1e-12 {
+                    o.add(axial).add(rad.normalize().scale(radius))
+                } else {
+                    p
+                }
+            }
+            Self::Sphere { center, radius } => {
+                let c = DVec3::new(center[0], center[1], center[2]);
+                let rad = p.sub(c);
+                if rad.len_sq() > 1e-12 {
+                    c.add(rad.normalize().scale(radius))
+                } else {
+                    p
+                }
+            }
+        }
+    }
+
+    /// Transforms this analytic surface by a `Mat4` (returns `None` if non-uniform scale distorts
+    /// a `Cylinder` or `Sphere` away from an exact quadric).
+    pub fn transformed_by(&self, m: super::math::Mat4) -> Option<Self> {
+        let sx = m.transform_vec(Vec3::new(1.0, 0.0, 0.0)).length() as f64;
+        let sy = m.transform_vec(Vec3::new(0.0, 1.0, 0.0)).length() as f64;
+        let sz = m.transform_vec(Vec3::new(0.0, 0.0, 1.0)).length() as f64;
+        let uniform = (sx - sy).abs() <= 1e-3 * sx.max(1.0) && (sx - sz).abs() <= 1e-3 * sx.max(1.0);
+        match *self {
+            Self::Plane { origin, normal } => {
+                let o = DVec3::from_f32(m.transform_point(Vec3::new(
+                    origin[0] as f32,
+                    origin[1] as f32,
+                    origin[2] as f32,
+                )));
+                let n = transform_normal_mat4(
+                    DVec3::new(normal[0], normal[1], normal[2]),
+                    m,
+                );
+                Some(Self::Plane {
+                    origin: o.to_array(),
+                    normal: n.to_array(),
+                })
+            }
+            Self::Cylinder {
+                axis_origin,
+                axis_dir,
+                radius,
+            } => {
+                let d_raw = Vec3::new(axis_dir[0] as f32, axis_dir[1] as f32, axis_dir[2] as f32);
+                let d_tf = DVec3::from_f32(m.transform_vec(d_raw)).normalize();
+                // Check perpendicular axes scale equally so cylinder remains circular
+                let ref_v = if d_raw.y.abs() < 0.9 {
+                    Vec3::new(0.0, 1.0, 0.0)
+                } else {
+                    Vec3::new(1.0, 0.0, 0.0)
+                };
+                let u_ax = d_raw.cross(ref_v).normalize();
+                let v_ax = d_raw.cross(u_ax).normalize();
+                let su = m.transform_vec(u_ax).length() as f64;
+                let sv = m.transform_vec(v_ax).length() as f64;
+                if (su - sv).abs() > 1e-3 * su.max(1.0) {
+                    return None;
+                }
+                let o = DVec3::from_f32(m.transform_point(Vec3::new(
+                    axis_origin[0] as f32,
+                    axis_origin[1] as f32,
+                    axis_origin[2] as f32,
+                )));
+                Some(Self::Cylinder {
+                    axis_origin: o.to_array(),
+                    axis_dir: d_tf.to_array(),
+                    radius: radius * su,
+                })
+            }
+            Self::Sphere { center, radius } => {
+                if !uniform {
+                    return None;
+                }
+                let c = DVec3::from_f32(m.transform_point(Vec3::new(
+                    center[0] as f32,
+                    center[1] as f32,
+                    center[2] as f32,
+                )));
+                Some(Self::Sphere {
+                    center: c.to_array(),
+                    radius: radius * sx,
+                })
+            }
+        }
+    }
+}
+
+/// Transforms a unit surface normal by the cofactor (inverse-transpose) of `Mat4`'s upper 3×3.
+pub fn transform_normal_mat4(n: DVec3, m: super::math::Mat4) -> DVec3 {
+    let c0 = DVec3::from_f32(m.transform_vec(Vec3::new(1.0, 0.0, 0.0)));
+    let c1 = DVec3::from_f32(m.transform_vec(Vec3::new(0.0, 1.0, 0.0)));
+    let c2 = DVec3::from_f32(m.transform_vec(Vec3::new(0.0, 0.0, 1.0)));
+    // Cofactor columns of [c0 c1 c2] equal det(M) * (M^-1)^T
+    let cof0 = c1.cross(c2);
+    let cof1 = c2.cross(c0);
+    let cof2 = c0.cross(c1);
+    let det = c0.dot(cof0);
+    let sign = if det < 0.0 { -1.0 } else { 1.0 };
+    let out = cof0.scale(n.x).add(cof1.scale(n.y)).add(cof2.scale(n.z)).scale(sign);
+    if out.len_sq() > 1e-18 {
+        out.normalize()
+    } else {
+        n.normalize()
+    }
 }
 
 /// Double-precision topological solid representation supporting semantic selection, CAD edits,
@@ -219,6 +422,17 @@ impl PolyMesh {
             let pc = positions[c as usize];
             let n = pb.sub(pa).cross(pc.sub(pa)).normalize();
             let tag = classify_face_tag(n);
+            let na = DVec3::from_f32(raw.vertices[ra as usize].normal);
+            let nb = DVec3::from_f32(raw.vertices[rb as usize].normal);
+            let nc = DVec3::from_f32(raw.vertices[rc as usize].normal);
+            let corner_normals = if na.len_sq() > 1e-8 && nb.len_sq() > 1e-8 && nc.len_sq() > 1e-8 {
+                Some([na.normalize(), nb.normalize(), nc.normalize()])
+            } else {
+                None
+            };
+            let uva = raw.vertices[ra as usize].uv;
+            let uvb = raw.vertices[rb as usize].uv;
+            let uvc = raw.vertices[rc as usize].uv;
             faces.push(PolyFace {
                 verts: [a, b, c],
                 tag,
@@ -226,6 +440,13 @@ impl PolyMesh {
                     origin: pa.to_array(),
                     normal: n.to_array(),
                 }),
+                source_id: 0,
+                corner_normals,
+                corner_uvs: Some([
+                    [f64::from(uva.x), f64::from(uva.y)],
+                    [f64::from(uvb.x), f64::from(uvb.y)],
+                    [f64::from(uvc.x), f64::from(uvc.y)],
+                ]),
             });
         }
 
@@ -233,6 +454,55 @@ impl PolyMesh {
             positions,
             uvs,
             faces,
+        }
+    }
+
+    /// Transforms vertices, analytic surfaces, and corner normals in-place by `Mat4`.
+    pub fn transform_mat4(&mut self, m: super::math::Mat4) {
+        let c0 = DVec3::from_f32(m.transform_vec(Vec3::new(1.0, 0.0, 0.0)));
+        let c1 = DVec3::from_f32(m.transform_vec(Vec3::new(0.0, 1.0, 0.0)));
+        let c2 = DVec3::from_f32(m.transform_vec(Vec3::new(0.0, 0.0, 1.0)));
+        let mirrored = c0.dot(c1.cross(c2)) < 0.0;
+        for p in &mut self.positions {
+            let tp = m.transform_point(p.to_f32());
+            *p = DVec3::from_f32(tp);
+        }
+        for f in &mut self.faces {
+            if let Some(ref mut ns) = f.corner_normals {
+                for n in ns.iter_mut() {
+                    *n = transform_normal_mat4(*n, m);
+                }
+            }
+            if let Some(surf) = f.surface {
+                f.surface = surf.transformed_by(m);
+            }
+            if mirrored {
+                f.verts.swap(1, 2);
+                if let Some(ref mut ns) = f.corner_normals {
+                    ns.swap(1, 2);
+                    for n in ns.iter_mut() {
+                        *n = n.scale(-1.0);
+                    }
+                }
+                if let Some(ref mut uvs) = f.corner_uvs {
+                    uvs.swap(1, 2);
+                }
+            }
+        }
+    }
+
+    /// Returns the maximum operand `source_id` present in this mesh.
+    pub fn max_source_id(&self) -> u32 {
+        self.faces.iter().map(|f| f.source_id).max().unwrap_or(0)
+    }
+
+    /// Offsets all face `source_id` values so multiple operands remain distinguishable after CSG.
+    pub fn offset_source_ids(&mut self, delta: u32) {
+        if delta == 0 {
+            return;
+        }
+        for f in &mut self.faces {
+            f.source_id = f.source_id.saturating_add(delta);
         }
     }
 
@@ -266,15 +536,31 @@ impl PolyMesh {
         }
     }
 
-    /// Exports back into render-ready `RawMesh` with crease-angle normal splitting (`crease_deg`).
+    /// Exports back into render-ready `RawMesh` preserving analytic/corner normals and performing
+    /// provenance-aware, corner-angle-weighted crease splitting (`crease_deg`) as fallback.
     pub fn to_raw_mesh(&self, crease_deg: f64) -> RawMesh {
         let cos_thresh = crease_deg.clamp(5.0, 175.0).to_radians().cos();
         let face_normals: Vec<DVec3> = (0..self.faces.len()).map(|i| self.face_normal(i)).collect();
-        let mut v_to_faces: Vec<Vec<usize>> = vec![Vec::new(); self.positions.len()];
+        let face_angles: Vec<[f64; 3]> = self
+            .faces
+            .iter()
+            .map(|f| {
+                let p0 = self.positions[f.verts[0] as usize];
+                let p1 = self.positions[f.verts[1] as usize];
+                let p2 = self.positions[f.verts[2] as usize];
+                let angle_at = |o: DVec3, a: DVec3, b: DVec3| -> f64 {
+                    let e1 = a.sub(o).normalize();
+                    let e2 = b.sub(o).normalize();
+                    e1.dot(e2).clamp(-1.0, 1.0).acos().max(1e-4)
+                };
+                [angle_at(p0, p1, p2), angle_at(p1, p2, p0), angle_at(p2, p0, p1)]
+            })
+            .collect();
+        let mut v_to_faces: Vec<Vec<(usize, usize)>> = vec![Vec::new(); self.positions.len()];
         for (fi, f) in self.faces.iter().enumerate() {
-            for &vi in &f.verts {
+            for (k, &vi) in f.verts.iter().enumerate() {
                 if let Some(slot) = v_to_faces.get_mut(vi as usize) {
-                    slot.push(fi);
+                    slot.push((fi, k));
                 }
             }
         }
@@ -283,22 +569,42 @@ impl PolyMesh {
         for (fi, f) in self.faces.iter().enumerate() {
             let fn_i = face_normals[fi];
             let base = out.vertices.len() as u32;
-            for &vi in &f.verts {
-                let mut acc = fn_i;
-                if let Some(adj) = v_to_faces.get(vi as usize) {
-                    for &other_fi in adj {
-                        if other_fi != fi && face_normals[other_fi].dot(fn_i) >= cos_thresh {
-                            acc = acc.add(face_normals[other_fi]);
+            for (k, &vi) in f.verts.iter().enumerate() {
+                let n = if let Some(cns) = f.corner_normals {
+                    let cn = cns[k];
+                    if cn.len_sq() > 1e-12 {
+                        cn.normalize().to_f32()
+                    } else {
+                        fn_i.to_f32()
+                    }
+                } else if let Some(surf @ (AnalyticSurface::Cylinder { .. } | AnalyticSurface::Sphere { .. })) =
+                    f.surface
+                {
+                    surf.normal_at(self.positions[vi as usize], fn_i).to_f32()
+                } else {
+                    // Angle-weighted smoothing restricted to same operand `source_id` so CSG seams stay crisp
+                    let mut acc = fn_i.scale(face_angles[fi][k]);
+                    if let Some(adj) = v_to_faces.get(vi as usize) {
+                        for &(other_fi, other_k) in adj {
+                            if other_fi != fi
+                                && self.faces[other_fi].source_id == f.source_id
+                                && face_normals[other_fi].dot(fn_i) >= cos_thresh
+                            {
+                                acc = acc.add(face_normals[other_fi].scale(face_angles[other_fi][other_k]));
+                            }
                         }
                     }
-                }
-                let n = acc.normalize().to_f32();
+                    acc.normalize().to_f32()
+                };
                 let pos = self.positions[vi as usize].to_f32();
-                let uv = self
-                    .uvs
-                    .get(vi as usize)
-                    .map(|u| Vec2::new(u[0] as f32, u[1] as f32))
-                    .unwrap_or(Vec2::new(0.0, 0.0));
+                let uv = if let Some(cuvs) = f.corner_uvs {
+                    Vec2::new(cuvs[k][0] as f32, cuvs[k][1] as f32)
+                } else {
+                    self.uvs
+                        .get(vi as usize)
+                        .map(|u| Vec2::new(u[0] as f32, u[1] as f32))
+                        .unwrap_or(Vec2::new(0.0, 0.0))
+                };
                 out.vertices.push(Vertex3D { pos, normal: n, uv });
             }
             out.indices.push([base, base + 1, base + 2]);
@@ -336,6 +642,10 @@ pub enum SemanticSelector3D {
     Sharp,
     Bevel,
     Hole,
+    /// Exact operand-A vs operand-B intersection seam loops from CSG booleans.
+    CsgSeam,
+    /// Strictly the rim boundary between `FaceTag::Hole` cavity walls and outer surfaces.
+    HoleRim,
 }
 
 impl SemanticSelector3D {
@@ -351,6 +661,8 @@ impl SemanticSelector3D {
             "sharp" | "crease" => Self::Sharp,
             "bevel" => Self::Bevel,
             "hole" => Self::Hole,
+            "csg_seam" | "seam" | "intersection" | "csg" => Self::CsgSeam,
+            "hole_rim" | "bore_rim" | "cut_rim" => Self::HoleRim,
             _ => Self::All,
         }
     }
@@ -372,8 +684,8 @@ pub fn select_faces(mesh: &PolyMesh, sel: SemanticSelector3D) -> Vec<usize> {
                 mesh.face_normal(fi).y.abs() <= 0.72
             }
             SemanticSelector3D::Bevel => f.tag == FaceTag::Bevel,
-            SemanticSelector3D::Hole => f.tag == FaceTag::Hole,
-            SemanticSelector3D::Sharp => true,
+            SemanticSelector3D::Hole | SemanticSelector3D::HoleRim => f.tag == FaceTag::Hole,
+            SemanticSelector3D::Sharp | SemanticSelector3D::CsgSeam => true,
         };
         if matched {
             out.push(fi);
@@ -418,6 +730,16 @@ pub fn select_edges(mesh: &PolyMesh, sel: SemanticSelector3D) -> BTreeSet<(u32, 
             }
             SemanticSelector3D::Bevel => adj.iter().any(|&fi| mesh.faces[fi].tag == FaceTag::Bevel),
             SemanticSelector3D::Hole => adj.iter().any(|&fi| mesh.faces[fi].tag == FaceTag::Hole),
+            SemanticSelector3D::CsgSeam => {
+                adj.len() == 2
+                    && mesh.faces[adj[0]].source_id != mesh.faces[adj[1]].source_id
+                    && mesh.face_normal(adj[0]).dot(mesh.face_normal(adj[1])) < 1.0 - 1e-4
+            }
+            SemanticSelector3D::HoleRim => {
+                adj.len() == 2
+                    && (mesh.faces[adj[0]].tag == FaceTag::Hole)
+                        != (mesh.faces[adj[1]].tag == FaceTag::Hole)
+            }
         };
         if matched {
             selected.insert(edge);
@@ -452,16 +774,29 @@ impl DeformKind3D {
     }
 }
 
+/// Edge bevel profile: linear 45° `Chamfer` or $G^1$ circular rolling-ball `Fillet`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BevelProfile3D {
+    /// Automatically uses `Chamfer` for `segments == 1` and rolling-ball `Fillet` for `segments >= 2`.
+    #[default]
+    Auto,
+    Chamfer,
+    Fillet,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum MeshOp3D {
-    /// Chamfers/bevels vertices along semantically selected sharp/rim edges.
+    /// Chamfers or rolling-ball fillets vertices/loops along semantically selected edges.
     Bevel {
         #[serde(default)]
         selector: SemanticSelector3D,
         width: f32,
         #[serde(default = "default_bevel_segs")]
         segments: u8,
+        #[serde(default)]
+        profile: BevelProfile3D,
     },
     /// Hollows a closed solid into a thin-walled shell (optionally removing top cap).
     Shell {
@@ -528,17 +863,34 @@ pub fn apply_mesh_ops(raw: RawMesh, ops: &[MeshOp3D]) -> RawMesh {
     if ops.is_empty() || raw.indices.is_empty() {
         return raw;
     }
-    let mut poly = PolyMesh::from_raw_mesh(&raw);
-    let mut unwrap_after = false;
+    let poly = PolyMesh::from_raw_mesh(&raw);
+    let (poly, unwrap_after) = apply_mesh_ops_poly(poly, ops);
+    let mut out = poly.to_raw_mesh(42.0);
+    if unwrap_after {
+        super::uv_unwrap::unwrap_lscm_in_place(&mut out);
+    }
+    out
+}
 
+/// Applies `MeshOp3D` edits directly on a `PolyMesh` (zero `f32` loss, preserving analytic
+/// surfaces, operand provenance `source_id`, `FaceTag::Hole`, and corner normals across CSG).
+pub fn apply_mesh_ops_poly(mut poly: PolyMesh, ops: &[MeshOp3D]) -> (PolyMesh, bool) {
+    let mut unwrap_after = false;
     for op in ops {
         match op {
             MeshOp3D::Bevel {
                 selector,
                 width,
                 segments,
+                profile,
             } => {
-                poly = op_bevel(&poly, *selector, f64::from(*width), (*segments).clamp(1, 5));
+                poly = op_bevel_with_profile(
+                    &poly,
+                    *selector,
+                    f64::from(*width),
+                    (*segments).clamp(1, 6),
+                    *profile,
+                );
             }
             MeshOp3D::Shell {
                 thickness,
@@ -581,17 +933,448 @@ pub fn apply_mesh_ops(raw: RawMesh, ops: &[MeshOp3D]) -> RawMesh {
             }
         }
     }
-
-    let mut out = poly.to_raw_mesh(42.0);
-    if unwrap_after {
-        super::uv_unwrap::unwrap_lscm_in_place(&mut out);
-    }
-    out
+    (poly, unwrap_after)
 }
 
-// ── 1. Semantic Edge Bevel / Chamfer (Watertight Ring-Preserving Pullback) ──
+// ── 1. Semantic Edge Fillet / Chamfer (Analytic Loop Ribbon + Watertight Fallback) ──
 
 pub fn op_bevel(mesh: &PolyMesh, selector: SemanticSelector3D, width: f64, segments: u8) -> PolyMesh {
+    op_bevel_with_profile(mesh, selector, width, segments, BevelProfile3D::Auto)
+}
+
+fn slerp_unit_dvec3(a: DVec3, b: DVec3, u: f64) -> DVec3 {
+    let na = a.normalize();
+    let nb = b.normalize();
+    let dot = na.dot(nb).clamp(-1.0, 1.0);
+    if dot > 0.9995 {
+        return na.lerp(nb, u).normalize();
+    }
+    let theta = dot.acos();
+    let sin_t = theta.sin();
+    if sin_t.abs() < 1e-8 {
+        return na.lerp(nb, u).normalize();
+    }
+    let wa = ((1.0 - u) * theta).sin() / sin_t;
+    let wb = (u * theta).sin() / sin_t;
+    na.scale(wa).add(nb.scale(wb)).normalize()
+}
+
+/// Attempts exact convexity-aware rolling-ball fillet or linear chamfer ribbon surgery along
+/// closed 2-valent edge loops (e.g., CSG intersection rings, `HoleRim`, `CsgSeam`, `TopRim`).
+/// Returns `None` if selected edges have `deg != 2` junctions or non-manifold topology.
+fn try_fillet_2valent_loops(
+    mesh: &PolyMesh,
+    edges: &BTreeSet<(u32, u32)>,
+    width: f64,
+    segments: u8,
+    use_fillet: bool,
+) -> Option<PolyMesh> {
+    if edges.is_empty() || mesh.faces.is_empty() {
+        return None;
+    }
+    let mut sel_adj: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for &(u, v) in edges {
+        sel_adj.entry(u).or_default().push(v);
+        sel_adj.entry(v).or_default().push(u);
+    }
+    // Strict 2-valent closed loops only (e.g. CSG bore/union rings, cylinder rims)
+    if sel_adj.values().any(|nbs| nbs.len() != 2) {
+        return None;
+    }
+
+    // Build edge -> incident faces map and vertex -> incident faces map
+    let mut edge_faces: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
+    let mut v_faces: Vec<Vec<usize>> = vec![Vec::new(); mesh.positions.len()];
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        for k in 0..3 {
+            let a = f.verts[k];
+            let b = f.verts[(k + 1) % 3];
+            v_faces[a as usize].push(fi);
+            let key = if a < b { (a, b) } else { (b, a) };
+            edge_faces.entry(key).or_default().push(fi);
+        }
+    }
+    for &e in edges {
+        if edge_faces.get(&e).is_none_or(|adj| adj.len() != 2) {
+            return None;
+        }
+    }
+
+    // Extract ordered closed loops
+    let mut visited_v: BTreeSet<u32> = BTreeSet::new();
+    let mut loops: Vec<Vec<u32>> = Vec::new();
+    for &start in sel_adj.keys() {
+        if visited_v.contains(&start) {
+            continue;
+        }
+        let mut ring = Vec::new();
+        let mut prev = u32::MAX;
+        let mut cur = start;
+        loop {
+            if !visited_v.insert(cur) {
+                break;
+            }
+            ring.push(cur);
+            let nbs = &sel_adj[&cur];
+            let next = if nbs[0] != prev { nbs[0] } else { nbs[1] };
+            prev = cur;
+            cur = next;
+            if cur == start {
+                break;
+            }
+        }
+        if ring.len() >= 3 {
+            loops.push(ring);
+        }
+    }
+    if loops.is_empty() {
+        return None;
+    }
+
+    let strips = if use_fillet {
+        usize::from(segments.clamp(2, 6))
+    } else {
+        1usize
+    };
+    let mut positions = mesh.positions.clone();
+    let mut uvs = mesh.uvs.clone();
+    let mut faces = mesh.faces.clone();
+    let bevel_source_id = mesh.max_source_id().saturating_add(1);
+
+    // Pass 1 (read-only over original topology): compute per-ring Side-A partitions, rail vertices,
+    // and circular rolling-ball arc profiles for EVERY loop before mutating any face vertex IDs!
+    struct PlannedRing {
+        ring: Vec<u32>,
+        rail_a_ids: Vec<u32>,
+        rail_b_ids: Vec<u32>,
+        arc_vert_ids: Vec<Vec<u32>>,
+        arc_normals: Vec<Vec<DVec3>>,
+        side_a_face_sets: Vec<BTreeSet<usize>>,
+    }
+    let mut planned_rings: Vec<PlannedRing> = Vec::with_capacity(loops.len());
+
+    for ring in &loops {
+        let m = ring.len();
+        let ring_set: BTreeSet<u32> = ring.iter().copied().collect();
+        let face_has_dir = |fi: usize, u: u32, v: u32| -> bool {
+            let fv = mesh.faces[fi].verts;
+            (fv[0] == u && fv[1] == v) || (fv[1] == u && fv[2] == v) || (fv[2] == u && fv[0] == v)
+        };
+        let mut seed_a_faces: Vec<usize> = Vec::with_capacity(m);
+        for i in 0..m {
+            let u = ring[i];
+            let v = ring[(i + 1) % m];
+            let key = if u < v { (u, v) } else { (v, u) };
+            let adj = &edge_faces[&key];
+            let f_left = if face_has_dir(adj[0], u, v) {
+                adj[0]
+            } else {
+                adj[1]
+            };
+            seed_a_faces.push(f_left);
+        }
+
+        let mut rail_a_ids = vec![0u32; m];
+        let mut rail_b_ids = vec![0u32; m];
+        let mut arc_vert_ids: Vec<Vec<u32>> = vec![Vec::with_capacity(strips + 1); m];
+        let mut arc_normals: Vec<Vec<DVec3>> = vec![Vec::with_capacity(strips + 1); m];
+        let mut side_a_face_sets: Vec<BTreeSet<usize>> = Vec::with_capacity(m);
+
+        for i in 0..m {
+            let vi = ring[i];
+            let v_prev = ring[(i + m - 1) % m];
+            let v_next = ring[(i + 1) % m];
+            let inc = &v_faces[vi as usize];
+
+            let mut side_a: BTreeSet<usize> = BTreeSet::new();
+            let mut stack = vec![seed_a_faces[i]];
+            while let Some(fi) = stack.pop() {
+                if !side_a.insert(fi) {
+                    continue;
+                }
+                let fv = mesh.faces[fi].verts;
+                for k in 0..3 {
+                    let a = fv[k];
+                    let b = fv[(k + 1) % 3];
+                    if a != vi && b != vi {
+                        continue;
+                    }
+                    let other = if a == vi { b } else { a };
+                    if other == v_prev || other == v_next {
+                        continue;
+                    }
+                    let ekey = if a < b { (a, b) } else { (b, a) };
+                    if let Some(nbs) = edge_faces.get(&ekey) {
+                        for &nfi in nbs {
+                            if !side_a.contains(&nfi) {
+                                stack.push(nfi);
+                            }
+                        }
+                    }
+                }
+            }
+            let side_b: BTreeSet<usize> = inc
+                .iter()
+                .copied()
+                .filter(|fi| !side_a.contains(fi))
+                .collect();
+            if side_a.is_empty() || side_b.is_empty() {
+                return None;
+            }
+
+            let pi = mesh.positions[vi as usize];
+            let side_info = |side: &BTreeSet<usize>| -> (DVec3, DVec3, Vec<DVec3>, Option<AnalyticSurface>) {
+                let mut n_acc = DVec3::ZERO;
+                let mut dir_acc = DVec3::ZERO;
+                let mut off_ring_pts: Vec<DVec3> = Vec::new();
+                let mut analytic: Option<AnalyticSurface> = None;
+                for &fi in side {
+                    let f = &mesh.faces[fi];
+                    let fn_i = mesh.face_normal(fi);
+                    let w_area = mesh.face_area(fi).max(1e-8);
+                    let local_n = if let Some(cns) = f.corner_normals {
+                        let k = f.verts.iter().position(|&v| v == vi).unwrap_or(0);
+                        cns[k]
+                    } else if let Some(s) = f.surface {
+                        s.normal_at(pi, fn_i)
+                    } else {
+                        fn_i
+                    };
+                    n_acc = n_acc.add(local_n.scale(w_area));
+                    if analytic.is_none()
+                        && matches!(
+                            f.surface,
+                            Some(AnalyticSurface::Cylinder { .. } | AnalyticSurface::Sphere { .. })
+                        )
+                    {
+                        analytic = f.surface;
+                    }
+                    for &ov in &f.verts {
+                        if ov != vi && !ring_set.contains(&ov) {
+                            let po = mesh.positions[ov as usize];
+                            dir_acc = dir_acc.add(po.sub(pi));
+                            off_ring_pts.push(po);
+                        }
+                    }
+                }
+                if analytic.is_none()
+                    && let Some(&first_fi) = side.iter().next()
+                {
+                    analytic = mesh.faces[first_fi].surface;
+                }
+                (n_acc.normalize(), dir_acc.normalize(), off_ring_pts, analytic)
+            };
+
+            let (n_a, mean_a, off_a, surf_a) = side_info(&side_a);
+            let (n_b, mean_b, off_b, surf_b) = side_info(&side_b);
+            let tan = mesh.positions[v_next as usize]
+                .sub(mesh.positions[v_prev as usize])
+                .normalize();
+            let mut t_a = n_a.cross(tan);
+            if t_a.len_sq() < 1e-10 {
+                t_a = mean_a.sub(n_a.scale(mean_a.dot(n_a)));
+            }
+            t_a = t_a.normalize();
+            if t_a.dot(mean_a) < 0.0 {
+                t_a = t_a.scale(-1.0);
+            }
+            let mut t_b = tan.cross(n_b);
+            if t_b.len_sq() < 1e-10 {
+                t_b = mean_b.sub(n_b.scale(mean_b.dot(n_b)));
+            }
+            t_b = t_b.normalize();
+            if t_b.dot(mean_b) < 0.0 {
+                t_b = t_b.scale(-1.0);
+            }
+
+            let dir_clearance = |pts: &[DVec3], dir: DVec3| -> f64 {
+                let mut best = f64::INFINITY;
+                for &po in pts {
+                    let proj = po.sub(pi).dot(dir);
+                    if proj > 1e-3 {
+                        best = best.min(proj);
+                    }
+                }
+                if best.is_finite() { best } else { width * 3.0 }
+            };
+            let clear_a = dir_clearance(&off_a, t_a);
+            let clear_b = dir_clearance(&off_b, t_b);
+
+            let alpha = n_a.dot(n_b).clamp(-0.9999, 0.9999).acos();
+            let tan_half = (alpha * 0.5).tan().clamp(0.05, 4.0);
+            let raw_d = if use_fillet { width * tan_half } else { width };
+            let min_rail_sep = super::constants::INVARIANT_WELD_EPS * 2.5 * (strips as f64);
+            let max_safe = clear_a.min(clear_b) * 0.45;
+            let d = raw_d.min(max_safe).max(min_rail_sep);
+
+            let mut p_a = pi.add(t_a.scale(d));
+            let mut p_b = pi.add(t_b.scale(d));
+            if let Some(sa) = surf_a {
+                p_a = sa.project_point(p_a);
+            }
+            if let Some(sb) = surf_b {
+                p_b = sb.project_point(p_b);
+            }
+            let n_a_rail = surf_a.map(|s| s.normal_at(p_a, n_a)).unwrap_or(n_a);
+            let n_b_rail = surf_b.map(|s| s.normal_at(p_b, n_b)).unwrap_or(n_b);
+            let is_concave = (t_a.dot(n_b) + t_b.dot(n_a)) > 0.0;
+            let sign = if is_concave { 1.0 } else { -1.0 };
+            let r_eff = d / tan_half;
+            let center = p_a
+                .add(n_a_rail.scale(sign * r_eff))
+                .lerp(p_b.add(n_b_rail.scale(sign * r_eff)), 0.5);
+
+            let base_uv = uvs.get(vi as usize).copied().unwrap_or([0.0, 0.0]);
+            let va_id = positions.len() as u32;
+            positions.push(p_a);
+            uvs.push(base_uv);
+            let vb_id = positions.len() as u32;
+            positions.push(p_b);
+            uvs.push(base_uv);
+            rail_a_ids[i] = va_id;
+            rail_b_ids[i] = vb_id;
+
+            // Only subdivide into multiple arc strips when chord distance easily clears weld eps
+            let chord_len = p_b.sub(p_a).length();
+            let ring_strips_ok = chord_len >= super::constants::INVARIANT_WELD_EPS * 2.5 * (strips as f64);
+            let mut ring_vids = Vec::with_capacity(strips + 1);
+            let mut ring_nrms = Vec::with_capacity(strips + 1);
+            ring_vids.push(va_id);
+            ring_nrms.push(n_a_rail);
+            for k in 1..strips {
+                let u = (k as f64) / (strips as f64);
+                let nk = slerp_unit_dvec3(n_a_rail, n_b_rail, u);
+                let qk = if use_fillet && ring_strips_ok {
+                    center.add(nk.scale(-sign * r_eff))
+                } else {
+                    p_a.lerp(p_b, u)
+                };
+                let qid = positions.len() as u32;
+                positions.push(qk);
+                uvs.push(base_uv);
+                ring_vids.push(qid);
+                ring_nrms.push(nk);
+            }
+            ring_vids.push(vb_id);
+            ring_nrms.push(n_b_rail);
+            arc_vert_ids[i] = ring_vids;
+            arc_normals[i] = ring_nrms;
+            side_a_face_sets.push(side_a);
+        }
+
+        planned_rings.push(PlannedRing {
+            ring: ring.clone(),
+            rail_a_ids,
+            rail_b_ids,
+            arc_vert_ids,
+            arc_normals,
+            side_a_face_sets,
+        });
+    }
+
+    // Pass 2: rebind all incident faces and stitch watertight fillet/chamfer ribbons
+    for pr in &planned_rings {
+        let m = pr.ring.len();
+        for i in 0..m {
+            let vi = pr.ring[i];
+            let va = pr.rail_a_ids[i];
+            let vb = pr.rail_b_ids[i];
+            let side_a = &pr.side_a_face_sets[i];
+            for &fi in &v_faces[vi as usize] {
+                let is_a = side_a.contains(&fi);
+                let target = if is_a { va } else { vb };
+                let f = &mut faces[fi];
+                for (k, v) in f.verts.iter_mut().enumerate() {
+                    if *v == vi {
+                        *v = target;
+                        if let Some(ref mut cns) = f.corner_normals {
+                            cns[k] = if is_a {
+                                pr.arc_normals[i][0]
+                            } else {
+                                pr.arc_normals[i][strips]
+                            };
+                        }
+                    }
+                }
+            }
+        }
+
+        for i in 0..m {
+            let j = (i + 1) % m;
+            for k in 0..strips {
+                let a0 = pr.arc_vert_ids[i][k];
+                let a1 = pr.arc_vert_ids[j][k];
+                let b1 = pr.arc_vert_ids[j][k + 1];
+                let b0 = pr.arc_vert_ids[i][k + 1];
+                let na0 = pr.arc_normals[i][k];
+                let na1 = pr.arc_normals[j][k];
+                let nb1 = pr.arc_normals[j][k + 1];
+                let nb0 = pr.arc_normals[i][k + 1];
+                let avg_n = na0.add(na1).add(nb1).add(nb0).normalize();
+
+                // Side-A face carries directed edge `a0 -> a1`, so topologically consistent outward
+                // manifold winding across every ribbon strip is strictly `a1 -> a0 -> b0` and `a1 -> b0 -> b1`.
+                let (t1, t1_n, t2, t2_n) = (
+                    [a1, a0, b0],
+                    [na1, na0, nb0],
+                    [a1, b0, b1],
+                    [na1, nb0, nb1],
+                );
+                let chamfer_n = if use_fillet {
+                    None
+                } else {
+                    Some([avg_n, avg_n, avg_n])
+                };
+                faces.push(PolyFace {
+                    verts: t1,
+                    tag: FaceTag::Bevel,
+                    surface: None,
+                    source_id: bevel_source_id,
+                    corner_normals: Some(chamfer_n.unwrap_or(t1_n)),
+                    corner_uvs: None,
+                });
+                faces.push(PolyFace {
+                    verts: t2,
+                    tag: FaceTag::Bevel,
+                    surface: None,
+                    source_id: bevel_source_id,
+                    corner_normals: Some(chamfer_n.unwrap_or(t2_n)),
+                    corner_uvs: None,
+                });
+            }
+        }
+    }
+
+    // Strict watertight manifold verification before accepting loop surgery
+    let mut check_edges: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+    for f in &faces {
+        for &(a, b) in &[
+            (f.verts[0], f.verts[1]),
+            (f.verts[1], f.verts[2]),
+            (f.verts[2], f.verts[0]),
+        ] {
+            let key = if a < b { (a, b) } else { (b, a) };
+            *check_edges.entry(key).or_insert(0) += 1;
+        }
+    }
+    if check_edges.values().any(|&c| c != 2) {
+        return None;
+    }
+
+    Some(PolyMesh {
+        positions,
+        uvs,
+        faces,
+    })
+}
+
+pub fn op_bevel_with_profile(
+    mesh: &PolyMesh,
+    selector: SemanticSelector3D,
+    width: f64,
+    segments: u8,
+    profile: BevelProfile3D,
+) -> PolyMesh {
     let w = width.abs();
     if w < 1e-6 || mesh.faces.is_empty() {
         return mesh.clone();
@@ -601,8 +1384,20 @@ pub fn op_bevel(mesh: &PolyMesh, selector: SemanticSelector3D, width: f64, segme
         return mesh.clone();
     }
 
-    // Refine selected edges once per bevel segment via crease-aware midpoint split + radial corner
-    // pullback along inward vertex bisectors (strictly preserves watertight manifold topology!).
+    let use_fillet = match profile {
+        BevelProfile3D::Chamfer => false,
+        BevelProfile3D::Fillet => true,
+        BevelProfile3D::Auto => segments >= 2,
+    };
+
+    // Fast analytic rolling-ball fillet / linear chamfer on clean 2-valent loops (CSG seams,
+    // hole rims, cylinder rims, etc.)
+    if let Some(filleted) = try_fillet_2valent_loops(mesh, &edges, w, segments, use_fillet) {
+        return filleted;
+    }
+
+    // Fallback for multi-junction edge networks (`deg >= 3`, e.g. box corners under `All`/`Sharp`):
+    // convexity-aware watertight edge split + directional pullback.
     let mut cur = mesh.clone();
     let seg_steps = usize::from(segments.clamp(1, 4));
     let mut active_verts: BTreeSet<u32> = BTreeSet::new();
@@ -611,7 +1406,6 @@ pub fn op_bevel(mesh: &PolyMesh, selector: SemanticSelector3D, width: f64, segme
         active_verts.insert(v);
     }
 
-    // Compute smooth inward bisector displacement per selected vertex bounded by incident edge len
     let mut adj_edges: Vec<Vec<u32>> = vec![Vec::new(); cur.positions.len()];
     let mut v_normals: Vec<DVec3> = vec![DVec3::ZERO; cur.positions.len()];
     for (fi, f) in cur.faces.iter().enumerate() {
@@ -621,6 +1415,20 @@ pub fn op_bevel(mesh: &PolyMesh, selector: SemanticSelector3D, width: f64, segme
             let b = f.verts[(k + 1) % 3];
             adj_edges[a].push(b);
             v_normals[a] = v_normals[a].add(fn_a);
+        }
+    }
+    // Classify per-vertex convexity (`+1` concave pushes outward, `-1` convex pulls inward)
+    let mut v_sign: Vec<f64> = vec![-1.0; cur.positions.len()];
+    for &vi in &active_verts {
+        let idx = vi as usize;
+        if idx < v_normals.len() && !adj_edges[idx].is_empty() {
+            let n = v_normals[idx].normalize();
+            let p = cur.positions[idx];
+            let mut mean_dot = 0.0;
+            for &nb in &adj_edges[idx] {
+                mean_dot += cur.positions[nb as usize].sub(p).normalize().dot(n);
+            }
+            v_sign[idx] = if mean_dot > 0.0 { 1.0 } else { -1.0 };
         }
     }
 
@@ -699,48 +1507,49 @@ pub fn op_bevel(mesh: &PolyMesh, selector: SemanticSelector3D, width: f64, segme
             match (mab, mbc, mca) {
                 (None, None, None) => next_faces.push(f.clone()),
                 (Some(m0), None, None) => {
-                    next_faces.push(PolyFace { verts: [a, m0, c], tag: f.tag, surface: f.surface });
-                    next_faces.push(PolyFace { verts: [m0, b, c], tag: f.tag, surface: f.surface });
+                    next_faces.push(PolyFace::with_source([a, m0, c], f.tag, f.surface, f.source_id));
+                    next_faces.push(PolyFace::with_source([m0, b, c], f.tag, f.surface, f.source_id));
                 }
                 (None, Some(m1), None) => {
-                    next_faces.push(PolyFace { verts: [a, b, m1], tag: f.tag, surface: f.surface });
-                    next_faces.push(PolyFace { verts: [a, m1, c], tag: f.tag, surface: f.surface });
+                    next_faces.push(PolyFace::with_source([a, b, m1], f.tag, f.surface, f.source_id));
+                    next_faces.push(PolyFace::with_source([a, m1, c], f.tag, f.surface, f.source_id));
                 }
                 (None, None, Some(m2)) => {
-                    next_faces.push(PolyFace { verts: [a, b, m2], tag: f.tag, surface: f.surface });
-                    next_faces.push(PolyFace { verts: [m2, b, c], tag: f.tag, surface: f.surface });
+                    next_faces.push(PolyFace::with_source([a, b, m2], f.tag, f.surface, f.source_id));
+                    next_faces.push(PolyFace::with_source([m2, b, c], f.tag, f.surface, f.source_id));
                 }
                 (Some(m0), Some(m1), None) => {
-                    next_faces.push(PolyFace { verts: [m0, b, m1], tag: FaceTag::Bevel, surface: None });
-                    next_faces.push(PolyFace { verts: [a, m0, m1], tag: f.tag, surface: f.surface });
-                    next_faces.push(PolyFace { verts: [a, m1, c], tag: f.tag, surface: f.surface });
+                    next_faces.push(PolyFace::with_source([m0, b, m1], FaceTag::Bevel, None, f.source_id));
+                    next_faces.push(PolyFace::with_source([a, m0, m1], f.tag, f.surface, f.source_id));
+                    next_faces.push(PolyFace::with_source([a, m1, c], f.tag, f.surface, f.source_id));
                 }
                 (None, Some(m1), Some(m2)) => {
-                    next_faces.push(PolyFace { verts: [m2, m1, c], tag: FaceTag::Bevel, surface: None });
-                    next_faces.push(PolyFace { verts: [a, b, m1], tag: f.tag, surface: f.surface });
-                    next_faces.push(PolyFace { verts: [a, m1, m2], tag: f.tag, surface: f.surface });
+                    next_faces.push(PolyFace::with_source([m2, m1, c], FaceTag::Bevel, None, f.source_id));
+                    next_faces.push(PolyFace::with_source([a, b, m1], f.tag, f.surface, f.source_id));
+                    next_faces.push(PolyFace::with_source([a, m1, m2], f.tag, f.surface, f.source_id));
                 }
                 (Some(m0), None, Some(m2)) => {
-                    next_faces.push(PolyFace { verts: [a, m0, m2], tag: FaceTag::Bevel, surface: None });
-                    next_faces.push(PolyFace { verts: [m0, b, c], tag: f.tag, surface: f.surface });
-                    next_faces.push(PolyFace { verts: [m0, c, m2], tag: f.tag, surface: f.surface });
+                    next_faces.push(PolyFace::with_source([a, m0, m2], FaceTag::Bevel, None, f.source_id));
+                    next_faces.push(PolyFace::with_source([m0, b, c], f.tag, f.surface, f.source_id));
+                    next_faces.push(PolyFace::with_source([m0, c, m2], f.tag, f.surface, f.source_id));
                 }
                 (Some(m0), Some(m1), Some(m2)) => {
-                    next_faces.push(PolyFace { verts: [a, m0, m2], tag: FaceTag::Bevel, surface: None });
-                    next_faces.push(PolyFace { verts: [m0, b, m1], tag: FaceTag::Bevel, surface: None });
-                    next_faces.push(PolyFace { verts: [m2, m1, c], tag: FaceTag::Bevel, surface: None });
-                    next_faces.push(PolyFace { verts: [m0, m1, m2], tag: FaceTag::Bevel, surface: None });
+                    next_faces.push(PolyFace::with_source([a, m0, m2], FaceTag::Bevel, None, f.source_id));
+                    next_faces.push(PolyFace::with_source([m0, b, m1], FaceTag::Bevel, None, f.source_id));
+                    next_faces.push(PolyFace::with_source([m2, m1, c], FaceTag::Bevel, None, f.source_id));
+                    next_faces.push(PolyFace::with_source([m0, m1, m2], FaceTag::Bevel, None, f.source_id));
                 }
             }
         }
 
-        // Pull sharp corner vertices slightly inward along their smoothed normal to form the chamfer
+        // Convexity-aware vertex displacement: convex corners pull inward (-n), concave seams push outward (+n)
         let pull = w * (0.42 / (seg_steps as f64));
         for &vi in &active_verts {
             let idx = vi as usize;
             if idx < next_pos.len() && idx < v_normals.len() {
                 let n = v_normals[idx].normalize();
-                next_pos[idx] = next_pos[idx].sub(n.scale(pull));
+                let dir_sign = v_sign.get(idx).copied().unwrap_or(-1.0);
+                next_pos[idx] = next_pos[idx].add(n.scale(dir_sign * pull));
             }
         }
 
@@ -830,11 +1639,11 @@ pub fn op_solidify(mesh: &PolyMesh, thickness: f64, offset: f64) -> PolyMesh {
         let ib = b + n_verts as u32;
         let ic = c + n_verts as u32;
         if flip_outer {
-            faces.push(PolyFace { verts: [a, c, b], tag: FaceTag::ShellInner, surface: None });
-            faces.push(PolyFace { verts: [ia, ib, ic], tag: f.tag, surface: None });
+            faces.push(PolyFace::simple([a, c, b], FaceTag::ShellInner, None));
+            faces.push(PolyFace::simple([ia, ib, ic], f.tag, None));
         } else {
-            faces.push(PolyFace { verts: [a, b, c], tag: f.tag, surface: f.surface });
-            faces.push(PolyFace { verts: [ia, ic, ib], tag: FaceTag::ShellInner, surface: None });
+            faces.push(PolyFace::with_source([a, b, c], f.tag, f.surface, f.source_id));
+            faces.push(PolyFace::simple([ia, ic, ib], FaceTag::ShellInner, None));
         }
     }
 
@@ -845,11 +1654,11 @@ pub fn op_solidify(mesh: &PolyMesh, thickness: f64, offset: f64) -> PolyMesh {
             let ia = a + n_verts as u32;
             let ib = b + n_verts as u32;
             if flip_outer {
-                faces.push(PolyFace { verts: [a, b, ib], tag: FaceTag::Cap, surface: None });
-                faces.push(PolyFace { verts: [a, ib, ia], tag: FaceTag::Cap, surface: None });
+                faces.push(PolyFace::simple([a, b, ib], FaceTag::Cap, None));
+                faces.push(PolyFace::simple([a, ib, ia], FaceTag::Cap, None));
             } else {
-                faces.push(PolyFace { verts: [a, ib, b], tag: FaceTag::Cap, surface: None });
-                faces.push(PolyFace { verts: [a, ia, ib], tag: FaceTag::Cap, surface: None });
+                faces.push(PolyFace::simple([a, ib, b], FaceTag::Cap, None));
+                faces.push(PolyFace::simple([a, ia, ib], FaceTag::Cap, None));
             }
         }
     }
@@ -961,10 +1770,10 @@ pub fn op_loop_subdivide(mesh: &PolyMesh, crease_angle_deg: f64) -> PolyMesh {
         ) else {
             continue;
         };
-        next_faces.push(PolyFace { verts: [a, ab, ca], tag: f.tag, surface: None });
-        next_faces.push(PolyFace { verts: [ab, b, bc], tag: f.tag, surface: None });
-        next_faces.push(PolyFace { verts: [ca, bc, c], tag: f.tag, surface: None });
-        next_faces.push(PolyFace { verts: [ab, bc, ca], tag: f.tag, surface: None });
+        next_faces.push(PolyFace::with_source([a, ab, ca], f.tag, None, f.source_id));
+        next_faces.push(PolyFace::with_source([ab, b, bc], f.tag, None, f.source_id));
+        next_faces.push(PolyFace::with_source([ca, bc, c], f.tag, None, f.source_id));
+        next_faces.push(PolyFace::with_source([ab, bc, ca], f.tag, None, f.source_id));
     }
 
     PolyMesh {
@@ -1022,11 +1831,7 @@ pub fn op_extrude_faces(mesh: &PolyMesh, selector: SemanticSelector3D, distance:
             let na = v_copy.get(&a).copied().unwrap_or(a);
             let nb = v_copy.get(&b).copied().unwrap_or(b);
             let nc = v_copy.get(&c).copied().unwrap_or(c);
-            faces.push(PolyFace {
-                verts: [na, nb, nc],
-                tag: f.tag,
-                surface: None,
-            });
+            faces.push(PolyFace::with_source([na, nb, nc], f.tag, None, f.source_id));
         } else {
             faces.push(f.clone());
         }
@@ -1043,8 +1848,8 @@ pub fn op_extrude_faces(mesh: &PolyMesh, selector: SemanticSelector3D, distance:
         if sel_edge_counts.get(&key).copied().unwrap_or(0) == 1 {
             let na = v_copy.get(&a).copied().unwrap_or(a);
             let nb = v_copy.get(&b).copied().unwrap_or(b);
-            faces.push(PolyFace { verts: [a, b, nb], tag: wall_tag, surface: None });
-            faces.push(PolyFace { verts: [a, nb, na], tag: wall_tag, surface: None });
+            faces.push(PolyFace::simple([a, b, nb], wall_tag, None));
+            faces.push(PolyFace::simple([a, nb, na], wall_tag, None));
         }
     }
 
@@ -1110,15 +1915,16 @@ pub fn op_inset_faces(
     for (fi, f) in mesh.faces.iter().enumerate() {
         if sel_set.contains(&fi) {
             let [a, b, c] = f.verts;
-            faces.push(PolyFace {
-                verts: [
+            faces.push(PolyFace::with_source(
+                [
                     v_inset.get(&a).copied().unwrap_or(a),
                     v_inset.get(&b).copied().unwrap_or(b),
                     v_inset.get(&c).copied().unwrap_or(c),
                 ],
-                tag: f.tag,
-                surface: None,
-            });
+                f.tag,
+                None,
+                f.source_id,
+            ));
         } else {
             faces.push(f.clone());
         }
@@ -1129,8 +1935,8 @@ pub fn op_inset_faces(
         if sel_edge_counts.get(&key).copied().unwrap_or(0) == 1 {
             let na = v_inset.get(&a).copied().unwrap_or(a);
             let nb = v_inset.get(&b).copied().unwrap_or(b);
-            faces.push(PolyFace { verts: [a, b, nb], tag: FaceTag::Bevel, surface: None });
-            faces.push(PolyFace { verts: [a, nb, na], tag: FaceTag::Bevel, surface: None });
+            faces.push(PolyFace::simple([a, b, nb], FaceTag::Bevel, None));
+            faces.push(PolyFace::simple([a, nb, na], FaceTag::Bevel, None));
         }
     }
 
@@ -1455,11 +2261,7 @@ pub fn op_qem_decimate(mesh: &PolyMesh, target_ratio: f64) -> PolyMesh {
             verts[k] = new_id[rv];
         }
         if verts[0] != verts[1] && verts[1] != verts[2] && verts[2] != verts[0] {
-            out_faces.push(PolyFace {
-                verts,
-                tag: f.tag,
-                surface: None,
-            });
+            out_faces.push(PolyFace::with_source(verts, f.tag, None, f.source_id));
         }
     }
 

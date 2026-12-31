@@ -41,12 +41,15 @@ pub use cad_export::{
     write_scene_to_step,
 };
 pub use cad_ops::{
-    AnalyticSurface, DVec3, DeformKind3D, FaceTag, MeshOp3D, PolyFace, PolyMesh,
-    SemanticSelector3D, apply_mesh_ops, build_iso_thread_mesh, build_loft_mesh,
-    build_nurbs_tube_mesh, build_sweep_mesh, select_edges, select_faces,
+    AnalyticSurface, BevelProfile3D, DVec3, DeformKind3D, FaceTag, MeshOp3D, PolyFace, PolyMesh,
+    SemanticSelector3D, apply_mesh_ops, apply_mesh_ops_poly, build_iso_thread_mesh,
+    build_loft_mesh, build_nurbs_tube_mesh, build_sweep_mesh, select_edges, select_faces,
 };
 pub use constants::MAX_3D_FUSED_OUTPUTS;
-pub use csg_exact::{boolean_batch_subtract_exact, boolean_csg_exact, simplify_coplanar_poly};
+pub use csg_exact::{
+    boolean_batch_subtract_exact, boolean_batch_subtract_exact_poly, boolean_csg_exact,
+    boolean_csg_exact_poly, simplify_coplanar_poly,
+};
 pub use dsl::{CompiledDsl3D, compile_zstudio_dsl};
 pub use environment::{DfgLut, Environment3DSpec, EnvironmentPreset3D, EquirectHdr};
 pub use geometry::{SHOWCASE_PRIMITIVES, resolve_showcase_primitive};

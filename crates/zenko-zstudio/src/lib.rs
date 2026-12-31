@@ -231,8 +231,8 @@ pub use photo_ops::{
 };
 pub use project::{
     MAX_PROJECT_HISTORY, NodePatchFields, PROJECT_SCHEMA_VERSION, ProjectInspectSummary,
-    ProjectPatchOp, ProjectPatchReceipt, StudioPhotoSpec, StudioProjectFile,
-    StudioProjectPayload, apply_project_patches, inspect_project,
+    ProjectPatchOp, ProjectPatchReceipt, StudioMaterialSpec, StudioPhotoSpec, StudioProjectFile,
+    StudioProjectPayload, SubMeshMaterialOverrideSpec, apply_project_patches, inspect_project,
 };
 pub use qa_diff::{
     ExtractedPalette603010, ReferencePacingReport, ReferenceShotSegment, SafeZoneAudit,
@@ -7044,6 +7044,95 @@ LUT_3D_SIZE 2
             live_cmd.1 > 20.0 && live_cmd.1 < 90.0,
             "position:absolute top:16px should place LIVE near top of card, got y={}",
             live_cmd.1
+        );
+    }
+
+    #[test]
+    fn csg_preserves_smooth_curved_normals_and_supports_analytic_seam_fillet_and_chamfer() {
+        let theme = zenko_zcraft::constants::resolve_theme(Some("obsidian_vermilion"));
+
+        // 1. Box cut by cylinder preserves smooth radial bore normals AND fillets the CSG seam watertightly!
+        let dsl_fillet = r#"
+            part = box(3.0, 0.8, 2.0)
+              | cut(cyl(0.35, 1.4))
+              | fillet("csg_seam", r=0.05, segs=3)
+        "#;
+        let compiled = compile_zstudio_dsl(dsl_fillet, &std::collections::BTreeMap::new())
+            .expect("compile csg + fillet");
+        let scene = compiled.into_scene_spec(Scene3DSpec::default());
+        let flat = flatten_scene3d_public(&scene, 0.0, theme).expect("flatten filleted csg");
+        let inv = MeshInvariants::compute_for_world_mesh(&flat.meshes[0]);
+        assert!(
+            inv.watertight && inv.boundary_edges == 0 && inv.non_manifold_edges == 0,
+            "CSG + rolling-ball fillet on csg_seam must stay watertight: {inv:?}"
+        );
+        // Check that bore interior wall vertices retained smooth radial normals pointing inward
+        let mut bore_radial_matches = 0usize;
+        for v in &flat.meshes[0].vertices {
+            let r = v.pos.x.hypot(v.pos.z);
+            if (r - 0.35).abs() < 0.03 && v.pos.y.abs() < 0.38 {
+                let expected = engine3d::math::Vec3::new(-v.pos.x / r, 0.0, -v.pos.z / r);
+                if v.normal.dot(expected) > 0.95 {
+                    bore_radial_matches += 1;
+                }
+            }
+        }
+        let sample: Vec<_> = flat.meshes[0]
+            .vertices
+            .iter()
+            .filter(|v| (v.pos.x.hypot(v.pos.z) - 0.35).abs() < 0.08)
+            .take(8)
+            .map(|v| (v.pos, v.normal))
+            .collect();
+        assert!(
+            bore_radial_matches >= 12,
+            "curved CSG bore wall must preserve smooth analytic radial normals (matched {bore_radial_matches}, sample={sample:?})"
+        );
+
+        // 2. Chamfer on `hole_rim` also stays watertight
+        let dsl_chamfer = "part = box(3.0, 0.8, 2.0) | cut(cyl(0.35, 1.4)) | chamfer(\"hole_rim\", w=0.05)";
+        let c_ch = compile_zstudio_dsl(dsl_chamfer, &std::collections::BTreeMap::new())
+            .expect("compile csg + chamfer");
+        let flat_ch = flatten_scene3d_public(&c_ch.into_scene_spec(Scene3DSpec::default()), 0.0, theme)
+            .expect("flatten chamfered csg");
+        let inv_ch = MeshInvariants::compute_for_world_mesh(&flat_ch.meshes[0]);
+        assert!(
+            inv_ch.watertight && inv_ch.boundary_edges == 0 && inv_ch.non_manifold_edges == 0,
+            "CSG + chamfer on hole_rim must stay watertight: {inv_ch:?}"
+        );
+    }
+
+    #[test]
+    fn csg_coplanar_overlapping_union_and_curved_sphere_cut_stay_watertight() {
+        let theme = zenko_zcraft::constants::resolve_theme(Some("obsidian_vermilion"));
+
+        // 1. Coplanar overlapping boxes: 2x1x1 + 2x1x1 shifted by +1 on X => 3x1x1 (exact volume = 3.0)
+        let dsl_coplanar = "u = box(2.0, 1.0, 1.0) | union(box(2.0, 1.0, 1.0) | at(1.0, 0.0, 0.0))";
+        let compiled = compile_zstudio_dsl(dsl_coplanar, &std::collections::BTreeMap::new())
+            .expect("compile coplanar union");
+        let flat = flatten_scene3d_public(&compiled.into_scene_spec(Scene3DSpec::default()), 0.0, theme)
+            .expect("flatten coplanar union");
+        let inv = MeshInvariants::compute_for_world_mesh(&flat.meshes[0]);
+        assert!(
+            inv.watertight && inv.boundary_edges == 0 && inv.non_manifold_edges == 0,
+            "coplanar overlapping union must be watertight: {inv:?}"
+        );
+        assert!(
+            (inv.signed_volume - 3.0).abs() < 0.05,
+            "coplanar union volume should be ~3.0, got {}",
+            inv.signed_volume
+        );
+
+        // 2. Curved-vs-curved: sphere(1.0) cut by vertical cylinder(0.35, 2.6)
+        let dsl_curved = "bead = sphere(1.0) | cut(cyl(0.35, 2.6))";
+        let c_curv = compile_zstudio_dsl(dsl_curved, &std::collections::BTreeMap::new())
+            .expect("compile sphere-cyl cut");
+        let flat_curv = flatten_scene3d_public(&c_curv.into_scene_spec(Scene3DSpec::default()), 0.0, theme)
+            .expect("flatten sphere-cyl cut");
+        let inv_curv = MeshInvariants::compute_for_world_mesh(&flat_curv.meshes[0]);
+        assert!(
+            inv_curv.outward_oriented && inv_curv.signed_volume > 3.0 && inv_curv.signed_volume < 4.2,
+            "curved sphere-cyl cut should produce valid machined volume (~3.5), got {inv_curv:?}"
         );
     }
 }

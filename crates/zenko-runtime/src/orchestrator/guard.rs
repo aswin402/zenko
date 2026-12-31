@@ -181,6 +181,8 @@ pub fn classify_tool_category(tool_name: &str, arguments: &Value) -> ToolCategor
             || (tool_name == TOOL_GIT && !is_git_tool_args_mutating(arguments))
             || (tool_name == TOOL_LSP && !is_lsp_tool_args_mutating(arguments))
             || (tool_name == TOOL_ZBROWSER && !is_zbrowser_args_mutating(arguments))
+            || (tool_name == zenko_core::TOOL_DESKTOP_GUI
+                && !zenko_core::is_desktop_gui_args_mutating(arguments))
             || (tool_name == TOOL_TOKEN_ECONOMY && !is_economy_args_mutating(arguments))
             || (tool_name == TOOL_PROJECT_BRAIN && !is_brain_tool_args_mutating(arguments))
             || (tool_name == zenko_core::TOOL_KNOWLEDGE_CATALOG
@@ -629,7 +631,9 @@ impl ExecutionGuard {
                     }
                 }
             }
-            zenko_core::TOOL_DESKTOP_OPEN => self.desktop_ops_active = true,
+            zenko_core::TOOL_DESKTOP_OPEN | zenko_core::TOOL_DESKTOP_GUI => {
+                self.desktop_ops_active = true
+            }
             TOOL_RECORD_BRAINSTORM => self.brainstorm_recorded = true,
             TOOL_PLAN_UPDATE => self.plan_recorded = true,
             TOOL_SESSION_TASK => {

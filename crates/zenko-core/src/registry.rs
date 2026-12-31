@@ -28,7 +28,7 @@ use crate::{
     TOOL_AGENT_LIST, TOOL_AGENT_MESSAGE, TOOL_AGENT_WAIT, TOOL_AGENT_WORKTREE, TOOL_APPLY_PATCH,
     TOOL_ASK_CLARIFICATION, TOOL_ASK_USER, TOOL_BATCH_TOOLS, TOOL_CHAT_GREETING,
     TOOL_CODE_MINIMALISM, TOOL_CODE_REFACTOR, TOOL_CODE_SEARCH, TOOL_CONTEXT_INSPECT, TOOL_CRON,
-    TOOL_DESKTOP_OPEN, TOOL_GIT, TOOL_GLOB_FIND, TOOL_GOAL_LOOP, TOOL_HASH_EDIT, TOOL_HOST_ENV,
+    TOOL_DESKTOP_GUI, TOOL_DESKTOP_OPEN, TOOL_GIT, TOOL_GLOB_FIND, TOOL_GOAL_LOOP, TOOL_HASH_EDIT, TOOL_HOST_ENV,
     TOOL_JOB_INPUT, TOOL_JOB_STOP, TOOL_JOB_TOOL, TOOL_TASK_MANAGE, TOOL_WORKFLOW,
     TOOL_INVOKE_TOOL, TOOL_KNOWLEDGE_CATALOG, TOOL_LIST_DIR, TOOL_LSP, TOOL_MEMORY,
     TOOL_ORCHESTRATE_CONTROL,
@@ -5138,6 +5138,7 @@ pub fn is_scoped_tool_call_mutating(tool_name: &str, arguments: &serde_json::Val
         TOOL_GIT => crate::is_git_tool_args_mutating(arguments),
         TOOL_LSP => crate::is_lsp_tool_args_mutating(arguments),
         TOOL_ZBROWSER => crate::is_zbrowser_args_mutating(arguments),
+        TOOL_DESKTOP_GUI => crate::is_desktop_gui_args_mutating(arguments),
         TOOL_ZCRAFT => crate::is_zcraft_args_mutating(arguments),
         TOOL_ZSTUDIO => crate::is_zstudio_args_mutating(arguments),
         TOOL_ZDATA => crate::is_zdata_args_mutating(arguments),
@@ -5252,6 +5253,7 @@ pub fn resolve_tool_metadata(tool_name: &str) -> crate::ToolMetadata {
                 | TOOL_ZSEARCH
                 | TOOL_ZCRAWL
                 | TOOL_ZBROWSER
+                | TOOL_DESKTOP_GUI
                 | TOOL_LSP
                 | crate::TOOL_MCP_RESOURCE
                 | TOOL_DELEGATE_CODEX
@@ -5269,6 +5271,7 @@ pub fn resolve_tool_metadata(tool_name: &str) -> crate::ToolMetadata {
             | TOOL_GOAL_LOOP
             | TOOL_WORKFLOW
             | TOOL_ZBROWSER
+            | TOOL_DESKTOP_GUI
             | TOOL_ZCRAWL
             | TOOL_DELEGATE_CODEX
             | TOOL_DELEGATE_GEMINI
@@ -5435,7 +5438,7 @@ pub const TOOL_DOMAIN_POLICY_REGISTRY: &[ToolDomainPolicyDescriptor] = &[
     },
     ToolDomainPolicyDescriptor {
         domain_id: "host_env",
-        tools: &[TOOL_HOST_ENV, crate::TOOL_DESKTOP_OPEN],
+        tools: &[TOOL_HOST_ENV, crate::TOOL_DESKTOP_OPEN, TOOL_DESKTOP_GUI],
         policy: crate::HOST_ENV_ENVIRONMENT_POLICY,
     },
     ToolDomainPolicyDescriptor {

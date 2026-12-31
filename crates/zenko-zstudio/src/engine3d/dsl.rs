@@ -2440,29 +2440,59 @@ fn eval_pipe_stage(
                 resolution,
             });
         }
-        "bevel" => {
+        "bevel" | "fillet" | "chamfer" => {
+            let is_csg = matches!(obj.geometry, Some(Primitive3D::BooleanCsg { .. }));
+            let default_sel = if name == "fillet" && is_csg {
+                "csg_seam"
+            } else {
+                "sharp"
+            };
             let sel = SemanticSelector3D::parse(
                 kw.get("sel")
                     .or_else(|| kw.get("selector"))
                     .and_then(DslVal::as_str)
                     .or_else(|| pos.first().and_then(DslVal::as_str))
-                    .unwrap_or("sharp"),
+                    .unwrap_or(default_sel),
             );
             let width = kw
-                .get("w")
+                .get("r")
+                .or_else(|| kw.get("radius"))
+                .or_else(|| kw.get("w"))
                 .or_else(|| kw.get("width"))
                 .and_then(DslVal::as_f32)
                 .or_else(|| pos.first().and_then(DslVal::as_f32))
                 .or_else(|| pos.get(1).and_then(DslVal::as_f32))
                 .unwrap_or(0.06);
+            let default_segs = match name {
+                "chamfer" => 1.0,
+                "fillet" => 4.0,
+                _ => 2.0,
+            };
             let segments = kw
                 .get("segs")
                 .or_else(|| kw.get("segments"))
                 .and_then(DslVal::as_f32)
                 .or_else(|| pos.get(2).and_then(DslVal::as_f32))
-                .unwrap_or(2.0)
-                .clamp(1.0, 5.0) as u8;
-            push_mesh_op(&mut obj, MeshOp3D::Bevel { selector: sel, width, segments });
+                .unwrap_or(default_segs)
+                .clamp(1.0, 6.0) as u8;
+            let profile = match name {
+                "chamfer" => super::cad_ops::BevelProfile3D::Chamfer,
+                "fillet" => super::cad_ops::BevelProfile3D::Fillet,
+                _ => match kw.get("profile").and_then(DslVal::as_str) {
+                    Some("chamfer") => super::cad_ops::BevelProfile3D::Chamfer,
+                    Some("fillet") => super::cad_ops::BevelProfile3D::Fillet,
+                    _ => super::cad_ops::BevelProfile3D::Auto,
+                },
+            };
+            push_mesh_op(
+                &mut obj,
+                MeshOp3D::Bevel {
+                    selector: sel,
+                    width,
+                    segments,
+                    profile,
+                },
+            );
         }
         "shell" => {
             let thickness = arg_f32(pos, kw, 0, "t", arg_f32(pos, kw, 0, "thickness", 0.08));

@@ -13,12 +13,15 @@ import {
 } from './math'
 import {
   createDefaultSubMeshMaterial,
+  MAX_MORPH_TARGETS,
   type AlphaModeInt,
   type ParsedGlbAnimChannel,
   type ParsedGlbAnimation,
   type ParsedGlbNode,
+  type ParsedGlbSkin,
   type ParsedGlbTexture,
   type ParsedModel3D,
+  type ParsedMorphTarget,
   type ParsedSubMesh,
   type Quat,
   type Vec3,
@@ -96,17 +99,29 @@ function finalizeModelStats(
   rootNodes: number[],
   animations: ParsedGlbAnimation[],
   formatLabel: string,
+  skins: ParsedGlbSkin[] = [],
 ): ParsedModel3D {
   const worldMats = computeWorldMatrices(nodes, rootNodes, null, 0)
   const min: Vec3 = [Infinity, Infinity, Infinity]
   const max: Vec3 = [-Infinity, -Infinity, -Infinity]
   let triCount = 0
   let vertCount = 0
+  const morphNameSet = new Set<string>()
+  const morphTargetNames: string[] = []
 
   for (const sm of subMeshes) {
     triCount += Math.floor(sm.indices.length / 3)
     vertCount += Math.floor(sm.positions.length / 3)
-    const wm = sm.nodeIndex >= 0 && sm.nodeIndex < worldMats.length ? worldMats[sm.nodeIndex] : null
+    for (const mt of sm.morphTargets) {
+      if (!morphNameSet.has(mt.name)) {
+        morphNameSet.add(mt.name)
+        morphTargetNames.push(mt.name)
+      }
+    }
+    const wm =
+      sm.skinIndex < 0 && sm.nodeIndex >= 0 && sm.nodeIndex < worldMats.length
+        ? worldMats[sm.nodeIndex]
+        : null
     // Transform all 8 corners of the local AABB to compute accurate world bounds quickly
     const xs = [sm.boundsMin[0], sm.boundsMax[0]]
     const ys = [sm.boundsMin[1], sm.boundsMax[1]]
@@ -131,14 +146,22 @@ function finalizeModelStats(
     max[0] = 0.5; max[1] = 0.5; max[2] = 0.5
   }
 
+  const uniqueJoints = new Set<number>()
+  for (const skin of skins) {
+    for (const j of skin.joints) uniqueJoints.add(j)
+  }
+
   return {
     subMeshes,
     textures,
     nodes,
     rootNodes,
+    skins,
     animations,
     triCount,
     vertCount,
+    totalBoneCount: uniqueJoints.size,
+    morphTargetNames,
     boundsMin: min,
     boundsMax: max,
     dimensions: [max[0] - min[0], max[1] - min[1], max[2] - min[2]],
@@ -192,6 +215,18 @@ async function resolveGltfResourceBytes(uri: string, baseUrl?: string): Promise<
   }
 }
 
+function readComponentScalar(dv: DataView, off: number, compType: number, normalized: boolean): number {
+  switch (compType) {
+    case 5126: return dv.getFloat32(off, true)
+    case 5121: return normalized ? dv.getUint8(off) / 255 : dv.getUint8(off)
+    case 5123: return normalized ? dv.getUint16(off, true) / 65535 : dv.getUint16(off, true)
+    case 5120: return normalized ? Math.max(-1, dv.getInt8(off) / 127) : dv.getInt8(off)
+    case 5122: return normalized ? Math.max(-1, dv.getInt16(off, true) / 32767) : dv.getInt16(off, true)
+    case 5125: return dv.getUint32(off, true)
+    default: return 0
+  }
+}
+
 function readGltfAccessorFloat(
   accessors: Record<string, unknown>[],
   bufferViews: Record<string, number>[],
@@ -199,39 +234,112 @@ function readGltfAccessorFloat(
   idx: number,
 ): Float32Array | null {
   const acc = accessors[idx]
-  if (!acc || typeof acc.bufferView !== 'number') return null
-  const bv = bufferViews[acc.bufferView]
-  if (!bv) return null
-  const bufIdx = typeof bv.buffer === 'number' ? bv.buffer : 0
-  const binChunk = buffers[bufIdx]
-  if (!binChunk) return null
+  if (!acc) return null
 
   const compType = Number(acc.componentType ?? 5126)
   const compSize = COMPONENT_BYTE_SIZES[compType] ?? 4
   const count = Number(acc.count ?? 0)
   const numComps = ACCESSOR_TYPE_COUNTS[String(acc.type ?? 'SCALAR')] ?? 1
   const normalized = Boolean(acc.normalized)
+  if (count <= 0) return null
+
+  const out = new Float32Array(count * numComps)
+  const hasBaseView = typeof acc.bufferView === 'number'
+  if (hasBaseView) {
+    const bv = bufferViews[acc.bufferView as number]
+    const binChunk = bv ? buffers[typeof bv.buffer === 'number' ? bv.buffer : 0] : null
+    if (!bv || !binChunk) return null
+    const baseOffset = (bv.byteOffset ?? 0) + Number(acc.byteOffset ?? 0)
+    const stride = bv.byteStride && bv.byteStride > 0 ? bv.byteStride : compSize * numComps
+    const dv = new DataView(binChunk.buffer, binChunk.byteOffset, binChunk.byteLength)
+    for (let i = 0; i < count; i++) {
+      const elemStart = baseOffset + i * stride
+      for (let c = 0; c < numComps; c++) {
+        const off = elemStart + c * compSize
+        if (off + compSize > dv.byteLength) break
+        out[i * numComps + c] = readComponentScalar(dv, off, compType, normalized)
+      }
+    }
+  }
+
+  // glTF 2.0 sparse accessor support (common for morph target deltas)
+  const sparse = acc.sparse as
+    | {
+        count?: number
+        indices?: { bufferView?: number; byteOffset?: number; componentType?: number }
+        values?: { bufferView?: number; byteOffset?: number }
+      }
+    | undefined
+  if (sparse && typeof sparse.count === 'number' && sparse.count > 0 && sparse.indices && sparse.values) {
+    const idxBv =
+      typeof sparse.indices.bufferView === 'number' ? bufferViews[sparse.indices.bufferView] : undefined
+    const valBv =
+      typeof sparse.values.bufferView === 'number' ? bufferViews[sparse.values.bufferView] : undefined
+    const idxBuf = idxBv ? buffers[typeof idxBv.buffer === 'number' ? idxBv.buffer : 0] : undefined
+    const valBuf = valBv ? buffers[typeof valBv.buffer === 'number' ? valBv.buffer : 0] : undefined
+    if (idxBv && valBv && idxBuf && valBuf) {
+      const idxCompType = Number(sparse.indices.componentType ?? 5123)
+      const idxCompSize = COMPONENT_BYTE_SIZES[idxCompType] ?? 2
+      const idxOffBase = (idxBv.byteOffset ?? 0) + Number(sparse.indices.byteOffset ?? 0)
+      const valOffBase = (valBv.byteOffset ?? 0) + Number(sparse.values.byteOffset ?? 0)
+      const idxDv = new DataView(idxBuf.buffer, idxBuf.byteOffset, idxBuf.byteLength)
+      const valDv = new DataView(valBuf.buffer, valBuf.byteOffset, valBuf.byteLength)
+      for (let s = 0; s < sparse.count; s++) {
+        const io = idxOffBase + s * idxCompSize
+        if (io + idxCompSize > idxDv.byteLength) break
+        const targetIndex =
+          idxCompType === 5125
+            ? idxDv.getUint32(io, true)
+            : idxCompType === 5123
+              ? idxDv.getUint16(io, true)
+              : idxDv.getUint8(io)
+        if (targetIndex >= count) continue
+        const vo = valOffBase + s * compSize * numComps
+        for (let c = 0; c < numComps; c++) {
+          const co = vo + c * compSize
+          if (co + compSize > valDv.byteLength) break
+          out[targetIndex * numComps + c] = readComponentScalar(valDv, co, compType, normalized)
+        }
+      }
+    }
+  } else if (!hasBaseView) {
+    return null
+  }
+  return out
+}
+
+function readGltfAccessorJoints(
+  accessors: Record<string, unknown>[],
+  bufferViews: Record<string, number>[],
+  buffers: Uint8Array[],
+  idx: number,
+): Uint16Array | null {
+  const acc = accessors[idx]
+  if (!acc || typeof acc.bufferView !== 'number') return null
+  const bv = bufferViews[acc.bufferView]
+  if (!bv) return null
+  const binChunk = buffers[typeof bv.buffer === 'number' ? bv.buffer : 0]
+  if (!binChunk) return null
+
+  const compType = Number(acc.componentType ?? 5121)
+  const compSize = COMPONENT_BYTE_SIZES[compType] ?? 1
+  const count = Number(acc.count ?? 0)
+  const numComps = ACCESSOR_TYPE_COUNTS[String(acc.type ?? 'VEC4')] ?? 4
   const baseOffset = (bv.byteOffset ?? 0) + Number(acc.byteOffset ?? 0)
   const stride = bv.byteStride && bv.byteStride > 0 ? bv.byteStride : compSize * numComps
-
   const dv = new DataView(binChunk.buffer, binChunk.byteOffset, binChunk.byteLength)
-  const out = new Float32Array(count * numComps)
+  const out = new Uint16Array(count * 4)
   for (let i = 0; i < count; i++) {
     const elemStart = baseOffset + i * stride
-    for (let c = 0; c < numComps; c++) {
+    for (let c = 0; c < Math.min(4, numComps); c++) {
       const off = elemStart + c * compSize
       if (off + compSize > dv.byteLength) break
-      let val = 0
-      switch (compType) {
-        case 5126: val = dv.getFloat32(off, true); break
-        case 5121: val = normalized ? dv.getUint8(off) / 255 : dv.getUint8(off); break
-        case 5123: val = normalized ? dv.getUint16(off, true) / 65535 : dv.getUint16(off, true); break
-        case 5120: val = normalized ? Math.max(-1, dv.getInt8(off) / 127) : dv.getInt8(off); break
-        case 5122: val = normalized ? Math.max(-1, dv.getInt16(off, true) / 32767) : dv.getInt16(off, true); break
-        case 5125: val = dv.getUint32(off, true); break
-        default: val = 0
-      }
-      out[i * numComps + c] = val
+      out[i * 4 + c] =
+        compType === 5123
+          ? dv.getUint16(off, true)
+          : compType === 5125
+            ? dv.getUint32(off, true) & 0xffff
+            : dv.getUint8(off)
     }
   }
   return out
@@ -312,9 +420,18 @@ async function parseGltfDocument(
   const accessors = (gltf.accessors as Record<string, unknown>[] | undefined) ?? []
   const bufferViews = (gltf.bufferViews as Record<string, number>[] | undefined) ?? []
   const materials = (gltf.materials as Record<string, unknown>[] | undefined) ?? []
-  const meshesJson = (gltf.meshes as { name?: string; primitives?: Record<string, unknown>[] }[] | undefined) ?? []
+  const meshesJson =
+    (gltf.meshes as
+      | {
+          name?: string
+          weights?: number[]
+          extras?: { targetNames?: string[] }
+          primitives?: Record<string, unknown>[]
+        }[]
+      | undefined) ?? []
   const nodesJson = (gltf.nodes as Record<string, unknown>[] | undefined) ?? []
   const scenesJson = (gltf.scenes as { nodes?: number[] }[] | undefined) ?? []
+  const skinsJson = (gltf.skins as Record<string, unknown>[] | undefined) ?? []
   const texturesJson = (gltf.textures as { source?: number; sampler?: number }[] | undefined) ?? []
   const imagesJson = (gltf.images as { bufferView?: number; mimeType?: string; uri?: string }[] | undefined) ?? []
   const samplersJson = (gltf.samplers as Record<string, number>[] | undefined) ?? []
@@ -388,6 +505,30 @@ async function parseGltfDocument(
       baseR: [rawR[0], rawR[1], rawR[2], rawR[3]],
       baseS: [rawS[0], rawS[1], rawS[2]],
       children: Array.isArray(n.children) ? (n.children as number[]) : [],
+      skin: typeof n.skin === 'number' ? n.skin : -1,
+      weights: Array.isArray(n.weights) ? (n.weights as number[]).map((w) => Number(w) || 0) : null,
+    }
+  })
+
+  const skins: ParsedGlbSkin[] = skinsJson.map((s, sIdx) => {
+    const joints = Array.isArray(s.joints) ? (s.joints as number[]) : []
+    const ibms: Float32Array[] = []
+    const rawIbms =
+      typeof s.inverseBindMatrices === 'number'
+        ? readGltfAccessorFloat(accessors, bufferViews, buffers, s.inverseBindMatrices)
+        : null
+    for (let j = 0; j < joints.length; j++) {
+      if (rawIbms && (j + 1) * 16 <= rawIbms.length) {
+        ibms.push(rawIbms.slice(j * 16, (j + 1) * 16))
+      } else {
+        ibms.push(new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]))
+      }
+    }
+    return {
+      name: typeof s.name === 'string' && s.name.trim() ? s.name.trim() : `Skin ${sIdx + 1}`,
+      joints,
+      inverseBindMatrices: ibms,
+      skeletonNode: typeof s.skeleton === 'number' ? s.skeleton : -1,
     }
   })
 
@@ -573,6 +714,67 @@ async function parseGltfDocument(
 
       const bounds = computeBounds(positions)
       const partName = primitives.length > 1 ? `${meshName} #${pIdx + 1}` : meshName
+
+      // Parse glTF 2.0 skinning attributes (`JOINTS_0`, `WEIGHTS_0`)
+      const skinIndex = nodeIndex >= 0 && nodeIndex < nodes.length ? nodes[nodeIndex].skin : -1
+      let joints: Uint16Array | null = null
+      let weights: Float32Array | null = null
+      if (skinIndex >= 0 && typeof attrs.JOINTS_0 === 'number' && typeof attrs.WEIGHTS_0 === 'number') {
+        const rawJ = readGltfAccessorJoints(accessors, bufferViews, buffers, attrs.JOINTS_0)
+        const rawW = readGltfAccessorFloat(accessors, bufferViews, buffers, attrs.WEIGHTS_0)
+        if (rawJ && rawW && rawJ.length === vCount * 4 && rawW.length === vCount * 4) {
+          for (let v = 0; v < vCount; v++) {
+            const o = v * 4
+            const sum = rawW[o] + rawW[o + 1] + rawW[o + 2] + rawW[o + 3]
+            if (sum > 1e-6) {
+              rawW[o] /= sum
+              rawW[o + 1] /= sum
+              rawW[o + 2] /= sum
+              rawW[o + 3] /= sum
+            } else {
+              rawW[o] = 1
+              rawW[o + 1] = 0
+              rawW[o + 2] = 0
+              rawW[o + 3] = 0
+            }
+          }
+          joints = rawJ
+          weights = rawW
+        }
+      }
+
+      // Parse glTF 2.0 morph targets (`prim.targets[]`, `mesh.weights`, `extras.targetNames`)
+      const morphTargets: ParsedMorphTarget[] = []
+      const rawTargets = Array.isArray(prim.targets) ? (prim.targets as Record<string, number>[]) : []
+      const primExtras = prim.extras as { targetNames?: string[] } | undefined
+      const targetNames = Array.isArray(mesh.extras?.targetNames)
+        ? mesh.extras!.targetNames!
+        : Array.isArray(primExtras?.targetNames)
+          ? primExtras!.targetNames!
+          : []
+      for (let tIdx = 0; tIdx < Math.min(rawTargets.length, MAX_MORPH_TARGETS); tIdx++) {
+        const tgt = rawTargets[tIdx]
+        if (typeof tgt?.POSITION !== 'number') continue
+        const posDelta = readGltfAccessorFloat(accessors, bufferViews, buffers, tgt.POSITION)
+        if (!posDelta || posDelta.length !== positions.length) continue
+        const normDelta =
+          typeof tgt.NORMAL === 'number'
+            ? readGltfAccessorFloat(accessors, bufferViews, buffers, tgt.NORMAL)
+            : null
+        const rawName = targetNames[tIdx]
+        morphTargets.push({
+          name: typeof rawName === 'string' && rawName.trim() ? rawName.trim() : `Morph ${tIdx + 1}`,
+          positionDeltas: posDelta,
+          normalDeltas: normDelta && normDelta.length === positions.length ? normDelta : null,
+        })
+      }
+      const nodeWeights = nodeIndex >= 0 && nodeIndex < nodes.length ? nodes[nodeIndex].weights : null
+      const meshWeights = Array.isArray(mesh.weights) ? mesh.weights : null
+      const defaultMorphWeights = morphTargets.map((_, tIdx) => {
+        const w = nodeWeights?.[tIdx] ?? meshWeights?.[tIdx] ?? 0
+        return Number.isFinite(w) ? w : 0
+      })
+
       subMeshes.push({
         name: partName,
         positions,
@@ -585,6 +787,11 @@ async function parseGltfDocument(
         boundsMin: bounds.min,
         boundsMax: bounds.max,
         nodeIndex,
+        joints,
+        weights,
+        skinIndex: joints && weights ? skinIndex : -1,
+        morphTargets,
+        defaultMorphWeights,
       })
     }
   }
@@ -619,7 +826,10 @@ async function parseGltfDocument(
         !target ||
         typeof target.node !== 'number' ||
         !sampler ||
-        (target.path !== 'translation' && target.path !== 'rotation' && target.path !== 'scale')
+        (target.path !== 'translation' &&
+          target.path !== 'rotation' &&
+          target.path !== 'scale' &&
+          target.path !== 'weights')
       ) {
         continue
       }
@@ -654,7 +864,7 @@ async function parseGltfDocument(
     }
   }
 
-  return finalizeModelStats(subMeshes, textures, nodes, rootNodes, animations, formatLabel)
+  return finalizeModelStats(subMeshes, textures, nodes, rootNodes, animations, formatLabel, skins)
 }
 
 export async function parseGlbBuffer(buf: ArrayBuffer, baseUrl?: string): Promise<ParsedModel3D> {

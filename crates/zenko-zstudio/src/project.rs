@@ -35,7 +35,64 @@ pub struct StudioPhotoSpec {
     pub document: Option<crate::photo_algo::PhotoDocumentSpec>,
 }
 
-/// Persistent `.zstudio.json` project payload (Canvas, multi-scene Motion, Photo darkroom, or Multitrack NLE).
+/// Per-submesh PBR material override saved inside a 3D Material Studio `.zstudio.json` project.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SubMeshMaterialOverrideSpec {
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<[f32; 3]>,
+    #[serde(default)]
+    pub roughness: Option<f32>,
+    #[serde(default)]
+    pub metallic: Option<f32>,
+    #[serde(default)]
+    pub clearcoat: Option<f32>,
+    #[serde(default)]
+    pub emissive: Option<[f32; 3]>,
+}
+
+fn default_material_seed() -> u32 {
+    42
+}
+
+fn default_material_one() -> f32 {
+    1.0
+}
+
+/// Procedural PBR / Photo-to-PBR 3D material studio project specification persisted in `.zstudio.json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StudioMaterialSpec {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub theme: Option<String>,
+    #[serde(default)]
+    pub preset: Option<String>,
+    #[serde(default)]
+    pub photo_path: Option<String>,
+    #[serde(default)]
+    pub primitive: Option<String>,
+    #[serde(default = "default_material_seed")]
+    pub seed: u32,
+    #[serde(default = "default_material_one")]
+    pub uv_scale: f32,
+    #[serde(default = "default_material_one")]
+    pub normal_scale: f32,
+    #[serde(default = "default_material_one")]
+    pub roughness_scale: f32,
+    #[serde(default = "default_material_one")]
+    pub metallic_scale: f32,
+    #[serde(default)]
+    pub pack_preset: Option<String>,
+    #[serde(default)]
+    pub bit_depth_16: bool,
+    #[serde(default)]
+    pub size: Option<u32>,
+    #[serde(default)]
+    pub submesh_overrides: Vec<SubMeshMaterialOverrideSpec>,
+}
+
+/// Persistent `.zstudio.json` project payload (Canvas, Motion, Photo darkroom, Multitrack NLE, or 3D Material).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "spec", rename_all = "snake_case")]
 pub enum StudioProjectPayload {
@@ -43,6 +100,7 @@ pub enum StudioProjectPayload {
     Motion(StudioMotionSpec),
     Photo(StudioPhotoSpec),
     Nle(NleEditSpec),
+    Material(StudioMaterialSpec),
 }
 
 /// Top-level serialized `.zstudio.json` project file with bounded undo/redo snapshots.
@@ -104,6 +162,17 @@ impl StudioProjectFile {
             name: name.into(),
             revision: 1,
             project: StudioProjectPayload::Nle(spec),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+        }
+    }
+
+    pub fn new_material(name: impl Into<String>, spec: StudioMaterialSpec) -> Self {
+        Self {
+            schema_version: PROJECT_SCHEMA_VERSION,
+            name: name.into(),
+            revision: 1,
+            project: StudioProjectPayload::Material(spec),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         }
@@ -313,6 +382,19 @@ pub enum ProjectPatchOp {
         scene_idx: usize,
         track: MotionTrack,
     },
+    /// Replaces a `MotionTrack` at `track_idx` on `scene_idx` (keyframe/easing/property authoring).
+    ReplaceTrack {
+        #[serde(default)]
+        scene_idx: usize,
+        track_idx: usize,
+        track: MotionTrack,
+    },
+    /// Removes a single `MotionTrack` by index `track_idx` on `scene_idx`.
+    RemoveTrackAt {
+        #[serde(default)]
+        scene_idx: usize,
+        track_idx: usize,
+    },
     /// Removes tracks matching `target_id` (or `"*"` for all tracks) on `scene_idx`.
     RemoveTracks {
         #[serde(default)]
@@ -360,6 +442,10 @@ pub enum ProjectPatchOp {
     /// onto a persisted `Nle` project.
     NleEdit {
         edit: NleEditOp,
+    },
+    /// Replaces the `StudioMaterialSpec` on a `Material` project cleanly with undo history.
+    SetMaterialSpec {
+        spec: StudioMaterialSpec,
     },
 }
 
@@ -537,6 +623,27 @@ pub fn inspect_project(file: &StudioProjectFile) -> ProjectInspectSummary {
                 redo_depth: file.redo_stack.len(),
             }
         }
+        StudioProjectPayload::Material(mat) => {
+            for ov in &mat.submesh_overrides {
+                node_ids.push(ov.name.clone());
+            }
+            ProjectInspectSummary {
+                name: file.name.clone(),
+                kind: "material".into(),
+                revision: file.revision,
+                theme: mat.theme.clone(),
+                title: mat.title.clone(),
+                width: mat.size,
+                height: mat.size,
+                fps: None,
+                scene_count: 1,
+                node_ids,
+                photo_op_count: None,
+                source_path: mat.photo_path.clone(),
+                undo_depth: file.undo_stack.len(),
+                redo_depth: file.redo_stack.len(),
+            }
+        }
     }
 }
 
@@ -546,6 +653,7 @@ fn project_kind_label(payload: &StudioProjectPayload) -> &'static str {
         StudioProjectPayload::Motion(_) => "motion",
         StudioProjectPayload::Photo(_) => "photo",
         StudioProjectPayload::Nle(_) => "nle",
+        StudioProjectPayload::Material(_) => "material",
     }
 }
 
@@ -561,6 +669,7 @@ fn apply_single_patch(
                 StudioProjectPayload::Motion(m) => m.theme = Some(theme.clone()),
                 StudioProjectPayload::Photo(p) => p.theme = Some(theme.clone()),
                 StudioProjectPayload::Nle(n) => n.theme = Some(theme.clone()),
+                StudioProjectPayload::Material(mat) => mat.theme = Some(theme.clone()),
             }
             Ok(0)
         }
@@ -570,6 +679,7 @@ fn apply_single_patch(
                 StudioProjectPayload::Motion(m) => m.title = Some(title.clone()),
                 StudioProjectPayload::Photo(p) => p.title = Some(title.clone()),
                 StudioProjectPayload::Nle(n) => n.title = Some(title.clone()),
+                StudioProjectPayload::Material(mat) => mat.title = Some(title.clone()),
             }
             Ok(0)
         }
@@ -612,7 +722,7 @@ fn apply_single_patch(
                         n.height = *height;
                     }
                 }
-                StudioProjectPayload::Photo(_) => {
+                StudioProjectPayload::Photo(_) | StudioProjectPayload::Material(_) => {
                     return Err(ZStudioError::invalid_arg(
                         format!(
                             "patches[{op_idx}] (`set_dimensions`) only applies to `canvas`/`motion`/`nle` projects"
@@ -632,7 +742,9 @@ fn apply_single_patch(
                 n.fps = Some((*fps).clamp(1, 60));
                 Ok(0)
             }
-            StudioProjectPayload::Canvas(_) | StudioProjectPayload::Photo(_) => {
+            StudioProjectPayload::Canvas(_)
+            | StudioProjectPayload::Photo(_)
+            | StudioProjectPayload::Material(_) => {
                 Err(ZStudioError::invalid_arg(
                     format!("patches[{op_idx}] (`set_fps`) only applies to `motion`/`nle` projects"),
                     "Create a `motion` or `nle` project, or remove `set_fps`.",
@@ -653,7 +765,9 @@ fn apply_single_patch(
                         m.background = Some(background.clone());
                     }
                 }
-                StudioProjectPayload::Photo(_) | StudioProjectPayload::Nle(_) => {
+                StudioProjectPayload::Photo(_)
+                | StudioProjectPayload::Nle(_)
+                | StudioProjectPayload::Material(_) => {
                     return Err(ZStudioError::invalid_arg(
                         format!(
                             "patches[{op_idx}] (`set_background`) only applies to `canvas`/`motion` projects"
@@ -719,7 +833,9 @@ fn apply_single_patch(
                 sc.layers.push(node.clone());
                 Ok(1)
             }
-            StudioProjectPayload::Photo(_) | StudioProjectPayload::Nle(_) => {
+            StudioProjectPayload::Photo(_)
+            | StudioProjectPayload::Nle(_)
+            | StudioProjectPayload::Material(_) => {
                 Err(ZStudioError::invalid_arg(
                     format!(
                         "patches[{op_idx}] (`add_layer`) only applies to `canvas`/`motion` projects"
@@ -854,6 +970,48 @@ fn apply_single_patch(
             sc.tracks.push(track.clone());
             Ok(1)
         }
+        ProjectPatchOp::ReplaceTrack {
+            scene_idx,
+            track_idx,
+            track,
+        } => {
+            let StudioProjectPayload::Motion(m) = payload else {
+                return Err(ZStudioError::invalid_arg(
+                    format!("patches[{op_idx}] (`replace_track`) only applies to `motion` projects"),
+                    "Create a `motion` project to edit animation tracks.",
+                ));
+            };
+            let sc = scene_mut(&mut m.scenes, *scene_idx, op_idx)?;
+            let len = sc.tracks.len();
+            let Some(slot) = sc.tracks.get_mut(*track_idx) else {
+                return Err(ZStudioError::invalid_arg(
+                    format!("patches[{op_idx}] track_idx {track_idx} out of range"),
+                    format!("Valid track indices: 0..{len}"),
+                ));
+            };
+            *slot = track.clone();
+            Ok(1)
+        }
+        ProjectPatchOp::RemoveTrackAt {
+            scene_idx,
+            track_idx,
+        } => {
+            let StudioProjectPayload::Motion(m) = payload else {
+                return Err(ZStudioError::invalid_arg(
+                    format!("patches[{op_idx}] (`remove_track_at`) only applies to `motion` projects"),
+                    "Create a `motion` project to remove animation tracks.",
+                ));
+            };
+            let sc = scene_mut(&mut m.scenes, *scene_idx, op_idx)?;
+            if *track_idx >= sc.tracks.len() {
+                return Err(ZStudioError::invalid_arg(
+                    format!("patches[{op_idx}] track_idx {track_idx} out of range"),
+                    format!("Valid track indices: 0..{}", sc.tracks.len()),
+                ));
+            }
+            sc.tracks.remove(*track_idx);
+            Ok(1)
+        }
         ProjectPatchOp::RemoveTracks {
             scene_idx,
             target_id,
@@ -883,7 +1041,9 @@ fn apply_single_patch(
                 n.captions.push(cue.clone());
                 Ok(1)
             }
-            StudioProjectPayload::Canvas(_) | StudioProjectPayload::Photo(_) => {
+            StudioProjectPayload::Canvas(_)
+            | StudioProjectPayload::Photo(_)
+            | StudioProjectPayload::Material(_) => {
                 Err(ZStudioError::invalid_arg(
                     format!(
                         "patches[{op_idx}] (`add_caption`) only applies to `motion`/`nle` projects"
@@ -912,7 +1072,9 @@ fn apply_single_patch(
                 n.captions.clear();
                 Ok(removed)
             }
-            StudioProjectPayload::Canvas(_) | StudioProjectPayload::Photo(_) => {
+            StudioProjectPayload::Canvas(_)
+            | StudioProjectPayload::Photo(_)
+            | StudioProjectPayload::Material(_) => {
                 Err(ZStudioError::invalid_arg(
                     format!(
                         "patches[{op_idx}] (`clear_captions`) only applies to `motion`/`nle` projects"
@@ -1010,6 +1172,16 @@ fn apply_single_patch(
             apply_nle_edit_ops(nle, std::slice::from_ref(edit))?;
             Ok(1)
         }
+        ProjectPatchOp::SetMaterialSpec { spec } => {
+            let StudioProjectPayload::Material(mat) = payload else {
+                return Err(ZStudioError::invalid_arg(
+                    format!("patches[{op_idx}] (`set_material_spec`) only applies to `material` projects"),
+                    "Create a `material` `.zstudio.json` project first.",
+                ));
+            };
+            *mat = spec.clone();
+            Ok(1)
+        }
     }
 }
 
@@ -1038,12 +1210,14 @@ where
             }
             Ok(())
         }
-        StudioProjectPayload::Photo(_) | StudioProjectPayload::Nle(_) => {
+        StudioProjectPayload::Photo(_)
+        | StudioProjectPayload::Nle(_)
+        | StudioProjectPayload::Material(_) => {
             Err(ZStudioError::invalid_arg(
                 format!(
-                    "patches[{op_idx}] scene-node op does not apply to `photo`/`nle` projects"
+                    "patches[{op_idx}] scene-node op does not apply to `photo`/`nle`/`material` projects"
                 ),
-                "Use `add_photo_op`/`set_photo_source` for `photo` or `nle_edit` for `nle` projects.",
+                "Use `add_photo_op` for `photo`, `nle_edit` for `nle`, or `set_material_spec` for `material` projects.",
             ))
         }
     }

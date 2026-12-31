@@ -10,9 +10,12 @@
 
 use super::bvh::MeshBvh;
 use super::cad_ops::{
-    apply_mesh_ops, build_iso_thread_mesh, build_loft_mesh, build_nurbs_tube_mesh, build_sweep_mesh,
+    AnalyticSurface, PolyMesh, apply_mesh_ops_poly, build_iso_thread_mesh, build_loft_mesh,
+    build_nurbs_tube_mesh, build_sweep_mesh,
 };
-use super::csg_exact::{boolean_batch_subtract_exact, boolean_csg_exact};
+use super::csg_exact::{
+    boolean_batch_subtract_exact_poly, boolean_csg_exact_poly,
+};
 use super::io::{decode_base64_bytes, import_glb_bytes, import_obj_str, import_stl_bytes};
 use super::math::{Mat4, Vec2, Vec3, rotate_around_axis};
 use super::organic::build_parametric_surface_mesh;
@@ -320,8 +323,13 @@ pub fn build_primitive_mesh(prim: &Primitive3D) -> RawMesh {
             *segments_per_turn,
         ),
         Primitive3D::MeshOps { base, ops } => {
-            let raw = build_primitive_mesh(base);
-            apply_mesh_ops(raw, ops)
+            let poly = build_primitive_polymesh(base);
+            let (edited, unwrap_after) = apply_mesh_ops_poly(poly, ops);
+            let mut out = edited.to_raw_mesh(42.0);
+            if unwrap_after {
+                super::uv_unwrap::unwrap_lscm_in_place(&mut out);
+            }
+            out
         }
         Primitive3D::TorusKnot {
             radius,
@@ -516,13 +524,87 @@ fn transform_raw_mesh_mat4(mesh: &mut RawMesh, m: Mat4) {
     }
 }
 
-/// Flattens chained exact `Subtract` CSG trees (`((base - tool1) - tool2) - ...`) into a single
-/// base mesh + tool list so `boolean_batch_subtract_exact` cuts all disjoint holes in one pass
-/// without accumulating sequential T-junction coplanar cracks!
-fn flatten_exact_subtract_chain<'a>(
+/// Evaluates any `Primitive3D` into a double-precision `PolyMesh` preserving exact analytic
+/// surfaces (`Cylinder`, `Sphere`, `Plane`), smooth corner normals, UVs, and operand provenance
+/// across chained `BooleanCsg` and `MeshOps` (zero `f32` intermediate metadata loss!).
+pub fn build_primitive_polymesh(prim: &Primitive3D) -> PolyMesh {
+    match prim {
+        Primitive3D::BooleanCsg {
+            op,
+            a,
+            b,
+            a_offset,
+            a_rotation_deg,
+            a_scale,
+            b_offset,
+            b_rotation_deg,
+            b_scale,
+            resolution: None,
+        } => {
+            if let Some(poly) = build_boolean_csg_polymesh_exact(
+                *op,
+                a,
+                b,
+                *a_offset,
+                *a_rotation_deg,
+                *a_scale,
+                *b_offset,
+                *b_rotation_deg,
+                *b_scale,
+            ) {
+                return poly;
+            }
+            PolyMesh::from_raw_mesh(&build_primitive_mesh(prim))
+        }
+        Primitive3D::MeshOps { base, ops } => {
+            let poly = build_primitive_polymesh(base);
+            apply_mesh_ops_poly(poly, ops).0
+        }
+        Primitive3D::Cylinder {
+            radius_top,
+            radius_bottom,
+            ..
+        } if (radius_top - radius_bottom).abs() <= 1e-4 => {
+            let mut poly = PolyMesh::from_raw_mesh(&build_primitive_mesh(prim));
+            let r = f64::from(radius_top.max(1e-4));
+            let pos = &poly.positions;
+            for f in &mut poly.faces {
+                let pa = pos[f.verts[0] as usize];
+                let pb = pos[f.verts[1] as usize];
+                let pc = pos[f.verts[2] as usize];
+                let fn_y = pb.sub(pa).cross(pc.sub(pa)).normalize().y;
+                if fn_y.abs() < 0.5 {
+                    f.surface = Some(AnalyticSurface::Cylinder {
+                        axis_origin: [0.0, 0.0, 0.0],
+                        axis_dir: [0.0, 1.0, 0.0],
+                        radius: r,
+                    });
+                }
+            }
+            poly
+        }
+        Primitive3D::Sphere { radius, .. } | Primitive3D::Icosphere { radius, .. } => {
+            let mut poly = PolyMesh::from_raw_mesh(&build_primitive_mesh(prim));
+            let r = f64::from(radius.max(1e-4));
+            for f in &mut poly.faces {
+                f.surface = Some(AnalyticSurface::Sphere {
+                    center: [0.0, 0.0, 0.0],
+                    radius: r,
+                });
+            }
+            poly
+        }
+        _ => PolyMesh::from_raw_mesh(&build_primitive_mesh(prim)),
+    }
+}
+
+/// Flattens chained exact `Subtract` CSG trees (`((base - tool1) - tool2) - ...`) directly in
+/// `f64` `PolyMesh` so `boolean_batch_subtract_exact_poly` preserves analytic surfaces, smooth
+/// normals, and operand provenance across all holes in one pass!
+fn flatten_exact_subtract_chain_poly<'a>(
     prim: &'a Primitive3D,
     acc_m: Mat4,
-    out_tools: &mut Vec<RawMesh>,
+    out_tools: &mut Vec<PolyMesh>,
 ) -> (&'a Primitive3D, Mat4) {
     if let Primitive3D::BooleanCsg {
         op: BooleanOp3D::Subtract,
@@ -547,12 +629,60 @@ fn flatten_exact_subtract_chain<'a>(
             Vec3::from_array(*b_rotation_deg),
             Vec3::from_array(*b_scale),
         ));
-        let mut tool_mesh = build_primitive_mesh(b);
-        transform_raw_mesh_mat4(&mut tool_mesh, mb);
-        out_tools.push(tool_mesh);
-        return flatten_exact_subtract_chain(a, ma, out_tools);
+        let mut tool_poly = build_primitive_polymesh(b);
+        tool_poly.transform_mat4(mb);
+        out_tools.push(tool_poly);
+        return flatten_exact_subtract_chain_poly(a, ma, out_tools);
     }
     (prim, acc_m)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_boolean_csg_polymesh_exact(
+    op: BooleanOp3D,
+    a: &Primitive3D,
+    b: &Primitive3D,
+    a_offset: [f32; 3],
+    a_rotation_deg: [f32; 3],
+    a_scale: [f32; 3],
+    b_offset: [f32; 3],
+    b_rotation_deg: [f32; 3],
+    b_scale: [f32; 3],
+) -> Option<PolyMesh> {
+    let ma = Mat4::from_trs(
+        Vec3::from_array(a_offset),
+        Vec3::from_array(a_rotation_deg),
+        Vec3::from_array(a_scale),
+    );
+    let mb = Mat4::from_trs(
+        Vec3::from_array(b_offset),
+        Vec3::from_array(b_rotation_deg),
+        Vec3::from_array(b_scale),
+    );
+
+    if op == BooleanOp3D::Subtract {
+        let mut tools = Vec::new();
+        let mut b_poly = build_primitive_polymesh(b);
+        b_poly.transform_mat4(mb);
+        tools.push(b_poly);
+        let (base_prim, base_m) = flatten_exact_subtract_chain_poly(a, ma, &mut tools);
+        if tools.len() > 1 {
+            tools.reverse();
+            let mut base_poly = build_primitive_polymesh(base_prim);
+            base_poly.transform_mat4(base_m);
+            let exact = boolean_batch_subtract_exact_poly(&base_poly, &tools);
+            if !exact.faces.is_empty() {
+                return Some(exact);
+            }
+        }
+    }
+
+    let mut poly_a = build_primitive_polymesh(a);
+    let mut poly_b = build_primitive_polymesh(b);
+    poly_a.transform_mat4(ma);
+    poly_b.transform_mat4(mb);
+    let exact = boolean_csg_exact_poly(&poly_a, &poly_b, op);
+    (!exact.faces.is_empty()).then_some(exact)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -568,6 +698,22 @@ fn build_boolean_csg_mesh(
     b_scale: [f32; 3],
     resolution: Option<u16>,
 ) -> RawMesh {
+    if resolution.is_none()
+        && let Some(exact_poly) = build_boolean_csg_polymesh_exact(
+            op,
+            a,
+            b,
+            a_offset,
+            a_rotation_deg,
+            a_scale,
+            b_offset,
+            b_rotation_deg,
+            b_scale,
+        )
+    {
+        return exact_poly.to_raw_mesh(38.0);
+    }
+
     let ma = Mat4::from_trs(
         Vec3::from_array(a_offset),
         Vec3::from_array(a_rotation_deg),
@@ -578,35 +724,10 @@ fn build_boolean_csg_mesh(
         Vec3::from_array(b_rotation_deg),
         Vec3::from_array(b_scale),
     );
-
-    // Batched exact subtraction for chained `cut(h1) | cut(h2) | ...` trees!
-    if resolution.is_none() && op == BooleanOp3D::Subtract {
-        let mut tools = Vec::new();
-        let mut b_mesh = build_primitive_mesh(b);
-        transform_raw_mesh_mat4(&mut b_mesh, mb);
-        tools.push(b_mesh);
-        let (base_prim, base_m) = flatten_exact_subtract_chain(a, ma, &mut tools);
-        if tools.len() > 1 {
-            tools.reverse();
-            let mut base_mesh = build_primitive_mesh(base_prim);
-            transform_raw_mesh_mat4(&mut base_mesh, base_m);
-            let exact = boolean_batch_subtract_exact(&base_mesh, &tools);
-            if !exact.indices.is_empty() {
-                return exact;
-            }
-        }
-    }
-
     let mut mesh_a = build_primitive_mesh(a);
     let mut mesh_b = build_primitive_mesh(b);
     transform_raw_mesh_mat4(&mut mesh_a, ma);
     transform_raw_mesh_mat4(&mut mesh_b, mb);
-    if resolution.is_none() {
-        let exact = boolean_csg_exact(&mesh_a, &mesh_b, op);
-        if !exact.indices.is_empty() {
-            return exact;
-        }
-    }
     let (a0, a1) = mesh_a.bounds();
     let (b0, b1) = mesh_b.bounds();
     let (bmin, bmax) = match op {

@@ -11,6 +11,7 @@ pub mod code_stats;
 pub mod codex_patch;
 pub mod coerce;
 pub mod context_tools;
+pub mod desktop_gui;
 pub mod doc_extract;
 pub mod economy_tool;
 pub mod fs_tools;
@@ -214,6 +215,7 @@ impl ToolRegistry {
         reg.register(Arc::new(zcraft_tool::ZCraftTool::new()));
         reg.register(Arc::new(zstudio_tool::ZStudioTool::new()));
         reg.register(Arc::new(zdata_tool::ZDataTool::new()));
+        reg.register(Arc::new(desktop_gui::DesktopGuiTool::new()));
         reg.register(Arc::new(fs_tools::ListDirTool::with_context_fs(
             store.clone(),
             deps.skills_cfg.clone(),

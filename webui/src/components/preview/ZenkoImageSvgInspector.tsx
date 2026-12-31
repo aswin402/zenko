@@ -45,7 +45,7 @@ import {
   ZoomOut,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { ZSTUDIO_API } from '@/lib/zcraft-links'
+import { ZSTUDIO_API, sanitizeProjectSlug } from '@/lib/zcraft-links'
 import {
   analyzeImageElement,
   drawScopeCanvas,
@@ -59,6 +59,7 @@ import {
 } from './image/analysis'
 import {
   BACKDROP_DESCRIPTORS,
+  buildPhotoOpsFromDarkroom,
   CHANNEL_DESCRIPTORS,
   DEFAULT_LIVE_DARKROOM_PARAMS,
   DEFAULT_NORMAL_LIT_SETTINGS,
@@ -183,6 +184,7 @@ export function ZenkoImageSvgInspector({
   const [gradedPreviewUrl, setGradedPreviewUrl] = useState<string | null>(null)
   const [gradingBusy, setGradingBusy] = useState(false)
   const [savingGrade, setSavingGrade] = useState(false)
+  const [savingProject, setSavingProject] = useState(false)
   const [gradeStatus, setGradeStatus] = useState<string | null>(null)
 
   // Scopes HUD
@@ -361,6 +363,43 @@ export function ZenkoImageSvgInspector({
       setSavingGrade(false)
     }
   }, [darkroomModified, darkroomParams, filePath, onOpenResultPath, savingGrade])
+
+  const handleSaveDarkroomProject = useCallback(async () => {
+    if (!filePath || savingProject) return
+    setSavingProject(true)
+    setGradeStatus(null)
+    try {
+      const stem = title.includes('.') ? title.slice(0, title.lastIndexOf('.')) : title || 'photo_grade'
+      const slug = sanitizeProjectSlug(`${stem}_darkroom`, 'photo_darkroom')
+      const resp = await fetch(ZSTUDIO_API.projectSave, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: slug,
+          payload: {
+            kind: 'photo',
+            spec: {
+              source_path: filePath,
+              title: `${title} Darkroom`,
+              bit_depth_16: darkroomParams.bit_depth === 16,
+              ops: buildPhotoOpsFromDarkroom(darkroomParams),
+            },
+          },
+        }),
+      })
+      const data = (await resp.json().catch(() => null)) as { ok?: boolean; hub_path?: string; error?: string } | null
+      if (!resp.ok || !data?.ok || !data.hub_path) {
+        setGradeStatus(data?.error || 'Failed to save .zstudio.json')
+        return
+      }
+      setGradeStatus(`Saved ${data.hub_path}`)
+      onOpenResultPath?.(data.hub_path)
+    } catch {
+      setGradeStatus('Failed to save .zstudio.json')
+    } finally {
+      setSavingProject(false)
+    }
+  }, [darkroomParams, filePath, onOpenResultPath, savingProject, title])
 
   const handleExtractPbrTo3D = useCallback(async () => {
     if (!filePath || extractingPbr) return
@@ -1868,23 +1907,52 @@ export function ZenkoImageSvgInspector({
 
             {/* Save to Vault Footer */}
             <div className="space-y-1.5 border-t border-[var(--border)] p-2.5">
+              <div className="flex items-center justify-between gap-1.5 pb-0.5">
+                <span className="font-mono text-[9.5px] text-[var(--muted)]">Bit Depth</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDarkroomParams((p) => ({ ...p, bit_depth: p.bit_depth === 16 ? 8 : 16 }))
+                  }
+                  className={cn(
+                    'rounded border px-1.5 py-0.5 font-mono text-[9.5px] transition-colors',
+                    darkroomParams.bit_depth === 16
+                      ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)]'
+                      : 'border-[var(--border)] bg-[var(--bg)] text-[var(--muted)]',
+                  )}
+                >
+                  {darkroomParams.bit_depth}-bit PNG
+                </button>
+              </div>
               {gradeStatus ? (
                 <div className="truncate font-mono text-[9.5px] text-[var(--muted)]">{gradeStatus}</div>
               ) : null}
-              <button
-                type="button"
-                disabled={!darkroomModified || savingGrade}
-                onClick={() => void handleSaveGradedPhoto()}
-                className={cn(
-                  'inline-flex w-full items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition-opacity',
-                  darkroomModified
-                    ? 'bg-[var(--accent)] text-[var(--primary-fg)] hover:opacity-90'
-                    : 'cursor-not-allowed border border-[var(--border)] bg-[var(--bg)] text-[var(--muted)] opacity-50',
-                )}
-              >
-                {savingGrade ? <Loader2 className="size-3 animate-spin" /> : <Download className="size-3" />}
-                <span>{savingGrade ? 'Saving…' : 'Save to ZStudio Vault'}</span>
-              </button>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  disabled={!darkroomModified || savingGrade}
+                  onClick={() => void handleSaveGradedPhoto()}
+                  className={cn(
+                    'inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[10.5px] font-medium transition-opacity',
+                    darkroomModified
+                      ? 'bg-[var(--accent)] text-[var(--primary-fg)] hover:opacity-90'
+                      : 'cursor-not-allowed border border-[var(--border)] bg-[var(--bg)] text-[var(--muted)] opacity-50',
+                  )}
+                >
+                  {savingGrade ? <Loader2 className="size-3 animate-spin" /> : <Download className="size-3" />}
+                  <span>{savingGrade ? 'Saving…' : 'Save PNG'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={savingProject}
+                  onClick={() => void handleSaveDarkroomProject()}
+                  title="Save non-destructive darkroom stack as editable .zstudio.json project"
+                  className="inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5 text-[10.5px] font-medium text-[var(--fg)] transition-colors hover:border-[var(--accent)]/60 hover:text-[var(--accent)] disabled:opacity-50"
+                >
+                  {savingProject ? <Loader2 className="size-3 animate-spin" /> : <Sparkles className="size-3" />}
+                  <span>.zstudio.json</span>
+                </button>
+              </div>
               <button
                 type="button"
                 disabled={extractingPbr}

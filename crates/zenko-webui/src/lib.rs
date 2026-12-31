@@ -459,6 +459,23 @@ pub fn build_router(state: WebState) -> Router {
             "/api/zstudio/material/preview-glb",
             post(api::api_zstudio_material_preview_glb),
         )
+        .route("/api/zstudio/project", get(api::api_zstudio_project_get))
+        .route(
+            "/api/zstudio/project/save",
+            post(api::api_zstudio_project_save),
+        )
+        .route(
+            "/api/zstudio/project/history",
+            post(api::api_zstudio_project_history),
+        )
+        .route(
+            "/api/zstudio/project/preview",
+            post(api::api_zstudio_project_preview),
+        )
+        .route(
+            "/api/zstudio/project/render",
+            post(api::api_zstudio_project_render),
+        )
         // Component Customization Engine
         .route("/api/ui/active", put(api::api_update_active_ui))
         .route("/api/ui/preset/{preset_id}", post(api::api_apply_ui_preset))
@@ -1998,6 +2015,126 @@ mod tests {
                 })),
             "MaterialX 1.39 save must emit .mtlx sidecar alongside PBR PNG maps"
         );
+
+        // Regression test: /api/zstudio/project/* (create, get, patch, undo, redo, live preview & path jail)
+        let proj_bad_jail = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/zstudio/project?path=../../../etc/passwd")
+                    .body(Body::empty())
+                    .expect("bad proj jail req"),
+            )
+            .await
+            .expect("bad proj jail resp");
+        assert!(
+            proj_bad_jail.status() == StatusCode::FORBIDDEN
+                || proj_bad_jail.status() == StatusCode::NOT_FOUND
+                || proj_bad_jail.status() == StatusCode::BAD_REQUEST,
+            "project GET must enforce path jail"
+        );
+
+        let proj_create = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zstudio/project/save")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"name":"vermilion_steel","payload":{"kind":"material","spec":{"title":"Steel Study","preset":"brushed_steel","primitive":"material_ball","seed":42,"uv_scale":1.5,"normal_scale":1.0,"roughness_scale":1.0,"metallic_scale":1.0,"size":64}}}"#,
+                    ))
+                    .expect("proj create req"),
+            )
+            .await
+            .expect("proj create resp");
+        assert_eq!(proj_create.status(), StatusCode::OK);
+        let proj_create_body = axum::body::to_bytes(proj_create.into_body(), 1024 * 64)
+            .await
+            .expect("proj create body");
+        let proj_create_json: serde_json::Value =
+            serde_json::from_slice(&proj_create_body).expect("proj create json");
+        let proj_hub = proj_create_json["hub_path"]
+            .as_str()
+            .expect("project hub_path")
+            .to_string();
+        assert!(proj_hub.starts_with("hub:zstudio/projects/") && proj_hub.ends_with(".zstudio.json"));
+        assert_eq!(proj_create_json["file"]["revision"].as_u64(), Some(1));
+
+        let proj_patch = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zstudio/project/save")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "path": proj_hub,
+                            "patches": [{ "op": "set_title", "title": "Steel Study v2" }]
+                        })
+                        .to_string(),
+                    ))
+                    .expect("proj patch req"),
+            )
+            .await
+            .expect("proj patch resp");
+        assert_eq!(proj_patch.status(), StatusCode::OK);
+        let proj_patch_body = axum::body::to_bytes(proj_patch.into_body(), 1024 * 64)
+            .await
+            .expect("proj patch body");
+        let proj_patch_json: serde_json::Value =
+            serde_json::from_slice(&proj_patch_body).expect("proj patch json");
+        assert_eq!(proj_patch_json["file"]["revision"].as_u64(), Some(2));
+        assert_eq!(proj_patch_json["file"]["undo_depth"].as_u64(), Some(1));
+        assert_eq!(
+            proj_patch_json["summary"]["title"].as_str(),
+            Some("Steel Study v2")
+        );
+
+        let proj_undo = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zstudio/project/history")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "path": proj_hub, "op": "undo" }).to_string(),
+                    ))
+                    .expect("proj undo req"),
+            )
+            .await
+            .expect("proj undo resp");
+        assert_eq!(proj_undo.status(), StatusCode::OK);
+        let proj_undo_body = axum::body::to_bytes(proj_undo.into_body(), 1024 * 64)
+            .await
+            .expect("proj undo body");
+        let proj_undo_json: serde_json::Value =
+            serde_json::from_slice(&proj_undo_body).expect("proj undo json");
+        assert_eq!(
+            proj_undo_json["summary"]["title"].as_str(),
+            Some("Steel Study")
+        );
+        assert_eq!(proj_undo_json["file"]["redo_depth"].as_u64(), Some(1));
+
+        let proj_preview = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zstudio/project/preview")
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::json!({ "path": proj_hub }).to_string()))
+                    .expect("proj preview req"),
+            )
+            .await
+            .expect("proj preview resp");
+        assert_eq!(proj_preview.status(), StatusCode::OK);
+        let proj_glb = axum::body::to_bytes(proj_preview.into_body(), 1024 * 1024)
+            .await
+            .expect("proj preview glb");
+        assert_eq!(&proj_glb[..4], b"glTF", "material project preview must stream valid GLB");
 
         // Regression test: Host guard blocks DNS rebinding and Sec-Fetch-Site blocks cross-site POST
         let bad_host = app

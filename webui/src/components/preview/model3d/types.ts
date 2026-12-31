@@ -26,6 +26,11 @@ export type ViewerEnvPreset =
 
 export type ViewerToneMapper = 'pbr_neutral' | 'agx' | 'aces'
 
+export type SkinningMode = 'lbs' | 'dual_quat'
+
+export const MAX_MORPH_TARGETS = 64
+export const SKIN_PALETTE_TEXELS_PER_JOINT = 6
+
 export type CameraViewPreset = 'iso' | 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom'
 
 export type AlphaModeInt = 0 | 1 | 2 // 0 = OPAQUE, 1 = MASK, 2 = BLEND
@@ -82,6 +87,33 @@ export interface ParsedSubMesh {
   boundsMin: Vec3
   boundsMax: Vec3
   nodeIndex: number
+  // glTF 2.0 Skinning & Morph Targets (Blendshapes)
+  joints: Uint16Array | null
+  weights: Float32Array | null
+  skinIndex: number
+  morphTargets: ParsedMorphTarget[]
+  defaultMorphWeights: number[]
+}
+
+export interface ParsedGlbSkin {
+  name: string
+  joints: number[]
+  inverseBindMatrices: Float32Array[]
+  skeletonNode: number
+}
+
+export interface ParsedMorphTarget {
+  name: string
+  positionDeltas: Float32Array
+  normalDeltas: Float32Array | null
+}
+
+export interface SubMeshMaterialOverride {
+  color?: Vec3
+  roughness?: number
+  metallic?: number
+  clearcoat?: number
+  emissive?: Vec3
 }
 
 export interface ParsedGlbNode {
@@ -91,11 +123,13 @@ export interface ParsedGlbNode {
   baseR: Quat
   baseS: Vec3
   children: number[]
+  skin: number
+  weights: number[] | null
 }
 
 export interface ParsedGlbAnimChannel {
   nodeIndex: number
-  path: 'translation' | 'rotation' | 'scale'
+  path: 'translation' | 'rotation' | 'scale' | 'weights'
   interpolation: 'LINEAR' | 'STEP' | 'CUBICSPLINE'
   times: Float32Array
   values: Float32Array
@@ -119,9 +153,12 @@ export interface ParsedModel3D {
   textures: ParsedGlbTexture[]
   nodes: ParsedGlbNode[]
   rootNodes: number[]
+  skins: ParsedGlbSkin[]
   animations: ParsedGlbAnimation[]
   triCount: number
   vertCount: number
+  totalBoneCount: number
+  morphTargetNames: string[]
   boundsMin: Vec3
   boundsMax: Vec3
   dimensions: Vec3
@@ -149,6 +186,9 @@ export interface ViewerRenderSettings {
   autoSpin: boolean
   selectedMeshIdx: number | null
   hiddenMeshes: ReadonlySet<number>
+  skinningMode: SkinningMode
+  morphWeightOverrides: Readonly<Record<string, number>>
+  materialOverrides: Readonly<Record<number, SubMeshMaterialOverride>>
 }
 
 export interface ShadingModeDescriptor {
@@ -412,5 +452,10 @@ export function createDefaultSubMeshMaterial(): Omit<
     mrTexIdx: -1,
     emissiveTexIdx: -1,
     aoTexIdx: -1,
+    joints: null,
+    weights: null,
+    skinIndex: -1,
+    morphTargets: [],
+    defaultMorphWeights: [],
   }
 }

@@ -973,6 +973,12 @@ pub fn effective_tool_risk(spec: &ToolSpec, args: &Value) -> RiskLevel {
         (zenko_core::TOOL_JOB_TOOL, _, _) if zenko_core::is_job_tool_args_mutating(args) => {
             RiskLevel::Moderate
         }
+        (zenko_core::TOOL_DESKTOP_GUI, _, _) => {
+            match zenko_core::is_desktop_gui_args_mutating(args) {
+                true => RiskLevel::Moderate,
+                false => RiskLevel::Safe,
+            }
+        }
         _ => spec.risk,
     }
 }
@@ -1110,6 +1116,13 @@ fn evaluate_plan_mode_policy(spec: &ToolSpec, args: &Value) -> PolicyVerdict {
             false => PolicyVerdict::Allow,
             true => PolicyVerdict::Deny(
                 "Read-only Plan Mode only permits read-only `zbrowser` actions (`status`, `open`, `show`, `hide`, `navigate`, `tabs`, `tree`, `extract`, `scroll`, `wait_for`, `network`, `console`, `screenshot`, `close`). Approve the plan before clicking, typing, submitting forms, or running `eval_js`."
+                    .into(),
+            ),
+        },
+        zenko_core::TOOL_DESKTOP_GUI => match zenko_core::is_desktop_gui_args_mutating(args) {
+            false => PolicyVerdict::Allow,
+            true => PolicyVerdict::Deny(
+                "Read-only Plan Mode only permits read-only `desktop_gui` actions (`status`, `windows`, `tree`, `screenshot`, `clipboard_read`, `wait`, `diff`). Approve the plan before clicking, typing, pressing keys, scrolling, focusing windows, or writing to the clipboard."
                     .into(),
             ),
         },

@@ -4,7 +4,15 @@
  * and world-space raycast picking (ray-AABB + Möller–Trumbore ray-triangle).
  */
 
-import type { ParsedGlbAnimation, ParsedGlbNode, ParsedSubMesh, Quat, Vec3 } from './types'
+import {
+  SKIN_PALETTE_TEXELS_PER_JOINT,
+  type ParsedGlbAnimation,
+  type ParsedGlbNode,
+  type ParsedGlbSkin,
+  type ParsedSubMesh,
+  type Quat,
+  type Vec3,
+} from './types'
 
 export function mat4Identity(): Float32Array {
   return new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
@@ -470,6 +478,7 @@ export function computeWorldMatrices(
     const t = ((timeSec % anim.duration) + anim.duration) % anim.duration
     for (const ch of anim.channels) {
       if (ch.nodeIndex < 0 || ch.nodeIndex >= nCount || ch.times.length === 0) continue
+      if (ch.path === 'weights') continue
       const { i0, i1, alpha, dt } = findKeyframeSpan(ch.times, t)
       animatedNode[ch.nodeIndex] = 1
       if (ch.path === 'rotation') {
@@ -500,13 +509,134 @@ export function computeWorldMatrices(
     for (const child of node.children) visit(child, w)
   }
 
+  const hasParent = new Uint8Array(nCount)
+  for (let i = 0; i < nCount; i++) {
+    for (const child of nodes[i].children) {
+      if (child >= 0 && child < nCount) hasParent[child] = 1
+    }
+  }
+
   const identity = mat4Identity()
   const roots = rootNodes.length > 0 ? rootNodes : nodes.map((_, i) => i)
   for (const r of roots) visit(r, identity)
+  // Traverse out-of-scene top-level skeleton/joint roots before their children
+  for (let i = 0; i < nCount; i++) {
+    if (!visited[i] && !hasParent[i]) visit(i, identity)
+  }
   for (let i = 0; i < nCount; i++) {
     if (!visited[i]) visit(i, identity)
   }
   return world
+}
+
+/** Evaluates glTF 2.0 `weights` animation channels into per-node morph weight vectors. */
+export function evaluateNodeMorphWeights(
+  nodes: readonly ParsedGlbNode[],
+  anim: ParsedGlbAnimation | null,
+  timeSec: number,
+): Map<number, Float32Array> {
+  const out = new Map<number, Float32Array>()
+  if (!anim || anim.duration <= 0) return out
+  const t = ((timeSec % anim.duration) + anim.duration) % anim.duration
+  for (const ch of anim.channels) {
+    if (ch.path !== 'weights' || ch.nodeIndex < 0 || ch.nodeIndex >= nodes.length || ch.times.length === 0) {
+      continue
+    }
+    const keyCount = ch.times.length
+    const divisor = ch.interpolation === 'CUBICSPLINE' ? keyCount * 3 : keyCount
+    const stride = Math.max(1, Math.floor(ch.values.length / Math.max(1, divisor)))
+    const { i0, i1, alpha, dt } = findKeyframeSpan(ch.times, t)
+    const sampled = sampleChannelComponents(ch.values, ch.interpolation, stride, i0, i1, alpha, dt, false)
+    out.set(ch.nodeIndex, new Float32Array(sampled))
+  }
+  return out
+}
+
+/** Extracts an orthonormal rotation quaternion `[x, y, z, w]` from the upper 3×3 of a column-major mat4. */
+function mat4Upper3ToQuat(m: Float32Array): Quat {
+  // Normalize column basis vectors to strip uniform/non-uniform scale
+  const c0l = Math.hypot(m[0], m[1], m[2]) || 1
+  const c1l = Math.hypot(m[4], m[5], m[6]) || 1
+  const c2l = Math.hypot(m[8], m[9], m[10]) || 1
+  const m00 = m[0] / c0l, m10 = m[1] / c0l, m20 = m[2] / c0l
+  const m01 = m[4] / c1l, m11 = m[5] / c1l, m21 = m[6] / c1l
+  const m02 = m[8] / c2l, m12 = m[9] / c2l, m22 = m[10] / c2l
+
+  const trace = m00 + m11 + m22
+  let x = 0, y = 0, z = 0, w = 1
+  if (trace > 0) {
+    const s = Math.sqrt(trace + 1.0) * 2
+    w = 0.25 * s
+    x = (m21 - m12) / s
+    y = (m02 - m20) / s
+    z = (m10 - m01) / s
+  } else if (m00 > m11 && m00 > m22) {
+    const s = Math.sqrt(Math.max(1e-8, 1.0 + m00 - m11 - m22)) * 2
+    w = (m21 - m12) / s
+    x = 0.25 * s
+    y = (m01 + m10) / s
+    z = (m02 + m20) / s
+  } else if (m11 > m22) {
+    const s = Math.sqrt(Math.max(1e-8, 1.0 + m11 - m00 - m22)) * 2
+    w = (m02 - m20) / s
+    x = (m01 + m10) / s
+    y = 0.25 * s
+    z = (m12 + m21) / s
+  } else {
+    const s = Math.sqrt(Math.max(1e-8, 1.0 + m22 - m00 - m11)) * 2
+    w = (m10 - m01) / s
+    x = (m02 + m20) / s
+    y = (m12 + m21) / s
+    z = 0.25 * s
+  }
+  return quatNormalize(x, y, z, w)
+}
+
+/**
+ * Packs per-joint LBS mat4 (texels 0..3) AND unit Dual-Quaternion (texels 4..5) into a flat
+ * `RGBA32F` texture buffer (`width = 6, height = skin.joints.length`) for zero-uniform-limit GPU skinning.
+ */
+export function computeSkinPaletteData(
+  skin: ParsedGlbSkin,
+  worldMats: readonly Float32Array[],
+  outBuf?: Float32Array,
+): Float32Array {
+  const jCount = Math.max(1, skin.joints.length)
+  const strideFloats = SKIN_PALETTE_TEXELS_PER_JOINT * 4
+  const data = outBuf && outBuf.length === jCount * strideFloats
+    ? outBuf
+    : new Float32Array(jCount * strideFloats)
+
+  for (let j = 0; j < skin.joints.length; j++) {
+    const nodeIdx = skin.joints[j]
+    const jointWorld = nodeIdx >= 0 && nodeIdx < worldMats.length ? worldMats[nodeIdx] : mat4Identity()
+    const ibm = skin.inverseBindMatrices[j] ?? mat4Identity()
+    const skinMat = mat4Mul(jointWorld, ibm)
+    const off = j * strideFloats
+
+    // Texels 0..3: column-major LBS mat4
+    for (let k = 0; k < 16; k++) data[off + k] = skinMat[k]
+
+    // Texel 4: qReal = (x, y, z, w); Texel 5: qDual = 0.5 * (t * qReal)
+    const qr = mat4Upper3ToQuat(skinMat)
+    const tx = skinMat[12]
+    const ty = skinMat[13]
+    const tz = skinMat[14]
+    const qdx = 0.5 * (tx * qr[3] + ty * qr[2] - tz * qr[1])
+    const qdy = 0.5 * (-tx * qr[2] + ty * qr[3] + tz * qr[0])
+    const qdz = 0.5 * (tx * qr[1] - ty * qr[0] + tz * qr[3])
+    const qdw = -0.5 * (tx * qr[0] + ty * qr[1] + tz * qr[2])
+
+    data[off + 16] = qr[0]
+    data[off + 17] = qr[1]
+    data[off + 18] = qr[2]
+    data[off + 19] = qr[3]
+    data[off + 20] = qdx
+    data[off + 21] = qdy
+    data[off + 22] = qdz
+    data[off + 23] = qdw
+  }
+  return data
 }
 
 function rayIntersectsAabb(
@@ -577,7 +707,10 @@ export function pickSubMeshByRay(
   for (let mIdx = 0; mIdx < subMeshes.length; mIdx++) {
     if (hiddenMeshes.has(mIdx)) continue
     const sm = subMeshes[mIdx]
-    const nodeMat = sm.nodeIndex >= 0 && sm.nodeIndex < worldMats.length ? worldMats[sm.nodeIndex] : null
+    const nodeMat =
+      sm.skinIndex < 0 && sm.nodeIndex >= 0 && sm.nodeIndex < worldMats.length
+        ? worldMats[sm.nodeIndex]
+        : null
     const meshWorld = nodeMat ? mat4Mul(modelBaseMat, nodeMat) : modelBaseMat
     const invMeshWorld = mat4Invert(meshWorld)
     if (!invMeshWorld) continue

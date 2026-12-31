@@ -33,6 +33,7 @@ import { ZenkoModel3DViewer } from '@/components/preview/ZenkoModel3DViewer'
 import { ZenkoImageSvgInspector } from '@/components/preview/ZenkoImageSvgInspector'
 import { ZenkoVideoStudioInspector } from '@/components/preview/ZenkoVideoStudioInspector'
 import { ZenkoAudioStudioInspector } from '@/components/preview/ZenkoAudioStudioInspector'
+import { ZenkoProjectStudioInspector } from '@/components/preview/ZenkoProjectStudioInspector'
 import {
   classifyFilePreviewKind,
   normalizeSafeWebsiteUrl,
@@ -84,15 +85,24 @@ function parseFullscreenParams(): {
   const rawKind = (sp.get('kind') || '').trim() as GlobalPreviewKind
   const kind: GlobalPreviewKind =
     rawKind &&
-    (['document', 'sheet', 'markdown', 'code', 'image', 'video', 'audio', 'model3d', 'website'] as const).includes(
-      rawKind as never,
-    )
+    ([
+      'document',
+      'sheet',
+      'markdown',
+      'code',
+      'image',
+      'video',
+      'audio',
+      'model3d',
+      'zstudio_project',
+      'website',
+    ] as const).includes(rawKind as never)
       ? rawKind
       : url
         ? 'website'
         : demo
           ? 'model3d'
-          : classifyFilePreviewKind(ext)
+          : classifyFilePreviewKind(ext, path)
   const title =
     (sp.get('title') || '').trim() ||
     (path ? baseNameFromPath(path) : '') ||
@@ -293,7 +303,15 @@ export function FullscreenPreviewStage() {
 
       {/* Main 100% Full-Screen Stage */}
       <main className="min-h-0 flex-1 overflow-auto bg-[var(--bg)]">
-        {params.kind === 'model3d' ? (
+        {params.kind === 'zstudio_project' ? (
+          params.path ? (
+            <ZenkoProjectStudioInspector filePath={params.path} title={params.title} />
+          ) : (
+            <div className="flex h-full items-center justify-center text-xs text-[var(--muted)]">
+              ZStudio project path unavailable.
+            </div>
+          )
+        ) : params.kind === 'model3d' ? (
           <ZenkoModel3DViewer
             src={mediaUrl || undefined}
             ext={params.ext}

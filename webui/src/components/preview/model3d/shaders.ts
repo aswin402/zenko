@@ -8,17 +8,31 @@
 
 export const PBR_VERT_SHADER = `#version 300 es
 precision highp float;
+precision highp sampler2DArray;
 
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_norm;
 layout(location = 2) in vec4 a_tan;
 layout(location = 3) in vec2 a_uv;
 layout(location = 4) in vec3 a_color;
+layout(location = 5) in vec4 a_joints;
+layout(location = 6) in vec4 a_weights;
 
 uniform mat4 u_mvp;
 uniform mat4 u_model;
 uniform mat3 u_normal_mat;
 uniform mat4 u_view;
+
+// GPU Skinning (RGBA32F 6xN joint palette: cols 0..3 = LBS mat4, col 4 = qReal, col 5 = qDual)
+uniform sampler2D u_joint_tex;
+uniform int u_has_skin;
+uniform int u_skin_mode; // 0 = LBS, 1 = Dual-Quaternion
+
+// GPU Morph Targets / Blendshapes (RGBA32F 2D array: slice 2*i = POS delta, 2*i+1 = NORM delta)
+uniform sampler2DArray u_morph_tex;
+uniform int u_morph_count;
+uniform int u_morph_tex_w;
+uniform float u_morph_weights[64];
 
 out vec3 v_world_pos;
 out vec3 v_world_norm;
@@ -28,16 +42,99 @@ out vec3 v_view_norm;
 out vec2 v_uv;
 out vec3 v_color;
 
+mat4 fetchJointMat(int j) {
+  return mat4(
+    texelFetch(u_joint_tex, ivec2(0, j), 0),
+    texelFetch(u_joint_tex, ivec2(1, j), 0),
+    texelFetch(u_joint_tex, ivec2(2, j), 0),
+    texelFetch(u_joint_tex, ivec2(3, j), 0)
+  );
+}
+
+vec3 quatRotate(vec4 q, vec3 v) {
+  vec3 t = 2.0 * cross(q.xyz, v);
+  return v + q.w * t + cross(q.xyz, t);
+}
+
 void main() {
-  vec4 wp = u_model * vec4(a_pos, 1.0);
+  vec3 pos = a_pos;
+  vec3 nrm = a_norm;
+  vec3 tanDir = a_tan.xyz;
+
+  // 1. Evaluate Morph Targets BEFORE Skinning (glTF 2.0 spec)
+  if (u_morph_count > 0 && u_morph_tex_w > 0) {
+    int vid = gl_VertexID;
+    int mx = vid % u_morph_tex_w;
+    int my = vid / u_morph_tex_w;
+    int mCap = min(u_morph_count, 64);
+    for (int i = 0; i < 64; i++) {
+      if (i >= mCap) break;
+      float mw = u_morph_weights[i];
+      if (abs(mw) > 1e-5) {
+        pos += texelFetch(u_morph_tex, ivec3(mx, my, i * 2), 0).xyz * mw;
+        nrm += texelFetch(u_morph_tex, ivec3(mx, my, i * 2 + 1), 0).xyz * mw;
+      }
+    }
+    float nl = length(nrm);
+    if (nl > 1e-6) nrm /= nl;
+  }
+
+  // 2. Evaluate GPU Skeletal Skinning (LBS or Dual-Quaternion)
+  if (u_has_skin == 1) {
+    ivec4 jIdx = ivec4(a_joints + vec4(0.5));
+    vec4 w = a_weights;
+    float wSum = w.x + w.y + w.z + w.w;
+    if (wSum > 1e-5) {
+      w /= wSum;
+      if (u_skin_mode == 1) {
+        // Dual-Quaternion Skinning with shortest-arc antipodal alignment
+        vec4 qr0 = texelFetch(u_joint_tex, ivec2(4, jIdx.x), 0);
+        vec4 qd0 = texelFetch(u_joint_tex, ivec2(5, jIdx.x), 0);
+        vec4 qr1 = texelFetch(u_joint_tex, ivec2(4, jIdx.y), 0);
+        vec4 qd1 = texelFetch(u_joint_tex, ivec2(5, jIdx.y), 0);
+        vec4 qr2 = texelFetch(u_joint_tex, ivec2(4, jIdx.z), 0);
+        vec4 qd2 = texelFetch(u_joint_tex, ivec2(5, jIdx.z), 0);
+        vec4 qr3 = texelFetch(u_joint_tex, ivec2(4, jIdx.w), 0);
+        vec4 qd3 = texelFetch(u_joint_tex, ivec2(5, jIdx.w), 0);
+
+        float s1 = dot(qr0, qr1) < 0.0 ? -1.0 : 1.0;
+        float s2 = dot(qr0, qr2) < 0.0 ? -1.0 : 1.0;
+        float s3 = dot(qr0, qr3) < 0.0 ? -1.0 : 1.0;
+
+        vec4 bReal = qr0 * w.x + qr1 * (w.y * s1) + qr2 * (w.z * s2) + qr3 * (w.w * s3);
+        vec4 bDual = qd0 * w.x + qd1 * (w.y * s1) + qd2 * (w.z * s2) + qd3 * (w.w * s3);
+        float invLen = 1.0 / max(length(bReal), 1e-6);
+        bReal *= invLen;
+        bDual *= invLen;
+
+        vec3 dqTrans = 2.0 * (bReal.w * bDual.xyz - bDual.w * bReal.xyz + cross(bReal.xyz, bDual.xyz));
+        pos = quatRotate(bReal, pos) + dqTrans;
+        nrm = quatRotate(bReal, nrm);
+        tanDir = quatRotate(bReal, tanDir);
+      } else {
+        // Linear Blend Skinning (LBS)
+        mat4 skinMat =
+          fetchJointMat(jIdx.x) * w.x +
+          fetchJointMat(jIdx.y) * w.y +
+          fetchJointMat(jIdx.z) * w.z +
+          fetchJointMat(jIdx.w) * w.w;
+        pos = (skinMat * vec4(pos, 1.0)).xyz;
+        mat3 skin3 = mat3(skinMat);
+        nrm = skin3 * nrm;
+        tanDir = skin3 * tanDir;
+      }
+    }
+  }
+
+  vec4 wp = u_model * vec4(pos, 1.0);
   v_world_pos = wp.xyz;
-  v_world_norm = normalize(u_normal_mat * a_norm);
-  v_world_tan = normalize(mat3(u_model) * a_tan.xyz);
+  v_world_norm = normalize(u_normal_mat * nrm);
+  v_world_tan = normalize(mat3(u_model) * tanDir);
   v_tan_sign = a_tan.w;
   v_view_norm = normalize(mat3(u_view) * v_world_norm);
   v_uv = a_uv;
   v_color = a_color;
-  gl_Position = u_mvp * vec4(a_pos, 1.0);
+  gl_Position = u_mvp * vec4(pos, 1.0);
 }
 `
 

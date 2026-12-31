@@ -601,6 +601,7 @@ pub(crate) fn write_full_scene_to_glb(
         // Optional glTF 2.0 morph `targets[]` (`POSITION` + optional `NORMAL` delta accessors)
         let mut prim_targets = Vec::<Value>::new();
         let mut default_weights = Vec::<f32>::new();
+        let mut target_names = Vec::<String>::new();
         if let Some(ex) = extra
             && !ex.morph_targets.is_empty()
         {
@@ -679,6 +680,12 @@ pub(crate) fn write_full_scene_to_glb(
                         .copied()
                         .unwrap_or(mt.weight),
                 );
+                let clean_name = if mt.name.trim().is_empty() {
+                    format!("Target {ti}")
+                } else {
+                    mt.name.clone()
+                };
+                target_names.push(clean_name);
             }
         }
 
@@ -696,6 +703,7 @@ pub(crate) fn write_full_scene_to_glb(
         });
         if !default_weights.is_empty() {
             mesh_obj["weights"] = json!(default_weights);
+            mesh_obj["extras"] = json!({ "targetNames": target_names });
         }
 
         let mesh_idx = meshes.len();

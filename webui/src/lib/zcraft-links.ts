@@ -24,6 +24,11 @@ export const ZSTUDIO_API = {
   videoTrim: '/api/zstudio/video-trim',
   materialPresets: '/api/zstudio/material/presets',
   materialPreviewGlb: '/api/zstudio/material/preview-glb',
+  projectGet: '/api/zstudio/project',
+  projectSave: '/api/zstudio/project/save',
+  projectHistory: '/api/zstudio/project/history',
+  projectPreview: '/api/zstudio/project/preview',
+  projectRender: '/api/zstudio/project/render',
 } as const
 
 export const ZENKO_BROWSER_API = {
@@ -428,6 +433,27 @@ export function extFromPath(path: string): string {
   const slash = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'))
   const dot = clean.lastIndexOf('.')
   return dot > slash && dot >= 0 ? clean.slice(dot + 1).toLowerCase() : ''
+}
+
+/** Deterministic zero-regex ASCII filename slug sanitizer for `.zstudio.json` project saves. */
+export function sanitizeProjectSlug(raw: string, fallback = 'studio_project'): string {
+  const lower = raw.trim().toLowerCase()
+  let out = ''
+  let prevUnderscore = false
+  for (let i = 0; i < lower.length; i++) {
+    const code = lower.charCodeAt(i)
+    const isAlphaNum =
+      (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code === 45 || code === 95
+    if (isAlphaNum) {
+      out += lower[i]
+      prevUnderscore = false
+    } else if (!prevUnderscore && out.length > 0) {
+      out += '_'
+      prevUnderscore = true
+    }
+  }
+  while (out.endsWith('_') || out.endsWith('-')) out = out.slice(0, -1)
+  return out || fallback
 }
 
 export function baseNameFromPath(path: string): string {

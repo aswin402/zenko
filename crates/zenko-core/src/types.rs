@@ -2184,6 +2184,7 @@ pub enum ResourceLockKey {
     Goal(String),
     Workflow(String),
     Browser,
+    Desktop,
     ResearchVault,
 }
 

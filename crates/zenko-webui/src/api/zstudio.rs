@@ -18,12 +18,15 @@ use zenko_zstudio::{
     BakedMaterialSet, COLOR_GRADE_PRESET_TABLE, DEFAULT_MATERIAL_MAP_DIM, DEFAULT_MIN_SHOT_SEC,
     DEFAULT_SCENE_CUT_THRESHOLD, ExportPackPreset, LinearImageF32, MATERIAL_PRESET_NAMES,
     MIN_MATERIAL_MAP_DIM, MaterialCookCache, NleClip, NleColorGrade, NleEditSpec, PhotoOp,
-    PlaneF32, RefineEdgeParams, SHOWCASE_PRIMITIVES, SmartSelectMode, StudioVideoFormat,
-    ToneRecoverySpec, VideoEncoderMode, WarpStabilizeSpec, apply_photo_pipeline_f32,
-    compile_material_preset, cook_material_graph, decode_image_linear_f32, detect_scene_cuts_file,
-    export_baked_material_showcase_glb, export_nle_to_edl, export_nle_to_fcpxml,
-    export_nle_to_otio_json, extract_pbr_from_photo, pack_material_export_files,
-    probe_media_metadata, render_nle_edit, resize_lanczos3_f32, resolve_showcase_primitive,
+    PlaneF32, ProjectPatchOp, RefineEdgeParams, SHOWCASE_PRIMITIVES, SmartSelectMode,
+    StudioAnimFormat, StudioImageFormat, StudioProjectFile, StudioProjectPayload,
+    StudioRasterSession, StudioVideoFormat, ToneRecoverySpec, VideoEncoderMode, WarpStabilizeSpec,
+    apply_photo_pipeline_f32, apply_project_patches, compile_material_preset, cook_material_graph,
+    decode_image_linear_f32, detect_scene_cuts_file, export_baked_material_showcase_glb,
+    export_nle_to_edl, export_nle_to_fcpxml, export_nle_to_otio_json, extract_pbr_from_photo,
+    inspect_project, pack_material_export_files, pixmap_to_rgba_image, probe_media_metadata,
+    render_nle_edit, render_studio_animation, render_studio_scene, render_studio_video,
+    resize_lanczos3_f32, resolve_showcase_primitive,
 };
 
 const MAX_LIVE_PREVIEW_DIM: u32 = 1280;
@@ -31,6 +34,7 @@ const MAX_MATERIAL_LIVE_PREVIEW_DIM: u32 = 512;
 const MAX_MATERIAL_SAVE_DIM: u32 = 1024;
 const DEFAULT_MATERIAL_PREVIEW_DIM: u32 = 256;
 const MATERIAL_HUB_SUBDIR: &str = "materials";
+const PROJECTS_HUB_SUBDIR: &str = "projects";
 const MAX_PHOTO_PREVIEW_CACHE_ENTRIES: usize = 4;
 
 fn live_material_cook_cache() -> &'static Mutex<MaterialCookCache> {
@@ -893,4 +897,757 @@ pub async fn api_zstudio_material_preview_glb(
         "files": saved_files,
     }))
     .into_response()
+}
+
+// ─── Interactive `.zstudio.json` Project Bus HTTP Endpoints ──────────────────
+
+async fn ensure_zstudio_projects_dir(
+    state: &WebState,
+) -> std::result::Result<std::path::PathBuf, (StatusCode, Json<Value>)> {
+    let vault_dir = ensure_zstudio_vault_dir(state).await?;
+    let proj_dir = vault_dir.join(PROJECTS_HUB_SUBDIR);
+    if let Ok(meta) = tokio::fs::symlink_metadata(&proj_dir).await
+        && meta.file_type().is_symlink()
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "refusing symlinked zstudio projects root" })),
+        ));
+    }
+    tokio::fs::create_dir_all(&proj_dir).await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("failed to prepare zstudio projects dir: {e}") })),
+        )
+    })?;
+    let canon = tokio::fs::canonicalize(&proj_dir).await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("failed to canonicalize zstudio projects dir: {e}") })),
+        )
+    })?;
+    if !canon.starts_with(&vault_dir) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "zstudio projects directory escaped vault jail" })),
+        ));
+    }
+    Ok(canon)
+}
+
+fn project_wire_response(
+    state: &WebState,
+    abs_path: &StdPath,
+    fallback_hub: Option<String>,
+    file: &StudioProjectFile,
+) -> Value {
+    let hub_path = resolve_hub_ref(state, abs_path)
+        .or(fallback_hub)
+        .unwrap_or_else(|| abs_path.display().to_string());
+    let summary = inspect_project(file);
+    json!({
+        "ok": true,
+        "path": hub_path,
+        "hub_path": hub_path,
+        "summary": summary,
+        "file": {
+            "schema_version": file.schema_version,
+            "name": file.name,
+            "revision": file.revision,
+            "project": file.project,
+            "undo_depth": file.undo_stack.len(),
+            "redo_depth": file.redo_stack.len(),
+        },
+    })
+}
+
+async fn load_jailed_project_file(
+    state: &WebState,
+    raw_path: &str,
+) -> std::result::Result<(std::path::PathBuf, StudioProjectFile), (StatusCode, Json<Value>)> {
+    let (abs_path, _) = resolve_jailed_zcraft_path(state, raw_path)?;
+    let bytes = read_jailed_bytes(&abs_path).await?;
+    let file: StudioProjectFile = serde_json::from_slice(&bytes).map_err(|e| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "error": format!("invalid .zstudio.json project: {e}") })),
+        )
+    })?;
+    Ok((abs_path, file))
+}
+
+async fn persist_project_at_existing_path(
+    abs_path: &StdPath,
+    file: &StudioProjectFile,
+) -> std::result::Result<std::path::PathBuf, (StatusCode, Json<Value>)> {
+    let parent = abs_path.parent().ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "project path has no parent directory" })),
+        )
+    })?;
+    let fname = abs_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "invalid project filename" })),
+            )
+        })?;
+    let bytes = serde_json::to_vec_pretty(file).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("failed to serialize project: {e}") })),
+        )
+    })?;
+    write_jailed_file_no_symlink(parent, fname, &bytes).await
+}
+
+#[derive(Deserialize)]
+pub struct ZStudioProjectPathQuery {
+    pub path: String,
+}
+
+/// `GET /api/zstudio/project?path=...` — inspects & returns a jailed `.zstudio.json` project.
+pub async fn api_zstudio_project_get(
+    State(state): State<WebState>,
+    Query(q): Query<ZStudioProjectPathQuery>,
+) -> Response {
+    let (abs_path, file) = match load_jailed_project_file(&state, &q.path).await {
+        Ok(v) => v,
+        Err(err) => return err.into_response(),
+    };
+    Json(project_wire_response(&state, &abs_path, None, &file)).into_response()
+}
+
+#[derive(Deserialize, Default)]
+pub struct ZStudioProjectSaveRequest {
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub payload: Option<StudioProjectPayload>,
+    #[serde(default)]
+    pub patches: Option<Vec<ProjectPatchOp>>,
+}
+
+/// `POST /api/zstudio/project/save` — creates a new `.zstudio.json` under `hub:zstudio/projects/`
+/// or applies transactional patches / payload update onto an existing jailed `.zstudio.json`.
+pub async fn api_zstudio_project_save(
+    State(state): State<WebState>,
+    Json(req): Json<ZStudioProjectSaveRequest>,
+) -> Response {
+    if let Some(raw_path) = req.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let (abs_path, mut file) = match load_jailed_project_file(&state, raw_path).await {
+            Ok(v) => v,
+            Err(err) => return err.into_response(),
+        };
+        if let Some(ref ops) = req.patches
+            && !ops.is_empty()
+        {
+            if let Err(e) = apply_project_patches(&mut file, ops) {
+                return (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(json!({ "error": e.to_string() })),
+                )
+                    .into_response();
+            }
+        } else if let Some(next_payload) = req.payload {
+            file.undo_stack.push(file.project.clone());
+            if file.undo_stack.len() > zenko_zstudio::MAX_PROJECT_HISTORY {
+                let excess = file.undo_stack.len() - zenko_zstudio::MAX_PROJECT_HISTORY;
+                file.undo_stack.drain(0..excess);
+            }
+            file.redo_stack.clear();
+            file.project = next_payload;
+            file.revision = file.revision.saturating_add(1);
+        } else {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "provide `patches` or `payload` when updating an existing project" })),
+            )
+                .into_response();
+        }
+        let written = match persist_project_at_existing_path(&abs_path, &file).await {
+            Ok(p) => p,
+            Err(err) => return err.into_response(),
+        };
+        return Json(project_wire_response(&state, &written, None, &file)).into_response();
+    }
+
+    let Some(payload) = req.payload else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "creating a new .zstudio.json project requires `payload`" })),
+        )
+            .into_response();
+    };
+    let proj_dir = match ensure_zstudio_projects_dir(&state).await {
+        Ok(d) => d,
+        Err(err) => return err.into_response(),
+    };
+    let raw_name = req
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("studio_project");
+    let clean_slug = sanitize_filename(
+        raw_name
+            .strip_suffix(".zstudio.json")
+            .unwrap_or(raw_name),
+    );
+    let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+    let filename = sanitize_filename(&format!("{clean_slug}_{ts}.zstudio.json"));
+    let file = match payload {
+        StudioProjectPayload::Canvas(spec) => StudioProjectFile::new_canvas(&clean_slug, spec),
+        StudioProjectPayload::Motion(spec) => StudioProjectFile::new_motion(&clean_slug, spec),
+        StudioProjectPayload::Photo(spec) => StudioProjectFile::new_photo(&clean_slug, spec),
+        StudioProjectPayload::Nle(spec) => StudioProjectFile::new_nle(&clean_slug, spec),
+        StudioProjectPayload::Material(spec) => StudioProjectFile::new_material(&clean_slug, spec),
+    };
+    let bytes = match serde_json::to_vec_pretty(&file) {
+        Ok(b) => b,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("failed to serialize project: {e}") })),
+            )
+                .into_response();
+        }
+    };
+    let written = match write_jailed_file_no_symlink(&proj_dir, &filename, &bytes).await {
+        Ok(p) => p,
+        Err(err) => return err.into_response(),
+    };
+    let fallback_hub = format!(
+        "hub:{}/{PROJECTS_HUB_SUBDIR}/{filename}",
+        zenko_core::HUB_SUBDIR_ZSTUDIO
+    );
+    Json(project_wire_response(&state, &written, Some(fallback_hub), &file)).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct ZStudioProjectHistoryRequest {
+    pub path: String,
+    pub op: String,
+    #[serde(default)]
+    pub steps: Option<usize>,
+}
+
+/// `POST /api/zstudio/project/history` — executes transactional `undo` / `redo` on a jailed `.zstudio.json`.
+pub async fn api_zstudio_project_history(
+    State(state): State<WebState>,
+    Json(req): Json<ZStudioProjectHistoryRequest>,
+) -> Response {
+    let (abs_path, mut file) = match load_jailed_project_file(&state, &req.path).await {
+        Ok(v) => v,
+        Err(err) => return err.into_response(),
+    };
+    let steps = req.steps.unwrap_or(1).clamp(1, 16);
+    let res = match req.op.trim().to_ascii_lowercase().as_str() {
+        "undo" => file.undo(steps),
+        "redo" => file.redo(steps),
+        other => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": format!("unsupported history op `{other}` (use `undo` or `redo`)") })),
+            )
+                .into_response();
+        }
+    };
+    if let Err(e) = res {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    let written = match persist_project_at_existing_path(&abs_path, &file).await {
+        Ok(p) => p,
+        Err(err) => return err.into_response(),
+    };
+    Json(project_wire_response(&state, &written, None, &file)).into_response()
+}
+
+#[derive(Deserialize, Default)]
+pub struct ZStudioProjectPreviewRequest {
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub payload: Option<StudioProjectPayload>,
+    #[serde(default)]
+    pub time_sec: Option<f64>,
+}
+
+/// `POST /api/zstudio/project/preview` — streams a fast in-memory live PNG (Canvas/Photo/Motion@t)
+/// or GLB (Material) preview without mutating disk.
+pub async fn api_zstudio_project_preview(
+    State(state): State<WebState>,
+    Json(req): Json<ZStudioProjectPreviewRequest>,
+) -> Response {
+    let payload = match req.payload {
+        Some(p) => p,
+        None => match req.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(p) => match load_jailed_project_file(&state, p).await {
+                Ok((_, f)) => f.project,
+                Err(err) => return err.into_response(),
+            },
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "provide `path` or `payload` for project preview" })),
+                )
+                    .into_response();
+            }
+        },
+    };
+    let time_sec = req.time_sec.unwrap_or(0.0).max(0.0);
+
+    match payload {
+        StudioProjectPayload::Canvas(spec) => {
+            let rendered = tokio::task::spawn_blocking(move || {
+                render_studio_scene(&spec, StudioImageFormat::Png).map(|(b, _)| b)
+            })
+            .await;
+            match rendered {
+                Ok(Ok(png)) => Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "image/png")
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .body(Body::from(png))
+                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+                Ok(Err(e)) => (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(json!({ "error": e.to_string() })),
+                )
+                    .into_response(),
+                Err(e) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("canvas preview worker failed: {e}") })),
+                )
+                    .into_response(),
+            }
+        }
+        StudioProjectPayload::Motion(spec) => {
+            let rendered = tokio::task::spawn_blocking(move || -> std::result::Result<(Vec<u8>, f64, u16), String> {
+                let compiled = spec.compile().map_err(|e| e.to_string())?;
+                let dur = compiled.clock.duration_sec();
+                let fps = compiled.clock.fps;
+                let mut session = StudioRasterSession::new(compiled.width, compiled.height)
+                    .map_err(|e| e.to_string())?;
+                let pm = compiled
+                    .render_pixmap_at_sec(&mut session, time_sec)
+                    .map_err(|e| e.to_string())?;
+                let png = pixmap_to_rgba_image(&pm)
+                    .encode_png()
+                    .map_err(|e| e.to_string())?;
+                Ok((png, dur, fps))
+            })
+            .await;
+            match rendered {
+                Ok(Ok((png, dur, fps))) => Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "image/png")
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .header("x-zstudio-duration-sec", format!("{dur:.3}"))
+                    .header("x-zstudio-fps", fps.to_string())
+                    .body(Body::from(png))
+                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+                Ok(Err(msg)) => (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(json!({ "error": msg })),
+                )
+                    .into_response(),
+                Err(e) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("motion preview worker failed: {e}") })),
+                )
+                    .into_response(),
+            }
+        }
+        StudioProjectPayload::Photo(spec) => {
+            let (src_path, _) = match resolve_jailed_zcraft_path(&state, &spec.source_path) {
+                Ok(v) => v,
+                Err(err) => return err.into_response(),
+            };
+            let bytes = match read_jailed_bytes(&src_path).await {
+                Ok(b) => b,
+                Err(err) => return err.into_response(),
+            };
+            let ops = spec.ops;
+            let rendered = tokio::task::spawn_blocking(move || -> std::result::Result<Vec<u8>, String> {
+                let mut lin = decode_image_linear_f32(&bytes).map_err(|e| e.to_string())?;
+                if lin.width.max(lin.height) > MAX_LIVE_PREVIEW_DIM {
+                    let scale =
+                        f64::from(MAX_LIVE_PREVIEW_DIM) / f64::from(lin.width.max(lin.height));
+                    let nw = ((f64::from(lin.width) * scale).round() as u32).max(16);
+                    let nh = ((f64::from(lin.height) * scale).round() as u32).max(16);
+                    lin = resize_lanczos3_f32(&lin, nw, nh, None).map_err(|e| e.to_string())?;
+                }
+                if !ops.is_empty() {
+                    let theme = resolve_theme(Some(DEFAULT_DECK_THEME_ID));
+                    lin = apply_photo_pipeline_f32(lin, &ops, theme)
+                        .map_err(|e| e.to_string())?
+                        .0;
+                }
+                lin.to_rgba8().encode_png().map_err(|e| e.to_string())
+            })
+            .await;
+            match rendered {
+                Ok(Ok(png)) => Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "image/png")
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .body(Body::from(png))
+                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+                Ok(Err(msg)) => (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(json!({ "error": msg })),
+                )
+                    .into_response(),
+                Err(e) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("photo preview worker failed: {e}") })),
+                )
+                    .into_response(),
+            }
+        }
+        StudioProjectPayload::Material(spec) => {
+            let preview_req = ZStudioMaterialPreviewRequest {
+                preset: spec.preset,
+                photo_path: spec.photo_path,
+                primitive: spec.primitive,
+                size: Some(
+                    spec.size
+                        .unwrap_or(DEFAULT_MATERIAL_PREVIEW_DIM)
+                        .clamp(MIN_MATERIAL_MAP_DIM, MAX_MATERIAL_LIVE_PREVIEW_DIM),
+                ),
+                seed: Some(spec.seed),
+                uv_scale: Some(spec.uv_scale),
+                normal_scale: Some(spec.normal_scale),
+                roughness_scale: Some(spec.roughness_scale),
+                metallic_scale: Some(spec.metallic_scale),
+                delight_strength: None,
+                make_seamless: None,
+                pack_preset: None,
+                bit_depth_16: false,
+                save: false,
+            };
+            api_zstudio_material_preview_glb(State(state), Json(preview_req)).await
+        }
+        StudioProjectPayload::Nle(spec) => Json(json!({
+            "ok": true,
+            "kind": "nle",
+            "clip_count": spec.clips.len(),
+            "track_count": spec.tracks.len(),
+        }))
+        .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ZStudioProjectRenderRequest {
+    pub path: String,
+    #[serde(default)]
+    pub format: Option<String>,
+}
+
+/// `POST /api/zstudio/project/render` — exports a persisted `.zstudio.json` project into `hub:zstudio/`.
+pub async fn api_zstudio_project_render(
+    State(state): State<WebState>,
+    Json(req): Json<ZStudioProjectRenderRequest>,
+) -> Response {
+    let (_, file) = match load_jailed_project_file(&state, &req.path).await {
+        Ok(v) => v,
+        Err(err) => return err.into_response(),
+    };
+    let fmt_str = req
+        .format
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let stem = sanitize_filename(&file.name);
+    let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+
+    match file.project {
+        StudioProjectPayload::Material(spec) => {
+            let pack = spec
+                .pack_preset
+                .as_deref()
+                .and_then(|raw| serde_json::from_value::<ExportPackPreset>(json!(raw)).ok())
+                .unwrap_or(ExportPackPreset::GltfOrm);
+            let save_req = ZStudioMaterialPreviewRequest {
+                preset: spec.preset,
+                photo_path: spec.photo_path,
+                primitive: spec.primitive,
+                size: Some(
+                    spec.size
+                        .unwrap_or(DEFAULT_MATERIAL_MAP_DIM)
+                        .clamp(MIN_MATERIAL_MAP_DIM, MAX_MATERIAL_SAVE_DIM),
+                ),
+                seed: Some(spec.seed),
+                uv_scale: Some(spec.uv_scale),
+                normal_scale: Some(spec.normal_scale),
+                roughness_scale: Some(spec.roughness_scale),
+                metallic_scale: Some(spec.metallic_scale),
+                delight_strength: None,
+                make_seamless: None,
+                pack_preset: Some(pack),
+                bit_depth_16: spec.bit_depth_16,
+                save: true,
+            };
+            api_zstudio_material_preview_glb(State(state), Json(save_req)).await
+        }
+        StudioProjectPayload::Canvas(spec) => {
+            let fmt = match fmt_str.as_str() {
+                "svg" => StudioImageFormat::Svg,
+                "webp" => StudioImageFormat::Webp,
+                "pdf" => StudioImageFormat::Pdf,
+                _ => StudioImageFormat::Png,
+            };
+            let ext = fmt.extension();
+            let rendered = tokio::task::spawn_blocking(move || render_studio_scene(&spec, fmt)).await;
+            let bytes = match rendered {
+                Ok(Ok((b, _))) => b,
+                Ok(Err(e)) => {
+                    return (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        Json(json!({ "error": e.to_string() })),
+                    )
+                        .into_response();
+                }
+                Err(e) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": format!("canvas render worker failed: {e}") })),
+                    )
+                        .into_response();
+                }
+            };
+            let vault_dir = match ensure_zstudio_vault_dir(&state).await {
+                Ok(d) => d,
+                Err(err) => return err.into_response(),
+            };
+            let fname = sanitize_filename(&format!("{stem}_{ts}.{ext}"));
+            let written = match write_jailed_file_no_symlink(&vault_dir, &fname, &bytes).await {
+                Ok(p) => p,
+                Err(err) => return err.into_response(),
+            };
+            let hub_ref = resolve_hub_ref(&state, &written)
+                .unwrap_or_else(|| format!("hub:{}/{fname}", zenko_core::HUB_SUBDIR_ZSTUDIO));
+            Json(json!({
+                "ok": true,
+                "path": hub_ref,
+                "hub_path": hub_ref,
+                "filename": fname,
+                "format": ext,
+                "bytes": bytes.len(),
+            }))
+            .into_response()
+        }
+        StudioProjectPayload::Photo(spec) => {
+            let (src_path, _) = match resolve_jailed_zcraft_path(&state, &spec.source_path) {
+                Ok(v) => v,
+                Err(err) => return err.into_response(),
+            };
+            let src_bytes = match read_jailed_bytes(&src_path).await {
+                Ok(b) => b,
+                Err(err) => return err.into_response(),
+            };
+            let want_16 = spec.bit_depth_16;
+            let ops = spec.ops;
+            let rendered = tokio::task::spawn_blocking(move || -> std::result::Result<Vec<u8>, String> {
+                let mut lin = decode_image_linear_f32(&src_bytes).map_err(|e| e.to_string())?;
+                if !ops.is_empty() {
+                    let theme = resolve_theme(Some(DEFAULT_DECK_THEME_ID));
+                    lin = apply_photo_pipeline_f32(lin, &ops, theme)
+                        .map_err(|e| e.to_string())?
+                        .0;
+                }
+                match want_16 {
+                    true => lin.encode_png_16bit().map_err(|e| e.to_string()),
+                    false => lin.to_rgba8().encode_png().map_err(|e| e.to_string()),
+                }
+            })
+            .await;
+            let bytes = match rendered {
+                Ok(Ok(b)) => b,
+                Ok(Err(msg)) => {
+                    return (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        Json(json!({ "error": msg })),
+                    )
+                        .into_response();
+                }
+                Err(e) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": format!("photo render worker failed: {e}") })),
+                    )
+                        .into_response();
+                }
+            };
+            let vault_dir = match ensure_zstudio_vault_dir(&state).await {
+                Ok(d) => d,
+                Err(err) => return err.into_response(),
+            };
+            let fname = sanitize_filename(&format!("{stem}_{ts}.png"));
+            let written = match write_jailed_file_no_symlink(&vault_dir, &fname, &bytes).await {
+                Ok(p) => p,
+                Err(err) => return err.into_response(),
+            };
+            let hub_ref = resolve_hub_ref(&state, &written)
+                .unwrap_or_else(|| format!("hub:{}/{fname}", zenko_core::HUB_SUBDIR_ZSTUDIO));
+            Json(json!({
+                "ok": true,
+                "path": hub_ref,
+                "hub_path": hub_ref,
+                "filename": fname,
+                "format": "png",
+                "bytes": bytes.len(),
+            }))
+            .into_response()
+        }
+        StudioProjectPayload::Motion(spec) => {
+            let rendered = tokio::task::spawn_blocking(move || -> std::result::Result<(Vec<u8>, &'static str), String> {
+                match fmt_str.as_str() {
+                    "gif" => {
+                        let (b, _) = render_studio_animation(&spec, StudioAnimFormat::Gif)
+                            .map_err(|e| e.to_string())?;
+                        Ok((b, "gif"))
+                    }
+                    "webm" => {
+                        let (b, _) = render_studio_video(
+                            &spec,
+                            StudioVideoFormat::Webm,
+                            VideoEncoderMode::Auto,
+                            None,
+                        )
+                        .map_err(|e| e.to_string())?;
+                        Ok((b, "webm"))
+                    }
+                    _ => {
+                        let (b, _) = render_studio_video(
+                            &spec,
+                            StudioVideoFormat::Mp4,
+                            VideoEncoderMode::Auto,
+                            None,
+                        )
+                        .map_err(|e| e.to_string())?;
+                        Ok((b, "mp4"))
+                    }
+                }
+            })
+            .await;
+            let (bytes, ext) = match rendered {
+                Ok(Ok(v)) => v,
+                Ok(Err(msg)) => {
+                    return (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        Json(json!({ "error": msg })),
+                    )
+                        .into_response();
+                }
+                Err(e) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": format!("motion render worker failed: {e}") })),
+                    )
+                        .into_response();
+                }
+            };
+            let vault_dir = match ensure_zstudio_vault_dir(&state).await {
+                Ok(d) => d,
+                Err(err) => return err.into_response(),
+            };
+            let fname = sanitize_filename(&format!("{stem}_{ts}.{ext}"));
+            let written = match write_jailed_file_no_symlink(&vault_dir, &fname, &bytes).await {
+                Ok(p) => p,
+                Err(err) => return err.into_response(),
+            };
+            let hub_ref = resolve_hub_ref(&state, &written)
+                .unwrap_or_else(|| format!("hub:{}/{fname}", zenko_core::HUB_SUBDIR_ZSTUDIO));
+            Json(json!({
+                "ok": true,
+                "path": hub_ref,
+                "hub_path": hub_ref,
+                "filename": fname,
+                "format": ext,
+                "bytes": bytes.len(),
+            }))
+            .into_response()
+        }
+        StudioProjectPayload::Nle(mut spec) => {
+            for clip in &mut spec.clips {
+                match resolve_jailed_zcraft_path(&state, &clip.path) {
+                    Ok((abs, _)) => clip.path = abs.display().to_string(),
+                    Err(err) => return err.into_response(),
+                }
+            }
+            let rendered = tokio::task::spawn_blocking(move || -> std::result::Result<(Vec<u8>, &'static str), String> {
+                match fmt_str.as_str() {
+                    "otio" => Ok((
+                        export_nle_to_otio_json(&spec)
+                            .map_err(|e| e.to_string())?
+                            .into_bytes(),
+                        "otio",
+                    )),
+                    "edl" => Ok((export_nle_to_edl(&spec).into_bytes(), "edl")),
+                    "fcpxml" => Ok((
+                        export_nle_to_fcpxml(&spec)
+                            .map_err(|e| e.to_string())?
+                            .into_bytes(),
+                        "fcpxml",
+                    )),
+                    _ => {
+                        let (b, _) =
+                            render_nle_edit(&spec, StudioVideoFormat::Mp4, VideoEncoderMode::Auto, None)
+                                .map_err(|e| e.to_string())?;
+                        Ok((b, "mp4"))
+                    }
+                }
+            })
+            .await;
+            let (bytes, ext) = match rendered {
+                Ok(Ok(v)) => v,
+                Ok(Err(msg)) => {
+                    return (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        Json(json!({ "error": msg })),
+                    )
+                        .into_response();
+                }
+                Err(e) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": format!("NLE render worker failed: {e}") })),
+                    )
+                        .into_response();
+                }
+            };
+            let vault_dir = match ensure_zstudio_vault_dir(&state).await {
+                Ok(d) => d,
+                Err(err) => return err.into_response(),
+            };
+            let fname = sanitize_filename(&format!("{stem}_{ts}.{ext}"));
+            let written = match write_jailed_file_no_symlink(&vault_dir, &fname, &bytes).await {
+                Ok(p) => p,
+                Err(err) => return err.into_response(),
+            };
+            let hub_ref = resolve_hub_ref(&state, &written)
+                .unwrap_or_else(|| format!("hub:{}/{fname}", zenko_core::HUB_SUBDIR_ZSTUDIO));
+            Json(json!({
+                "ok": true,
+                "path": hub_ref,
+                "hub_path": hub_ref,
+                "filename": fname,
+                "format": ext,
+                "bytes": bytes.len(),
+            }))
+            .into_response()
+        }
+    }
 }

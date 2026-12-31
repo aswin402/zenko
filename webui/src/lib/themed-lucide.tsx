@@ -202,6 +202,9 @@ import TimerRaw from 'lucide-react/dist/esm/icons/timer.js'
 import TrendingDownRaw from 'lucide-react/dist/esm/icons/trending-down.js'
 import TrendingUpRaw from 'lucide-react/dist/esm/icons/trending-up.js'
 import WindRaw from 'lucide-react/dist/esm/icons/wind.js'
+import FilmRaw from 'lucide-react/dist/esm/icons/film.js'
+import Redo2Raw from 'lucide-react/dist/esm/icons/redo-2.js'
+import SaveRaw from 'lucide-react/dist/esm/icons/save.js'
 
 export type { LucideIcon, LucideProps }
 
@@ -505,3 +508,6 @@ export const Timer = createDirectIcon('Timer', TimerRaw)
 export const TrendingDown = createDirectIcon('TrendingDown', TrendingDownRaw)
 export const TrendingUp = createDirectIcon('TrendingUp', TrendingUpRaw)
 export const Wind = createDirectIcon('Wind', WindRaw)
+export const Film = createDirectIcon('Film', FilmRaw)
+export const Redo2 = createDirectIcon('Redo2', Redo2Raw)
+export const Save = createDirectIcon('Save', SaveRaw)

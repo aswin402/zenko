@@ -24,14 +24,16 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Save,
   Shuffle,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   Upload,
   X,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { ZSTUDIO_API } from '@/lib/zcraft-links'
+import { ZSTUDIO_API, sanitizeProjectSlug } from '@/lib/zcraft-links'
 import { parseRadianceHdrRgbe, type DecodedEquirectHdr } from './model3d/envmap'
 import { buildProceduralTorusKnotModel, parseModel3DBuffer } from './model3d/parsers'
 import { Model3DWebGLRenderer } from './model3d/renderer'
@@ -59,6 +61,8 @@ import {
   type MaterialStudioState,
   type ParsedModel3D,
   type ParsedSubMesh,
+  type SkinningMode,
+  type SubMeshMaterialOverride,
   type ViewerEnvPreset,
   type ViewerRenderSettings,
   type ViewerShadingMode,
@@ -144,8 +148,13 @@ export function ZenkoModel3DViewer({
   // Inspector & Popover chrome
   const [openPopover, setOpenPopover] = useState<OpenPopover>(null)
   const [showPartsDrawer, setShowPartsDrawer] = useState(false)
+  const [showMorphsDrawer, setShowMorphsDrawer] = useState(false)
   const [selectedMeshIdx, setSelectedMeshIdx] = useState<number | null>(null)
   const [hiddenMeshes, setHiddenMeshes] = useState<Set<number>>(() => new Set())
+  const [skinningMode, setSkinningMode] = useState<SkinningMode>('dual_quat')
+  const [morphWeightOverrides, setMorphWeightOverrides] = useState<Record<string, number>>({})
+  const [materialOverrides, setMaterialOverrides] = useState<Record<number, SubMeshMaterialOverride>>({})
+  const [savingProject, setSavingProject] = useState(false)
 
   // Multi-clip animation controls
   const [activeClipIdx, setActiveClipIdx] = useState(0)
@@ -174,6 +183,9 @@ export function ZenkoModel3DViewer({
     autoSpin,
     selectedMeshIdx,
     hiddenMeshes,
+    skinningMode,
+    morphWeightOverrides,
+    materialOverrides,
   })
 
   useEffect(() => {
@@ -188,6 +200,9 @@ export function ZenkoModel3DViewer({
       autoSpin,
       selectedMeshIdx,
       hiddenMeshes,
+      skinningMode,
+      morphWeightOverrides,
+      materialOverrides,
     }
   }, [
     shading,
@@ -200,6 +215,9 @@ export function ZenkoModel3DViewer({
     autoSpin,
     selectedMeshIdx,
     hiddenMeshes,
+    skinningMode,
+    morphWeightOverrides,
+    materialOverrides,
   ])
 
   const activeClip = useMemo(
@@ -284,6 +302,9 @@ export function ZenkoModel3DViewer({
     setError(null)
     setSelectedMeshIdx(null)
     setHiddenMeshes(new Set())
+    setMorphWeightOverrides({})
+    setMaterialOverrides({})
+    setShowMorphsDrawer(false)
     setActiveClipIdx(0)
     animTimeRef.current = 0
     setAnimTimeUi(0)
@@ -457,6 +478,70 @@ export function ZenkoModel3DViewer({
       setMatSaving(false)
     }
   }, [matSaving, matState])
+
+  const handleSaveMaterialProject = useCallback(async () => {
+    if (savingProject) return
+    setSavingProject(true)
+    setMatStatus(null)
+    try {
+      const submeshOverrides = Object.entries(materialOverrides).map(([idxStr, ov]) => {
+        const sm = model?.subMeshes[Number(idxStr)]
+        return {
+          name: sm?.name || `Part ${Number(idxStr) + 1}`,
+          color: ov.color ?? null,
+          roughness: ov.roughness ?? null,
+          metallic: ov.metallic ?? null,
+          clearcoat: ov.clearcoat ?? null,
+          emissive: ov.emissive ?? null,
+        }
+      })
+      const dotIdx = title.lastIndexOf('.')
+      const titleStem = dotIdx > 0 ? title.slice(0, dotIdx) : title
+      const baseSlug = sanitizeProjectSlug(
+        matState.active ? matState.preset : titleStem,
+        'material_study',
+      )
+      const resp = await fetch(ZSTUDIO_API.projectSave, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: baseSlug,
+          payload: {
+            kind: 'material',
+            spec: {
+              title: matState.active ? `${matState.preset} (${matState.primitive})` : title,
+              preset: matState.preset,
+              primitive: matState.primitive,
+              seed: matState.seed,
+              uv_scale: matState.uvScale,
+              normal_scale: matState.normalScale,
+              roughness_scale: matState.roughnessScale,
+              metallic_scale: matState.metallicScale,
+              pack_preset: matState.packPreset,
+              bit_depth_16: matState.bitDepth16,
+              size: 512,
+              submesh_overrides: submeshOverrides,
+            },
+          },
+        }),
+      })
+      const data = (await resp.json().catch(() => null)) as {
+        ok?: boolean
+        hub_path?: string
+        error?: string
+      } | null
+      if (!resp.ok || !data?.ok || !data.hub_path) {
+        setMatStatus(data?.error || 'Failed to save .zstudio.json')
+        return
+      }
+      setMatSavedGlb(data.hub_path)
+      setMatStatus('Saved .zstudio.json project')
+    } catch {
+      setMatStatus('Failed to save .zstudio.json')
+    } finally {
+      setSavingProject(false)
+    }
+  }, [savingProject, materialOverrides, model, matState, title])
 
   const handleLoadHdrFile = useCallback(async (file: File | null | undefined) => {
     if (!file) return
@@ -1112,12 +1197,54 @@ export function ZenkoModel3DViewer({
 
         {/* Right Utility Actions */}
         <div className="flex items-center gap-1">
+          {model && model.skins.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setSkinningMode((m) => (m === 'dual_quat' ? 'lbs' : 'dual_quat'))}
+              className="inline-flex items-center gap-1 rounded-md border border-[var(--accent)]/45 bg-[var(--accent)]/10 px-1.5 py-1 font-mono text-[10px] font-medium text-[var(--accent)] transition-colors hover:bg-[var(--accent)]/20"
+              title="Toggle GPU skeletal skinning algorithm: Dual-Quaternion (volume-preserving) vs Linear Blend Skinning"
+            >
+              <span>{skinningMode === 'dual_quat' ? 'DQ' : 'LBS'}</span>
+              <span className="opacity-75">·{model.totalBoneCount}b</span>
+            </button>
+          )}
+
+          {model && model.morphTargetNames.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowMorphsDrawer((v) => {
+                  const next = !v
+                  if (next) {
+                    setShowPartsDrawer(false)
+                    setShowMaterialDrawer(false)
+                  }
+                  return next
+                })
+              }}
+              className={cn(
+                'inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors',
+                showMorphsDrawer || Object.keys(morphWeightOverrides).length > 0
+                  ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)]'
+                  : 'border-transparent text-[var(--muted)] hover:bg-[var(--bg)]/60 hover:text-[var(--fg)]',
+              )}
+              title="Interactive glTF Morph Targets / Blendshapes"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Morphs</span>
+              <span className="font-mono text-[10px]">{model.morphTargetNames.length}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => {
               setShowMaterialDrawer((v) => {
                 const next = !v
-                if (next) setShowPartsDrawer(false)
+                if (next) {
+                  setShowPartsDrawer(false)
+                  setShowMorphsDrawer(false)
+                }
                 return next
               })
             }}
@@ -1142,7 +1269,10 @@ export function ZenkoModel3DViewer({
             onClick={() => {
               setShowPartsDrawer((v) => {
                 const next = !v
-                if (next) setShowMaterialDrawer(false)
+                if (next) {
+                  setShowMaterialDrawer(false)
+                  setShowMorphsDrawer(false)
+                }
                 return next
               })
             }}
@@ -1515,19 +1645,98 @@ export function ZenkoModel3DViewer({
                   )}
                 </div>
               )}
-              <button
-                type="button"
-                disabled={matSaving}
-                onClick={() => void handleSaveMaterialPack()}
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-[var(--accent)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--primary-fg)] transition-opacity hover:opacity-90 disabled:opacity-50"
-              >
-                {matSaving ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                ) : (
-                  <Download className="h-3 w-3" />
-                )}
-                <span>{matSaving ? 'Exporting Pack…' : 'Save Material Pack'}</span>
-              </button>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  disabled={matSaving}
+                  onClick={() => void handleSaveMaterialPack()}
+                  className="inline-flex items-center justify-center gap-1 rounded-md bg-[var(--accent)] px-2 py-1.5 text-[10.5px] font-medium text-[var(--primary-fg)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                >
+                  {matSaving ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Download className="h-3 w-3" />
+                  )}
+                  <span>{matSaving ? 'Exporting…' : 'Export GLB'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={savingProject}
+                  onClick={() => void handleSaveMaterialProject()}
+                  className="inline-flex items-center justify-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5 text-[10.5px] font-medium text-[var(--fg)] transition-colors hover:border-[var(--accent)]/60 hover:text-[var(--accent)] disabled:opacity-50"
+                  title="Save editable material preset & part overrides as a .zstudio.json project"
+                >
+                  {savingProject ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Save className="h-3 w-3" />
+                  )}
+                  <span>.zstudio.json</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Collapsible Blendshapes / Morph Targets Drawer */}
+        {showMorphsDrawer && model && model.morphTargetNames.length > 0 && (
+          <div className="absolute right-2.5 top-2.5 bottom-16 z-20 flex w-60 flex-col overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)]/94 backdrop-blur-md shadow-xl">
+            <div className="flex items-center justify-between border-b border-[var(--border)] px-2.5 py-2">
+              <div className="flex items-center gap-1.5">
+                <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <span className="text-[11px] font-semibold text-[var(--fg)]">Blendshapes</span>
+              </div>
+              {Object.keys(morphWeightOverrides).length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setMorphWeightOverrides({})}
+                  className="font-mono text-[9.5px] text-[var(--accent)] hover:underline"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+            <div className="flex-1 space-y-2.5 overflow-y-auto p-2.5">
+              {model.morphTargetNames.map((tName) => {
+                const defaultW =
+                  model.subMeshes
+                    .find((sm) => sm.morphTargets.some((m) => m.name === tName))
+                    ?.defaultMorphWeights[
+                      model.subMeshes
+                        .find((sm) => sm.morphTargets.some((m) => m.name === tName))
+                        ?.morphTargets.findIndex((m) => m.name === tName) ?? 0
+                    ] ?? 0
+                const val = morphWeightOverrides[tName] ?? defaultW
+                const isOverridden = morphWeightOverrides[tName] !== undefined
+                return (
+                  <div key={tName}>
+                    <div className="flex items-center justify-between font-mono text-[10px]">
+                      <span
+                        className={cn(
+                          'truncate pr-2',
+                          isOverridden ? 'text-[var(--accent)] font-medium' : 'text-[var(--muted)]',
+                        )}
+                        title={tName}
+                      >
+                        {tName}
+                      </span>
+                      <span className="shrink-0 text-[var(--fg)]">{val.toFixed(2)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={val}
+                      onChange={(e) => {
+                        const nextV = Number(e.target.value)
+                        setMorphWeightOverrides((prev) => ({ ...prev, [tName]: nextV }))
+                      }}
+                      className="h-1 w-full cursor-pointer accent-[var(--accent)]"
+                    />
+                  </div>
+                )
+              })}
             </div>
           </div>
         )}
@@ -1613,6 +1822,67 @@ export function ZenkoModel3DViewer({
                 )
               })}
             </div>
+
+            {/* Live Selected-Part PBR Override Sliders */}
+            {selectedMeshIdx !== null && model.subMeshes[selectedMeshIdx] && (
+              <div className="space-y-1.5 border-t border-[var(--border)] bg-[var(--bg)]/45 p-2">
+                <div className="flex items-center justify-between">
+                  <span className="truncate text-[10px] font-semibold text-[var(--fg)]">
+                    {model.subMeshes[selectedMeshIdx].name} PBR
+                  </span>
+                  {materialOverrides[selectedMeshIdx] && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMaterialOverrides((prev) => {
+                          const next = { ...prev }
+                          delete next[selectedMeshIdx]
+                          return next
+                        })
+                      }
+                      className="font-mono text-[9.5px] text-[var(--accent)] hover:underline"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+                {(
+                  [
+                    ['roughness', 'Rough', model.subMeshes[selectedMeshIdx].roughness],
+                    ['metallic', 'Metal', model.subMeshes[selectedMeshIdx].metallic],
+                    ['clearcoat', 'Coat', model.subMeshes[selectedMeshIdx].clearcoat],
+                  ] as const
+                ).map(([key, label, baseVal]) => {
+                  const curVal = materialOverrides[selectedMeshIdx]?.[key] ?? baseVal
+                  return (
+                    <div key={key}>
+                      <div className="flex items-center justify-between font-mono text-[9.5px]">
+                        <span className="text-[var(--muted)]">{label}</span>
+                        <span className="text-[var(--fg)]">{curVal.toFixed(2)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={curVal}
+                        onChange={(e) => {
+                          const v = Number(e.target.value)
+                          setMaterialOverrides((prev) => ({
+                            ...prev,
+                            [selectedMeshIdx]: {
+                              ...(prev[selectedMeshIdx] ?? {}),
+                              [key]: v,
+                            },
+                          }))
+                        }}
+                        className="h-1 w-full cursor-pointer accent-[var(--accent)]"
+                      />
+                    </div>
+                  )
+                })}
+              </div>
+            )}
           </div>
         )}
 
@@ -1641,6 +1911,18 @@ export function ZenkoModel3DViewer({
               <span>{model.triCount.toLocaleString()} tris</span>
               <span>·</span>
               <span>{model.vertCount.toLocaleString()} verts</span>
+              {model.totalBoneCount > 0 && (
+                <>
+                  <span>·</span>
+                  <span className="text-[var(--accent)]">{model.totalBoneCount} bones</span>
+                </>
+              )}
+              {model.morphTargetNames.length > 0 && (
+                <>
+                  <span>·</span>
+                  <span className="text-[var(--accent)]">{model.morphTargetNames.length} morphs</span>
+                </>
+              )}
               {customHdrInfo && (
                 <>
                   <span>·</span>

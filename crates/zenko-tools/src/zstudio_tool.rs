@@ -707,12 +707,8 @@ async fn handle_create_scene(
     })?;
     jail_canvas_scene3d_paths(ctx, &mut spec)?;
     let stem = spec.title.as_deref().unwrap_or("studio").to_string();
-    let fmt = if matches!(default_fmt, StudioImageFormat::Svg) {
-        StudioImageFormat::Svg
-    } else {
-        resolve_format(args, default_fmt)
-    };
-    let action_name = if matches!(fmt, StudioImageFormat::Svg) {
+    let fmt = resolve_format(args, default_fmt);
+    let action_name = if matches!(default_fmt, StudioImageFormat::Svg) {
         "create_svg"
     } else {
         "create_image"
@@ -5711,6 +5707,85 @@ async fn render_project_payload(
             }));
             Ok(out)
         }
+        StudioProjectPayload::Material(mat_spec) => {
+            let preset_slug = mat_spec
+                .preset
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(zenko_zstudio::MATERIAL_PRESET_NAMES[0])
+                .to_string();
+            let dim = mat_spec
+                .size
+                .unwrap_or(zenko_zstudio::DEFAULT_MATERIAL_MAP_DIM)
+                .clamp(zenko_zstudio::MIN_MATERIAL_MAP_DIM, 1024);
+            let seed = mat_spec.seed;
+            let uv_scale = mat_spec.uv_scale.clamp(0.25, 16.0);
+            let normal_scale = mat_spec.normal_scale.clamp(0.0, 4.0);
+            let (prim_id, primitive) =
+                zenko_zstudio::resolve_showcase_primitive(mat_spec.primitive.as_deref());
+            let (glb_bytes, triangles, mat_name) = tokio::task::spawn_blocking(move || {
+                let spec = zenko_zstudio::compile_material_preset(&preset_slug, dim, seed)
+                    .ok_or_else(|| {
+                        ZStudioError::invalid_arg(
+                            format!("unknown material preset `{preset_slug}`"),
+                            "Use a valid procedural PBR preset name.",
+                        )
+                    })?;
+                let baked = zenko_zstudio::cook_material_graph(&spec, None)?;
+                let theme = resolve_theme(Some(DEFAULT_DECK_THEME_ID));
+                let (bytes, stats) = zenko_zstudio::export_baked_material_showcase_glb(
+                    &baked,
+                    &primitive,
+                    uv_scale,
+                    normal_scale,
+                    theme,
+                )?;
+                Ok::<_, ZStudioError>((bytes, stats.triangle_count, baked.name))
+            })
+            .await
+            .map_err(|e| ZStudioError::render(format!("Material project render failed: {e}")))??;
+
+            let stem = mat_spec.title.as_deref().unwrap_or(&file.name).to_string();
+            let raw_out = args
+                .get("output")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| default_vault_output(&stem, "glb"));
+            let out_path = resolve_output_path(ctx, &raw_out)?;
+            let vault_ref = write_output_with_vault(ctx, args, &out_path, &glb_bytes).await?;
+            let display_out =
+                format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+            let mut obj = json!({
+                "success": true,
+                "action": "patch_project",
+                "project_path": project_display,
+                "project": file.name,
+                "revision": file.revision,
+                "rendered": true,
+                "output": display_out,
+                "vault_path": vault_ref,
+                "material": mat_name,
+                "primitive": prim_id,
+                "triangles": triangles,
+                "bytes": glb_bytes.len(),
+            });
+            if let (Some(dst), Some(src)) = (obj.as_object_mut(), extra_meta.as_object()) {
+                for (k, v) in src {
+                    dst.insert(k.clone(), v.clone());
+                }
+            }
+            let mut out = ToolOutput::ok(obj.to_string());
+            out.metadata = Some(json!({
+                "path": out_path.display().to_string(),
+                "hub_path": vault_ref,
+                "bytes": glb_bytes.len(),
+                "vision_attached": false,
+            }));
+            Ok(out)
+        }
     }
 }
 
@@ -9823,6 +9898,81 @@ mod tests {
         assert!(!quad.is_error, "quad override failed: {}", quad.content);
         let quad_json: Value = serde_json::from_str(&quad.content).expect("quad json");
         assert_eq!(quad_json["view"], "quad");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn create_svg_respects_explicit_png_webp_and_pdf_formats() {
+        let root = std::env::temp_dir().join(format!("zenko_zstudio_svgfmt_{}", zenko_core::new_id()));
+        let ctx = test_tool_ctx(&root);
+        let tool = ZStudioTool::new();
+
+        // 1. Default `create_svg` (no format, no raster ext) still produces SVG
+        let svg_out = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_svg",
+                    "width": 200,
+                    "height": 100,
+                    "output": "hub:zstudio/default_vec.svg",
+                    "layers": [{ "kind": "rect", "x": 10, "y": 10, "width": 180, "height": 80, "fill": "#ea5829" }]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("create_svg default");
+        assert!(!svg_out.is_error, "svg failed: {}", svg_out.content);
+        let svg_bytes = std::fs::read(ctx.hub_dir.join("zstudio/default_vec.svg")).expect("read svg");
+        assert!(String::from_utf8_lossy(&svg_bytes).contains("<svg"));
+
+        // 2. Explicit `format: "png"` on `create_svg` rasterizes to real PNG bytes (PNG magic header)
+        let png_out = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_svg",
+                    "format": "png",
+                    "width": 200,
+                    "height": 100,
+                    "output": "hub:zstudio/rasterized_from_svg.png",
+                    "layers": [{ "kind": "rect", "x": 10, "y": 10, "width": 180, "height": 80, "fill": "#ea5829" }]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("create_svg as png");
+        assert!(!png_out.is_error, "svg->png failed: {}", png_out.content);
+        let png_bytes =
+            std::fs::read(ctx.hub_dir.join("zstudio/rasterized_from_svg.png")).expect("read png");
+        assert!(
+            png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "create_svg(format=\"png\") must emit real PNG magic bytes"
+        );
+
+        // 3. Extension-inferred `.pdf` on `create_svg` emits real PDF header
+        let pdf_out = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_svg",
+                    "width": 200,
+                    "height": 100,
+                    "output": "hub:zstudio/vector_from_svg.pdf",
+                    "layers": [{ "kind": "rect", "x": 10, "y": 10, "width": 180, "height": 80, "fill": "#ea5829" }]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("create_svg as pdf");
+        assert!(!pdf_out.is_error, "svg->pdf failed: {}", pdf_out.content);
+        let pdf_bytes =
+            std::fs::read(ctx.hub_dir.join("zstudio/vector_from_svg.pdf")).expect("read pdf");
+        assert!(
+            pdf_bytes.starts_with(b"%PDF-"),
+            "create_svg(output=\"...pdf\") must emit real PDF bytes"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

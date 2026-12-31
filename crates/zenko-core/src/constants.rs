@@ -1845,6 +1845,11 @@ pub const TOOL_NAME_ALIASES: &[(&str, &str)] = &[
     ("memory", TOOL_MEMORY),
     ("cron", TOOL_CRON),
     ("browser", TOOL_ZBROWSER),
+    ("desktop", TOOL_DESKTOP_GUI),
+    ("gui", TOOL_DESKTOP_GUI),
+    ("desktop_automation", TOOL_DESKTOP_GUI),
+    ("screen_capture", TOOL_DESKTOP_GUI),
+    ("screenshot", TOOL_DESKTOP_GUI),
     ("office", TOOL_ZCRAFT),
     ("document_tool", TOOL_ZCRAFT),
     ("pdf_tool", TOOL_ZCRAFT),
@@ -2876,6 +2881,7 @@ pub const READ_LESS_DEDUP_EXTRA_TOOLS: &[&str] = &[
     TOOL_ZSEARCH_RECALL,
     TOOL_ZCRAWL,
     TOOL_ZBROWSER,
+    TOOL_DESKTOP_GUI,
     TOOL_ZCRAFT,
     TOOL_ZSTUDIO,
     TOOL_ZDATA,
@@ -3319,6 +3325,7 @@ pub const PLAN_MODE_SCOPED_TOOLS: &[&str] = &[
     TOOL_TOKEN_ECONOMY,
     TOOL_ZPOWERS,
     TOOL_ZBROWSER,
+    TOOL_DESKTOP_GUI,
     TOOL_ZCRAFT,
     TOOL_ZSTUDIO,
     TOOL_ZDATA,
@@ -3348,6 +3355,7 @@ pub const MICROCOMPACTABLE_TOOLS: &[&str] = &[
     TOOL_ZSEARCH_RECALL,
     TOOL_ZCRAWL,
     TOOL_ZBROWSER,
+    TOOL_DESKTOP_GUI,
     TOOL_ZCRAFT,
     TOOL_ZSTUDIO,
     TOOL_ZDATA,
@@ -3741,6 +3749,7 @@ pub const ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS: &[&str] = &[
     TOOL_WORKFLOW,
     TOOL_HOST_ENV,
     TOOL_DESKTOP_OPEN,
+    TOOL_DESKTOP_GUI,
     TOOL_ZCRAFT,
     TOOL_ZSTUDIO,
     TOOL_ZDATA,
@@ -4586,6 +4595,10 @@ pub const TOOL_INPUT_EXAMPLES: &[(&str, &str)] = &[
         r#"{"action":"extract","url":"https://example.com"}"#,
     ),
     (
+        TOOL_DESKTOP_GUI,
+        r#"{"action":"screenshot","annotated":true}"#,
+    ),
+    (
         TOOL_ZCRAFT,
         r##"{"action":"create_pdf","output":"report.pdf","title":"Summary","markdown":"# Overview\n..."}"##,
     ),
@@ -4614,7 +4627,7 @@ pub fn lookup_tool_input_example(tool_name: &str) -> Option<&'static str> {
         })
 }
 pub const APPLY_PATCH_BLOCK_ANCHOR_MIN_SIMILARITY: f64 = 0.80;
-pub const SPECIALIZED_DOMAINS_INDEX_POLICY: &str = "specialized_domains_index: On-demand deferred suites via `tool_search(query)` + `invoke_tool(tool, args)`: browser (`zbrowser`), PDF/office docs (`zcraft`), 3D models/GLB/STL/OBJ/CAD/SVG/image/motion/video (`zstudio`), SQL/data science (`zdata`), sidebar widgets (`widget_tool`), web research (`research_vault`, `zcrawl`, `web_fetch`), host apps (`host_env`, `desktop_open`), diagrams/graphs (`arch_map`, `knowledge_graph`), skills (`skill_compile`, `skill_eval`, `skill_manage`), git/LSP/refactor (`git_tool`, `lsp_tool`, `code_refactor`), memory/brain (`memory_tool`, `project_brain`, `knowledge_catalog`).";
+pub const SPECIALIZED_DOMAINS_INDEX_POLICY: &str = "specialized_domains_index: On-demand deferred suites via `tool_search(query)` + `invoke_tool(tool, args)`: browser (`zbrowser`), native desktop GUI automation & Set-of-Mark visual QA (`desktop_gui`), PDF/office docs (`zcraft`), 3D models/GLB/STL/OBJ/CAD/SVG/image/motion/video (`zstudio`), SQL/data science (`zdata`), sidebar widgets (`widget_tool`), web research (`research_vault`, `zcrawl`, `web_fetch`), host apps (`host_env`, `desktop_open`), diagrams/graphs (`arch_map`, `knowledge_graph`), skills (`skill_compile`, `skill_eval`, `skill_manage`), git/LSP/refactor (`git_tool`, `lsp_tool`, `code_refactor`), memory/brain (`memory_tool`, `project_brain`, `knowledge_catalog`).";
 pub const ORCH_STAGE_MODEL_BOOSTER: &str = "model_booster";
 pub const IPC_METHOD_MODEL_RELIABILITY: &str = "models.reliability";
 // Deterministic Self-Improvement Benchmark & Regression Eval Harness
@@ -5173,6 +5186,75 @@ pub fn is_zpowers_args_mutating(args: &serde_json::Value) -> bool {
 // ── Host Environment Registry (`zenko://host/`), Semantic Directory Bookmarks & Detached Desktop Launch ──
 pub const TOOL_HOST_ENV: &str = "host_env";
 pub const TOOL_DESKTOP_OPEN: &str = "desktop_open";
+pub const TOOL_DESKTOP_GUI: &str = "desktop_gui";
+
+/// Declarative actions supported by the native `desktop_gui` accessibility + Set-of-Mark visual QA tool.
+pub const DESKTOP_GUI_ACTIONS: &[&str] = &[
+    "status",
+    "windows",
+    "tree",
+    "screenshot",
+    "click",
+    "type",
+    "press_key",
+    "scroll",
+    "focus",
+    "clipboard_read",
+    "clipboard_write",
+    "wait",
+    "diff",
+];
+/// Read-only `desktop_gui` actions permitted in Plan Mode and executed with `ToolConcurrency::Shared`.
+pub const DESKTOP_GUI_READ_ONLY_ACTIONS: &[&str] = &[
+    "status",
+    "windows",
+    "tree",
+    "screenshot",
+    "clipboard_read",
+    "wait",
+    "diff",
+];
+pub const DESKTOP_GUI_MOUSE_BUTTONS: &[&str] = &["left", "right", "middle"];
+pub const DESKTOP_GUI_SCROLL_DIRECTIONS: &[&str] = &["up", "down", "left", "right"];
+pub const DESKTOP_GUI_DIFF_OPS: &[&str] = &["baseline", "compare", "clear"];
+pub const DESKTOP_GUI_MAX_NODES: usize = 180;
+pub const DESKTOP_GUI_MAX_TREE_DEPTH: usize = 12;
+pub const DESKTOP_GUI_VISION_MAX_DIM: u32 = 1440;
+pub const DESKTOP_GUI_WAIT_MS_MIN: u64 = 50;
+pub const DESKTOP_GUI_WAIT_MS_MAX: u64 = 15_000;
+pub const DESKTOP_GUI_DBUS_TIMEOUT_SECS: u64 = 5;
+pub const DESKTOP_GUI_SCREENSHOT_TIMEOUT_SECS: u64 = 10;
+pub const DESKTOP_GUI_INPUT_TIMEOUT_SECS: u64 = 5;
+pub const DESKTOP_GUI_DIFF_DEFAULT_TOLERANCE: u8 = 12;
+
+/// Linux D-Bus AT-SPI2 & XDG Desktop Portal well-known names, paths, and interfaces.
+pub const DESKTOP_GUI_AT_SPI_BUS_NAME: &str = "org.a11y.Bus";
+pub const DESKTOP_GUI_AT_SPI_BUS_PATH: &str = "/org/a11y/bus";
+pub const DESKTOP_GUI_AT_SPI_BUS_IFACE: &str = "org.a11y.Bus";
+pub const DESKTOP_GUI_AT_SPI_REGISTRY_NAME: &str = "org.a11y.atspi.Registry";
+pub const DESKTOP_GUI_AT_SPI_ROOT_PATH: &str = "/org/a11y/atspi/accessible/root";
+pub const DESKTOP_GUI_AT_SPI_ACCESSIBLE_IFACE: &str = "org.a11y.atspi.Accessible";
+pub const DESKTOP_GUI_AT_SPI_COMPONENT_IFACE: &str = "org.a11y.atspi.Component";
+pub const DESKTOP_GUI_AT_SPI_ACTION_IFACE: &str = "org.a11y.atspi.Action";
+pub const DESKTOP_GUI_AT_SPI_EDITABLE_TEXT_IFACE: &str = "org.a11y.atspi.EditableText";
+pub const DESKTOP_GUI_AT_SPI_VALUE_IFACE: &str = "org.a11y.atspi.Value";
+pub const DESKTOP_GUI_PORTAL_NAME: &str = "org.freedesktop.portal.Desktop";
+pub const DESKTOP_GUI_PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+pub const DESKTOP_GUI_PORTAL_SCREENSHOT_IFACE: &str = "org.freedesktop.portal.Screenshot";
+pub const DESKTOP_GUI_PORTAL_REQUEST_IFACE: &str = "org.freedesktop.portal.Request";
+
+/// Returns `true` when `desktop_gui` tool arguments mutate desktop UI state or clipboard.
+pub fn is_desktop_gui_args_mutating(args: &serde_json::Value) -> bool {
+    match args
+        .get("action")
+        .and_then(serde_json::Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some(act) => !DESKTOP_GUI_READ_ONLY_ACTIONS.contains(&act),
+        None => false,
+    }
+}
 pub const IPC_METHOD_HOST_SNAPSHOT: &str = "host.snapshot";
 pub const IPC_METHOD_HOST_REFRESH: &str = "host.refresh";
 pub const IPC_METHOD_HOST_BOOKMARK_DIR: &str = "host.bookmark_dir";
@@ -5364,7 +5446,7 @@ pub const HOST_XDG_USER_DIR_MAP: &[(&str, &str, &str)] = &[
 ];
 
 /// Compact Tier-1 KV-cache-frozen guidance for `zenko://host/`, `host_env`, and `desktop_open`.
-pub const HOST_ENV_ENVIRONMENT_POLICY: &str = "host_env_policy: Machine-local specs, installed GUI/CLI apps (including companion `*-mcp`/`*-cli` tools), default MIME handlers, semantic directory bookmarks, and learned app-task patterns live in `zenko://host/` (live-verified against disk, never exported in portable packs). Whenever the user asks to open a GUI app, play music, view an image/PDF/video, or navigate a personal folder (e.g. music, screenshots, downloads, projects), FIRST query `invoke_tool(tool=\"host_env\", ...)` (or `read_file(path=\"zenko://host/...\")`) to resolve the verified app, companion CLI, path, and learned pattern instead of guessing binaries or scanning `$HOME`. Launch GUI apps or open files/folders via `invoke_tool(tool=\"desktop_open\", ...)` (ExecPolicy-audited, argv-only, detached stdio so GUI apps never hang the shell). Whenever you discover a reusable multi-step app recipe (companion CLI flags, IPC socket payload, playlist/folder mapping), persist it via `invoke_tool(tool=\"host_env\", args={\"action\":\"record_pattern\",\"notes\":\"...\"})` or `bookmark_dir` so future requests succeed in 1-2 steps.";
+pub const HOST_ENV_ENVIRONMENT_POLICY: &str = "host_env_policy: Machine-local specs, installed GUI/CLI apps (including companion `*-mcp`/`*-cli` tools), default MIME handlers, semantic directory bookmarks, and learned app-task patterns live in `zenko://host/` (live-verified against disk, never exported in portable packs). Whenever the user asks to open a GUI app, play music, view an image/PDF/video, or navigate a personal folder (e.g. music, screenshots, downloads, projects), FIRST query `invoke_tool(tool=\"host_env\", ...)` (or `read_file(path=\"zenko://host/...\")`) to resolve the verified app, companion CLI, path, and learned pattern instead of guessing binaries or scanning `$HOME`. Launch GUI apps or open files/folders via `invoke_tool(tool=\"desktop_open\", ...)` (ExecPolicy-audited, argv-only, detached stdio so GUI apps never hang the shell). To inspect, visually verify, or interact with live native desktop GUI apps outside ZBrowser, use `invoke_tool(tool=\"desktop_gui\", ...)` — prefer `tree` (pure-Rust AT-SPI2 accessibility `[dN]` refs) + `screenshot(annotated=true)` (Vermilion Set-of-Mark overlays auto-attached for vision) + `click`/`type`/`press_key`/`scroll`/`focus` + `diff(diff_op=\"baseline\"|\"compare\")` instead of brittle shell `xdotool` guesses. Whenever you discover a reusable multi-step app recipe (companion CLI flags, IPC socket payload, playlist/folder mapping), persist it via `invoke_tool(tool=\"host_env\", args={\"action\":\"record_pattern\",\"notes\":\"...\"})` or `bookmark_dir` so future requests succeed in 1-2 steps.";
 
 /// Returns `true` when `host_env` tool arguments mutate host bookmarks, pinned defaults, or patterns.
 pub fn is_host_env_args_mutating(args: &serde_json::Value) -> bool {
