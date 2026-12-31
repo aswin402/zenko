@@ -305,6 +305,57 @@ pub fn compute_goldilocks_schema_budget_for_zmode(
     base.min(cap)
 }
 
+/// Computes the continuous local-compact tool-schema token budget (`420..=1,600` tok) for
+/// tight-window (`<=32K`) local GGUF / Ollama models, replacing the `1,800` cloud floor so
+/// 350M–9B models stay fast and sharp on CPU.
+pub fn compute_local_compact_schema_budget(context_window: u64, friction: f64) -> usize {
+    let f = friction.clamp(0.0, 1.0);
+    let base_cap = ((context_window as f64) * zenko_core::LOCAL_COMPACT_BUDGET_FRACTION).clamp(
+        zenko_core::LOCAL_COMPACT_BUDGET_MIN_TOKENS as f64,
+        zenko_core::LOCAL_COMPACT_BUDGET_MAX_TOKENS as f64,
+    );
+    let attenuated = base_cap * (1.0 - zenko_core::TOOL_BUDGET_FRICTION_DAMPING * f);
+    attenuated
+        .round()
+        .max(zenko_core::LOCAL_COMPACT_BUDGET_MIN_TOKENS as f64) as usize
+}
+
+/// Declaratively resolves the active `LocalToolProfile` for a turn (zero hardcoding, pure match):
+/// - Explicit per-turn override (`--profile` / `TurnOptions`) wins when non-`Auto`.
+/// - Per-runtime launcher config (`LocalModelRuntimeConfig::tool_profile`) wins next when non-`Auto`.
+/// - Under `Auto`, activates `CompactNative` for local-free tight-window (`<=32K`) or empirically
+///   high-friction local models (disabled when structured `output_schema` or subagent mode needs
+///   standard full prompts), keeping cloud/large-context models untouched (`Native`).
+pub fn resolve_effective_local_tool_profile(
+    explicit_override: Option<zenko_core::LocalToolProfile>,
+    runtime_entry: Option<&zenko_core::LocalModelRuntimeConfig>,
+    is_local_free: bool,
+    context_window: u64,
+    booster: &ModelBoosterProfile,
+    has_output_schema: bool,
+) -> zenko_core::LocalToolProfile {
+    use zenko_core::LocalToolProfile;
+    if let Some(ov) = explicit_override
+        && ov != LocalToolProfile::Auto
+    {
+        return ov;
+    }
+    if let Some(entry) = runtime_entry
+        && entry.tool_profile != LocalToolProfile::Auto
+    {
+        return entry.tool_profile;
+    }
+    match (
+        is_local_free,
+        has_output_schema,
+        context_window <= zenko_core::LOCAL_COMPACT_CONTEXT_THRESHOLD
+            || booster.empirical_high_friction,
+    ) {
+        (true, false, true) => LocalToolProfile::CompactNative,
+        _ => LocalToolProfile::Native,
+    }
+}
+
 /// Evaluates the unified continuous Goldilocks tool-budget & scaffolding profile from context
 /// capacity and empirical SQLite `model_reliability` telemetry.
 pub fn evaluate_model_booster_profile(
@@ -608,6 +659,10 @@ impl AdaptiveLoopState {
         let strategy = strategy_for_strikes(strikes);
 
         let lower_out = output.to_ascii_lowercase();
+        let is_readonly_not_found = tool_name == zenko_core::TOOL_READ_FILE
+            && (lower_out.contains("not found")
+                || lower_out.contains("no such file")
+                || lower_out.contains("does not exist"));
         let is_landlock_gui_block = tool_name == zenko_core::TOOL_SHELL_EXEC
             && zenko_core::LANDLOCK_GUI_SANDBOX_MARKERS
                 .iter()
@@ -657,7 +712,7 @@ impl AdaptiveLoopState {
         let should_emit = is_landlock_gui_block
             || !matched_cases.is_empty()
             || strategy != RecoveryStrategy::DirectFix
-            || compact_model_rails;
+            || (compact_model_rails && !is_readonly_not_found);
         if !should_emit {
             return None;
         }
@@ -1050,5 +1105,52 @@ mod tests {
             action.hint_xml
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn local_tool_profile_resolves_compact_for_tight_local_and_honors_overrides() {
+        use zenko_core::LocalToolProfile;
+        let clean_booster = ModelBoosterProfile {
+            compact_rails: true,
+            schema_diet: true,
+            empirical_high_friction: false,
+            friction_score: 0.0,
+            schema_budget_tokens: 1_800,
+            detail: None,
+        };
+        assert_eq!(
+            resolve_effective_local_tool_profile(None, None, true, 32_768, &clean_booster, false),
+            LocalToolProfile::CompactNative
+        );
+        assert_eq!(
+            resolve_effective_local_tool_profile(None, None, false, 128_000, &clean_booster, false),
+            LocalToolProfile::Native
+        );
+        assert_eq!(
+            resolve_effective_local_tool_profile(
+                Some(LocalToolProfile::CompactTscgGbnf),
+                None,
+                true,
+                32_768,
+                &clean_booster,
+                false
+            ),
+            LocalToolProfile::CompactTscgGbnf
+        );
+        assert_eq!(
+            resolve_effective_local_tool_profile(
+                Some(LocalToolProfile::Native),
+                None,
+                true,
+                16_384,
+                &clean_booster,
+                false
+            ),
+            LocalToolProfile::Native
+        );
+        let b_16k = compute_local_compact_schema_budget(16_384, 0.0);
+        let b_16k_fric = compute_local_compact_schema_budget(16_384, 0.8);
+        assert!((420..=1_600).contains(&b_16k));
+        assert!(b_16k_fric < b_16k && b_16k_fric >= 420);
     }
 }

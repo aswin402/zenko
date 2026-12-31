@@ -12,24 +12,28 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use zenko_core::{
-    FNV1A_OFFSET_BASIS, FNV1A_PRIME, GOLDILOCKS_BETA_COVERAGE, GOLDILOCKS_CONFUSION_THRESHOLD,
-    GOLDILOCKS_DELTA_ENTROPY, GOLDILOCKS_ENTROPY_TEMPERATURE, GOLDILOCKS_EXCESS_ENTROPY_TARGET,
-    GOLDILOCKS_GAMMA_CONFUSION, GOLDILOCKS_LAMBDA_CARDINALITY, GOLDILOCKS_MAX_CANDIDATE_POOL,
+    FNV1A_OFFSET_BASIS, FNV1A_PRIME, GOLDILOCKS_ASPECT_BLEND_WEIGHT, GOLDILOCKS_BETA_COVERAGE,
+    GOLDILOCKS_CLAUSE_BLEND_WEIGHT, GOLDILOCKS_CONFUSION_THRESHOLD,
+    GOLDILOCKS_CROSS_NS_SAME_VERB_MULT, GOLDILOCKS_DELTA_ENTROPY, GOLDILOCKS_ENTROPY_TEMPERATURE,
+    GOLDILOCKS_ETA_TOKEN_TAX, GOLDILOCKS_EXCESS_ENTROPY_TARGET, GOLDILOCKS_GAMMA_CONFUSION,
+    GOLDILOCKS_LAMBDA_CARDINALITY, GOLDILOCKS_MAX_CANDIDATE_POOL,
     GOLDILOCKS_PER_CLAUSE_FUNNEL_SEED, GOLDILOCKS_RELATIVE_UTILITY_CLIFF,
     GOLDILOCKS_STOP_THRESHOLD, GOLDILOCKS_UNCOVERED_CLAUSE_MIN_GAIN,
     TOOL_AUDIT_BLACK_HOLE_MAX_CONCEPT_CLUSTERS, TOOL_AUDIT_BLACK_HOLE_MAX_DESC_TOKENS,
     TOOL_AUDIT_MAX_FINDINGS, TOOL_AUDIT_SIBLING_SIMILARITY_THRESHOLD, TOOL_BM25_B,
     TOOL_BM25_EXACT_NAME_BOOST, TOOL_BM25_K1, TOOL_BM25_MIN_PREFIX_LEN, TOOL_BM25_MIN_SCORE,
-    TOOL_BM25_PREFIX_TF_WEIGHT, TOOL_BM25_STOPWORDS, TOOL_CLAUSE_CONJUNCTIONS,
-    TOOL_CONCEPT_CLUSTERS, TOOL_FORMAT_PRESERVE_EXTENSIONS, TOOL_GENERIC_MUTATION_NEG_VERBS,
-    TOOL_HYBRID_ALPHA_BM25, TOOL_HYBRID_CLAUSE_BEST_WEIGHT, TOOL_HYBRID_CLAUSE_WHOLE_WEIGHT,
-    TOOL_HYBRID_CONCEPT_DIM, TOOL_HYBRID_CONCEPT_WEIGHT, TOOL_HYBRID_DESTRUCTIVE_UNASKED_MULT,
-    TOOL_HYBRID_EMBED_DIM, TOOL_HYBRID_FINAL_MIN_SCORE, TOOL_HYBRID_LEX_CONF_K,
-    TOOL_HYBRID_MUTATION_READONLY_MULT, TOOL_HYBRID_NAME_TOKEN_IDF_BOOST,
-    TOOL_HYBRID_NEGATION_DESC_MULT, TOOL_HYBRID_NEGATION_NAME_MULT, TOOL_HYBRID_PATH_PLACEHOLDER,
-    TOOL_HYBRID_SEMANTIC_FLOOR, TOOL_HYBRID_SUBSTR_IDF_BOOST, TOOL_HYBRID_SUBWORD_DIM,
-    TOOL_HYBRID_SUBWORD_WEIGHT, TOOL_MUTATION_ACTION_VERBS, TOOL_NEGATION_CUES,
-    TOOL_PATH_FILE_EXTENSIONS, TOOL_READONLY_INTENT_TERMS, TOOL_STRICT_DESTRUCTIVE_VERBS, ToolSpec,
+    TOOL_BM25_PLUS_DELTA, TOOL_BM25_PREFIX_TF_WEIGHT, TOOL_BM25_STOPWORDS,
+    TOOL_CLAUSE_CONJUNCTIONS, TOOL_CONCEPT_CLUSTERS, TOOL_FORMAT_PRESERVE_EXTENSIONS,
+    TOOL_GENERIC_MUTATION_NEG_VERBS, TOOL_HYBRID_ALPHA_BM25, TOOL_HYBRID_ANTI_PATTERN_LAMBDA,
+    TOOL_HYBRID_CLAUSE_BEST_WEIGHT, TOOL_HYBRID_CLAUSE_WHOLE_WEIGHT, TOOL_HYBRID_CONCEPT_DIM,
+    TOOL_HYBRID_CONCEPT_WEIGHT, TOOL_HYBRID_DESTRUCTIVE_UNASKED_MULT, TOOL_HYBRID_EMBED_DIM,
+    TOOL_HYBRID_FINAL_MIN_SCORE, TOOL_HYBRID_LEX_CONF_K, TOOL_HYBRID_MUTATION_READONLY_MULT,
+    TOOL_HYBRID_NAME_TOKEN_IDF_BOOST, TOOL_HYBRID_NEGATION_DESC_MULT,
+    TOOL_HYBRID_NEGATION_NAME_MULT, TOOL_HYBRID_PATH_PLACEHOLDER, TOOL_HYBRID_SEMANTIC_FLOOR,
+    TOOL_HYBRID_SUBSTR_IDF_BOOST, TOOL_HYBRID_SUBWORD_DIM, TOOL_HYBRID_SUBWORD_WEIGHT,
+    TOOL_HYBRID_TDWA_DESC_WEIGHT, TOOL_HYBRID_TDWA_NAME_WEIGHT, TOOL_HYBRID_TDWA_SYNTH_WEIGHT,
+    TOOL_MUTATION_ACTION_VERBS, TOOL_NEGATION_CUES, TOOL_PATH_FILE_EXTENSIONS,
+    TOOL_READONLY_INTENT_TERMS, TOOL_STRICT_DESTRUCTIVE_VERBS, ToolPreconditionContract, ToolSpec,
 };
 
 /// Optional runtime ranking overrides supplied by Batch 2+ subsystems
@@ -53,12 +57,16 @@ pub(crate) struct IndexedToolDoc {
     pub(crate) spec: ToolSpec,
     pub(crate) lower_name: String,
     pub(crate) lower_toolset: String,
+    pub(crate) namespace: String,
+    pub(crate) action_verb: Option<String>,
     pub(crate) name_tokens: Vec<String>,
     pub(crate) name_stems: HashSet<String>,
     pub(crate) pos_tokens: Vec<String>,
     pub(crate) pos_stems: HashSet<String>,
+    pub(crate) anti_phrases: Vec<(HashSet<String>, [f32; TOOL_HYBRID_EMBED_DIM])>,
     pub(crate) embedding: [f32; TOOL_HYBRID_EMBED_DIM],
     pub(crate) concept_mask: u64,
+    pub(crate) token_cost: usize,
     pub(crate) strict_destructive_name_stems: Vec<String>,
     pub(crate) mutation_name_stems: Vec<String>,
 }
@@ -538,22 +546,63 @@ pub(crate) fn parse_search_query(raw_query: &str) -> ParsedSearchQuery {
     }
 }
 
-/// Builds a pre-indexed document representation for a single tool.
+fn extract_tool_namespace_and_verb(name: &str, toolset_slug: &str) -> (String, Option<String>) {
+    let lower = name.to_ascii_lowercase();
+    let (ns, bare) = match lower.strip_prefix("mcp__") {
+        Some(rest) => match rest.split_once("__") {
+            Some((srv, tool)) => (format!("mcp:{srv}"), tool),
+            None => ("mcp".to_string(), rest),
+        },
+        None => (toolset_slug.to_ascii_lowercase(), lower.as_str()),
+    };
+    let verb = bare
+        .split(['_', '.', '-'])
+        .find(|seg| seg.len() >= 2)
+        .map(light_stem);
+    (ns, verb)
+}
+
+/// Builds a pre-indexed document representation for a single tool, incorporating ScaleMCP TDWA
+/// multi-field embeddings, `synthetic_queries`, and `anti_patterns` from `contract`.
 pub(crate) fn build_indexed_tool_doc(
     spec: ToolSpec,
     toolset_slug: &str,
     toolset_label: &str,
+    contract: Option<&ToolPreconditionContract>,
 ) -> IndexedToolDoc {
     let lower_name = spec.name.to_ascii_lowercase();
     let lower_toolset = format!("{toolset_slug} {toolset_label}").to_ascii_lowercase();
+    let (namespace, action_verb) = extract_tool_namespace_and_verb(&spec.name, toolset_slug);
     let name_tokens = tokenize_ascii_alnum(&spec.name);
     let name_stems: HashSet<String> = name_tokens.iter().map(|t| light_stem(t)).collect();
 
-    let mut pos_tokens = Vec::with_capacity(40);
+    let desc_tokens = extract_positive_doc_tokens(&spec.description);
+    let mut synth_tokens: Vec<String> = Vec::new();
+    let mut anti_phrases: Vec<(HashSet<String>, [f32; TOOL_HYBRID_EMBED_DIM])> = Vec::new();
+    if let Some(c) = contract {
+        for sq in &c.synthetic_queries {
+            synth_tokens.extend(extract_positive_doc_tokens(sq));
+        }
+        for ap in &c.anti_patterns {
+            let toks = tokenize_ascii_alnum(ap);
+            let stems: HashSet<String> = toks
+                .iter()
+                .filter(|t| !TOOL_BM25_STOPWORDS.contains(&t.as_str()))
+                .map(|t| light_stem(t))
+                .collect();
+            if !stems.is_empty() {
+                let (emb, _) = embed_tokens_256(&toks);
+                anti_phrases.push((stems, emb));
+            }
+        }
+    }
+
+    let mut pos_tokens = Vec::with_capacity(48 + synth_tokens.len());
     pos_tokens.extend(name_tokens.iter().cloned());
     pos_tokens.extend(tokenize_ascii_alnum(toolset_slug));
     pos_tokens.extend(tokenize_ascii_alnum(toolset_label));
-    pos_tokens.extend(extract_positive_doc_tokens(&spec.description));
+    pos_tokens.extend(desc_tokens.iter().cloned());
+    pos_tokens.extend(synth_tokens.iter().cloned());
     if let Some(props) = spec.parameters.get("properties").and_then(|p| p.as_object()) {
         for key in props.keys() {
             pos_tokens.extend(tokenize_ascii_alnum(key));
@@ -562,23 +611,51 @@ pub(crate) fn build_indexed_tool_doc(
 
     let pos_stems: HashSet<String> = pos_tokens.iter().map(|t| light_stem(t)).collect();
 
-    // Embed deduplicated positive tokens (with name tokens weighted 2x via inclusion) for crisp cosine geometry.
-    let mut embed_input: Vec<String> = Vec::with_capacity(pos_tokens.len());
-    let mut seen_non_name: BTreeSet<&str> = BTreeSet::new();
-    for nt in &name_tokens {
-        if !TOOL_BM25_STOPWORDS.contains(&nt.as_str()) && nt != "mcp" {
-            embed_input.push(nt.clone());
+    // ScaleMCP TDWA multi-field weighted embedding (`0.45 name + 0.30 desc + 0.25 synthetic_queries`),
+    // collapsing cleanly to existing weighted name+desc geometry when `synthetic_queries` is empty.
+    let (embedding, concept_mask) = match synth_tokens.is_empty() {
+        true => {
+            let mut embed_input: Vec<String> = Vec::with_capacity(pos_tokens.len());
+            let mut seen_non_name: BTreeSet<&str> = BTreeSet::new();
+            for nt in &name_tokens {
+                if !TOOL_BM25_STOPWORDS.contains(&nt.as_str()) && nt != "mcp" {
+                    embed_input.push(nt.clone());
+                }
+            }
+            for tok in &pos_tokens {
+                if !TOOL_BM25_STOPWORDS.contains(&tok.as_str())
+                    && tok != "mcp"
+                    && seen_non_name.insert(tok.as_str())
+                {
+                    embed_input.push(tok.clone());
+                }
+            }
+            embed_tokens_256(&embed_input)
         }
-    }
-    for tok in &pos_tokens {
-        if !TOOL_BM25_STOPWORDS.contains(&tok.as_str())
-            && tok != "mcp"
-            && seen_non_name.insert(tok.as_str())
-        {
-            embed_input.push(tok.clone());
+        false => {
+            let mut name_field: Vec<String> = name_tokens
+                .iter()
+                .filter(|t| !TOOL_BM25_STOPWORDS.contains(&t.as_str()) && *t != "mcp")
+                .cloned()
+                .collect();
+            name_field.extend(tokenize_ascii_alnum(toolset_slug));
+            let (e_name, m_name) = embed_tokens_256(&name_field);
+            let (e_desc, m_desc) = embed_tokens_256(&desc_tokens);
+            let (e_synth, m_synth) = embed_tokens_256(&synth_tokens);
+            let mut tdwa = [0.0f32; TOOL_HYBRID_EMBED_DIM];
+            for i in 0..TOOL_HYBRID_EMBED_DIM {
+                tdwa[i] = TOOL_HYBRID_TDWA_NAME_WEIGHT * e_name[i]
+                    + TOOL_HYBRID_TDWA_DESC_WEIGHT * e_desc[i]
+                    + TOOL_HYBRID_TDWA_SYNTH_WEIGHT * e_synth[i];
+            }
+            l2_normalize_slice(&mut tdwa);
+            (tdwa, m_name | m_desc | m_synth)
         }
-    }
-    let (embedding, concept_mask) = embed_tokens_256(&embed_input);
+    };
+
+    let token_cost = crate::tscg::compile_tool_tscg(&spec, contract)
+        .compact_tokens
+        .max(1);
 
     let strict_destructive_name_stems: Vec<String> = TOOL_STRICT_DESTRUCTIVE_VERBS
         .iter()
@@ -595,15 +672,57 @@ pub(crate) fn build_indexed_tool_doc(
         spec,
         lower_name,
         lower_toolset,
+        namespace,
+        action_verb,
         name_tokens,
         name_stems,
         pos_tokens,
         pos_stems,
+        anti_phrases,
         embedding,
         concept_mask,
+        token_cost,
         strict_destructive_name_stems,
         mutation_name_stems,
     }
+}
+
+/// Distinguishing-Negation Anti-Pattern Penalty (`tool-lattice` Round 5):
+/// Cancels shared domain nouns present in the tool's own positive vocabulary (`ap_stems \ doc.pos_stems`)
+/// so `"review pull request"` on `create_pr` only fires when distinguishing stems (`review`) appear
+/// in the query — never self-sabotaging on `"create pull request"`.
+fn compute_anti_pattern_penalty(clause: &ParsedClause, doc: &IndexedToolDoc) -> f64 {
+    if doc.anti_phrases.is_empty() || clause.stems.is_empty() {
+        return 0.0;
+    }
+    let mut worst = 0.0f64;
+    for (ap_stems, ap_emb) in &doc.anti_phrases {
+        let exclusive: Vec<&String> = ap_stems
+            .iter()
+            .filter(|s| !doc.name_stems.contains(*s) && !doc.pos_stems.contains(*s))
+            .collect();
+        let active_set: Vec<&String> = match exclusive.is_empty() {
+            true => ap_stems.iter().collect(),
+            false => exclusive,
+        };
+        if active_set.is_empty() {
+            continue;
+        }
+        let hits = active_set
+            .iter()
+            .filter(|s| clause.stems.contains(**s))
+            .count();
+        if hits == 0 {
+            continue;
+        }
+        let lex_cov = hits as f64 / active_set.len() as f64;
+        let sem_sim = dot_256(&clause.embedding, ap_emb);
+        let pen = (0.70 * lex_cov + 0.30 * sem_sim).clamp(0.0, 1.0);
+        if pen > worst {
+            worst = pen;
+        }
+    }
+    worst
 }
 
 fn score_clause_over_docs(
@@ -637,7 +756,7 @@ fn score_clause_over_docs(
         idfs.push(idf);
     }
 
-    // 2. Raw BM25 + semantic cosine per document
+    // 2. Raw BM25+ + semantic cosine + distinguishing-negation anti-pattern penalty per document
     struct RawEntry {
         bm25: f64,
         sem: f64,
@@ -645,6 +764,7 @@ fn score_clause_over_docs(
         meets_lex: bool,
         neg_mult: f64,
         polarity_mult: f64,
+        anti_penalty: f64,
     }
 
     let mut raws: Vec<RawEntry> = Vec::with_capacity(docs.len());
@@ -692,8 +812,9 @@ fn score_clause_over_docs(
             if tf > 0.0 {
                 matched_terms += 1;
                 bm25 += idf
-                    * ((tf * (TOOL_BM25_K1 + 1.0))
-                        / (tf + TOOL_BM25_K1 * (1.0 - TOOL_BM25_B + TOOL_BM25_B * (dl / avg_dl))));
+                    * (((tf * (TOOL_BM25_K1 + 1.0))
+                        / (tf + TOOL_BM25_K1 * (1.0 - TOOL_BM25_B + TOOL_BM25_B * (dl / avg_dl))))
+                        + TOOL_BM25_PLUS_DELTA);
             }
             let full_exact_name = doc.lower_name == *qt;
             let exact_name_token = doc.name_tokens.iter().any(|nt| nt == qt);
@@ -776,6 +897,8 @@ fn score_clause_over_docs(
             }
         }
 
+        let anti_penalty = compute_anti_pattern_penalty(clause, doc);
+
         raws.push(RawEntry {
             bm25,
             sem,
@@ -783,6 +906,7 @@ fn score_clause_over_docs(
             meets_lex,
             neg_mult,
             polarity_mult,
+            anti_penalty,
         });
     }
 
@@ -790,6 +914,7 @@ fn score_clause_over_docs(
     //    lex_conf = (bm25_max / (bm25_max + K)) * best_lex_coverage^0.75
     //    alpha_eff = ALPHA * lex_conf
     //    score = (alpha_eff * bm25_norm + (1 - alpha_eff) * sem) * neg_mult * polarity_mult
+    //            attenuated by distinguishing-negation anti-pattern penalty.
     let lex_conf = match bm25_max > 0.0 && best_lex_coverage > 0.0 {
         true => (bm25_max / (bm25_max + TOOL_HYBRID_LEX_CONF_K)) * best_lex_coverage.powf(0.75),
         false => 0.0,
@@ -807,9 +932,15 @@ fn score_clause_over_docs(
             if !eligible {
                 return (0.0, false);
             }
-            let fused = (alpha_eff * bm25_norm + (1.0 - alpha_eff) * r.sem)
+            let base = (alpha_eff * bm25_norm + (1.0 - alpha_eff) * r.sem)
                 * r.neg_mult
                 * r.polarity_mult;
+            let fused = match r.anti_penalty > 0.0 {
+                true => (base * (1.0 - 0.62 * r.anti_penalty)
+                    - TOOL_HYBRID_ANTI_PATTERN_LAMBDA * 0.38 * r.anti_penalty)
+                    .max(0.0),
+                false => base,
+            };
             (fused, fused >= TOOL_HYBRID_FINAL_MIN_SCORE)
         })
         .collect()
@@ -1210,11 +1341,19 @@ pub(crate) fn select_goldilocks_indexed_tools(
         .map(|c| c.norm_utility)
         .fold(0.0f64, f64::max);
 
-    // Precompute pairwise sibling confusion excess matrix over the tiny Top-M pool (O(M^2)).
+    // Precompute pairwise sibling confusion excess matrix over the tiny Top-M pool (O(M^2)),
+    // including `tool-lattice`'s 1.15x cross-namespace identical-verb confusion amplifier.
     let mut conf_excess = vec![vec![0.0f64; m]; m];
     for i in 0..m {
         for j in (i + 1)..m {
-            let sim = dot_256(&docs[pool[i].doc_idx].embedding, &docs[pool[j].doc_idx].embedding);
+            let da = docs[pool[i].doc_idx];
+            let db = docs[pool[j].doc_idx];
+            let raw_sim = dot_256(&da.embedding, &db.embedding);
+            let same_verb = da.action_verb.is_some() && da.action_verb == db.action_verb;
+            let sim = match da.namespace != db.namespace && same_verb {
+                true => (raw_sim * GOLDILOCKS_CROSS_NS_SAME_VERB_MULT).min(1.0),
+                false => raw_sim,
+            };
             if sim > GOLDILOCKS_CONFUSION_THRESHOLD {
                 let exc = sim - GOLDILOCKS_CONFUSION_THRESHOLD;
                 conf_excess[i][j] = exc;
@@ -1223,16 +1362,56 @@ pub(crate) fn select_goldilocks_indexed_tools(
         }
     }
 
+    // Word-Aspect Facility Location (`0.22` complement to `0.78` Clause FL from `tool-lattice`):
+    // tracks IDF-weighted distinct query stems so sub-aspects inside a clause get smooth coverage.
+    let aspect_stems: Vec<String> = {
+        let mut seen = BTreeSet::new();
+        parsed
+            .whole
+            .tokens
+            .iter()
+            .map(|t| light_stem(t))
+            .filter(|s| seen.insert(s.clone()))
+            .collect()
+    };
+    let n_docs_f = docs.len().max(1) as f64;
+    let aspect_weights: Vec<f64> = aspect_stems
+        .iter()
+        .map(|st| {
+            let df = docs.iter().filter(|d| d.pos_stems.contains(st)).count() as f64;
+            ((n_docs_f - df + 0.5) / (df + 0.5) + 1.0).ln().max(0.35)
+        })
+        .collect();
+    let total_aspect_weight: f64 = aspect_weights.iter().sum::<f64>().max(1e-9);
+    let aspect_cov_matrix: Vec<Vec<f64>> = pool
+        .iter()
+        .map(|item| {
+            let d = docs[item.doc_idx];
+            aspect_stems
+                .iter()
+                .map(|st| match (d.name_stems.contains(st), d.pos_stems.contains(st)) {
+                    (true, _) => 1.0,
+                    (false, true) => 0.72,
+                    (false, false) => 0.0,
+                })
+                .collect()
+        })
+        .collect();
+    let approx_budget_tokens = (limit.max(1) * 90) as f64;
+
     let mut chosen_pool_idxs: Vec<usize> = Vec::with_capacity(limit.min(m));
     let mut chosen_mask = vec![false; m];
     let mut best_clause_cov = vec![0.0f64; n_clauses];
+    let mut best_aspect_cov = vec![0.0f64; aspect_stems.len()];
     let mut cur_clause_sum = 0.0f64;
+    let mut cur_aspect_w_sum = 0.0f64;
     let mut cur_utility_sum = 0.0f64;
     let mut cur_confusion = 0.0f64;
+    let mut cur_tokens = 0usize;
     let mut cur_obj = 0.0f64;
 
     while chosen_pool_idxs.len() < limit {
-        let mut best_next: Option<(usize, f64, f64, f64)> = None;
+        let mut best_next: Option<(usize, f64, f64, f64, f64)> = None;
 
         for cand_i in 0..m {
             if chosen_mask[cand_i] {
@@ -1247,6 +1426,14 @@ pub(crate) fn select_goldilocks_indexed_tools(
                 }
             }
             let delta_clause_cov = delta_clause_sum / (n_clauses as f64);
+
+            let mut delta_aspect_w = 0.0f64;
+            for (a_idx, &w) in aspect_weights.iter().enumerate() {
+                let cov = aspect_cov_matrix[cand_i][a_idx];
+                if cov > best_aspect_cov[a_idx] {
+                    delta_aspect_w += w * (cov - best_aspect_cov[a_idx]);
+                }
+            }
 
             // Relative utility cliff: prune weak tail noise once we have >= 1 tool unless it
             // contributes meaningful uncovered clause coverage on a multi-clause query.
@@ -1271,25 +1458,32 @@ pub(crate) fn select_goldilocks_indexed_tools(
                 shannon_decision_entropy(&trial_utils, GOLDILOCKS_ENTROPY_TEMPERATURE);
             let excess_entropy = (trial_entropy - GOLDILOCKS_EXCESS_ENTROPY_TARGET).max(0.0);
 
-            let new_cov = (cur_clause_sum + delta_clause_sum) / (n_clauses as f64);
+            let new_clause_cov = (cur_clause_sum + delta_clause_sum) / (n_clauses as f64);
+            let new_aspect_cov = (cur_aspect_w_sum + delta_aspect_w) / total_aspect_weight;
+            let new_blended_cov = GOLDILOCKS_CLAUSE_BLEND_WEIGHT * new_clause_cov
+                + GOLDILOCKS_ASPECT_BLEND_WEIGHT * new_aspect_cov;
             let new_card = (chosen_pool_idxs.len() + 1) as f64;
+            let new_tok_ratio =
+                (cur_tokens.saturating_add(docs[cand.doc_idx].token_cost) as f64)
+                    / approx_budget_tokens;
             let trial_obj = (cur_utility_sum + cand.norm_utility)
-                + GOLDILOCKS_BETA_COVERAGE * new_cov
+                + GOLDILOCKS_BETA_COVERAGE * new_blended_cov
                 - GOLDILOCKS_GAMMA_CONFUSION * (cur_confusion + delta_conf)
                 - GOLDILOCKS_DELTA_ENTROPY * excess_entropy
-                - GOLDILOCKS_LAMBDA_CARDINALITY * new_card;
+                - GOLDILOCKS_LAMBDA_CARDINALITY * new_card
+                - GOLDILOCKS_ETA_TOKEN_TAX * new_tok_ratio;
 
             let delta_f = trial_obj - cur_obj;
             let better = match best_next {
                 None => true,
-                Some((_, best_df, _, _)) => delta_f > best_df,
+                Some((_, best_df, _, _, _)) => delta_f > best_df,
             };
             if better {
-                best_next = Some((cand_i, delta_f, delta_clause_sum, delta_conf));
+                best_next = Some((cand_i, delta_f, delta_clause_sum, delta_aspect_w, delta_conf));
             }
         }
 
-        let Some((pick_i, delta_f, delta_clause_sum, delta_conf)) = best_next else {
+        let Some((pick_i, delta_f, delta_clause_sum, delta_aspect_w, delta_conf)) = best_next else {
             break;
         };
         if !chosen_pool_idxs.is_empty() && delta_f <= GOLDILOCKS_STOP_THRESHOLD {
@@ -1303,9 +1497,16 @@ pub(crate) fn select_goldilocks_indexed_tools(
                 best_clause_cov[c_idx] = cov;
             }
         }
+        for (a_idx, &cov) in aspect_cov_matrix[pick_i].iter().enumerate() {
+            if cov > best_aspect_cov[a_idx] {
+                best_aspect_cov[a_idx] = cov;
+            }
+        }
         cur_clause_sum += delta_clause_sum;
+        cur_aspect_w_sum += delta_aspect_w;
         cur_utility_sum += pool[pick_i].norm_utility;
         cur_confusion += delta_conf;
+        cur_tokens = cur_tokens.saturating_add(docs[pool[pick_i].doc_idx].token_cost);
         cur_obj += delta_f;
     }
 
@@ -1475,5 +1676,47 @@ mod tests {
         assert!(q.whole.stems.contains(&light_stem("pods")));
         assert!(q.exclusive_neg_stems.contains(&light_stem("delete")));
         assert!(!q.exclusive_neg_stems.contains(&light_stem("pods")));
+    }
+
+    #[test]
+    fn tdwa_synthetic_queries_boost_and_anti_patterns_suppress_distinguishing_intents() {
+        let create_pr = ToolSpec {
+            name: "github_create_pr".into(),
+            description: "Open a GitHub pull request.".into(),
+            parameters: serde_json::json!({ "type": "object", "properties": {} }),
+            risk: zenko_core::RiskLevel::Moderate,
+        };
+        let create_contract = ToolPreconditionContract {
+            synthetic_queries: vec!["submit code for merge".into()],
+            anti_patterns: vec!["review pull request".into()],
+            ..Default::default()
+        };
+        let review_pr = ToolSpec {
+            name: "github_review_pr".into(),
+            description: "Review and approve an open GitHub pull request.".into(),
+            parameters: serde_json::json!({ "type": "object", "properties": {} }),
+            risk: zenko_core::RiskLevel::Safe,
+        };
+        let d_create = build_indexed_tool_doc(create_pr, "git", "Git", Some(&create_contract));
+        let d_review = build_indexed_tool_doc(review_pr, "git", "Git", None);
+        let docs = [&d_create, &d_review];
+
+        // Synthetic query retrieves `github_create_pr` directly
+        let (hits_create, _) = select_goldilocks_indexed_tools(
+            "submit code for merge",
+            &docs,
+            2,
+            &HybridSearchOverrides::default(),
+        );
+        assert_eq!(hits_create[0].1.name, "github_create_pr");
+
+        // Anti-pattern `"review pull request"` suppresses `github_create_pr` while `github_review_pr` wins
+        let (hits_review, _) = select_goldilocks_indexed_tools(
+            "review pull request",
+            &docs,
+            2,
+            &HybridSearchOverrides::default(),
+        );
+        assert_eq!(hits_review[0].1.name, "github_review_pr");
     }
 }

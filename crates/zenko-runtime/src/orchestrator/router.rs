@@ -353,6 +353,10 @@ mod tests {
             kv_slot_count: None,
             min_available_ram_mib: None,
             cpu_affinity: None,
+            tool_profile: zenko_core::LocalToolProfile::Auto,
+            use_server_sampling: true,
+            sampling: None,
+            disable_thinking: false,
         });
 
         // Foreign local launcher ID & GGUF filename are rejected immediately even before catalog loads.

@@ -675,19 +675,35 @@ pub async fn run_debug_eval_tools(
     config_path: &Path,
     model: Option<String>,
     suite_raw: &str,
+    profile_raw: Option<&str>,
     max_cost: Option<f64>,
     dry_run: bool,
     json_out: bool,
 ) -> Result<()> {
     let suite = zenko_runtime::ToolEvalSuite::parse(suite_raw).ok_or_else(|| {
         anyhow::anyhow!(
-            "unknown eval suite `{suite_raw}` (expected: all, discovery, read_edit, batch, safety)"
+            "unknown eval suite `{suite_raw}` (expected: all, discovery, read_edit, batch, safety, zcraft, local_slm)"
         )
     })?;
+    let profile_override = match profile_raw {
+        Some(raw) => Some(zenko_core::LocalToolProfile::parse(raw).ok_or_else(|| {
+            anyhow::anyhow!(
+                "unknown local profile `{raw}` (expected: auto, native, compact_native, compact_tscg_gbnf)"
+            )
+        })?),
+        None => None,
+    };
     let cfg = ZenkoConfig::load_or_default(config_path)?;
     let (rt, _logs) = AgentRuntime::build(config_path.to_path_buf(), cfg)?;
-    let report =
-        zenko_runtime::run_live_tool_eval(&rt, suite, model, max_cost, dry_run).await?;
+    let report = zenko_runtime::run_live_tool_eval_with_profile(
+        &rt,
+        suite,
+        model,
+        max_cost,
+        profile_override,
+        dry_run,
+    )
+    .await?;
 
     if json_out {
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -696,8 +712,9 @@ pub async fn run_debug_eval_tools(
 
     let cat = &report.catalog_audit;
     println!(
-        "Zenko Tool System Eval ({} · model={} · {})",
+        "Zenko Tool System Eval ({} · profile={} · model={} · {})",
         report.suite,
+        report.profile,
         report.model,
         match report.dry_run {
             true => "DRY-RUN",

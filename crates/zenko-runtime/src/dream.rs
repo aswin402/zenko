@@ -1086,6 +1086,7 @@ async fn execute_dream_stages(
         prompt_cache_ttl: None,
         llama_slot_id: None,
         llama_n_keep: None,
+        local_controls: zenko_core::LocalInferenceControls::default(),
     };
 
     let llm_out = tokio::time::timeout(std::time::Duration::from_secs(60), async {

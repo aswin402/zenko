@@ -939,6 +939,27 @@ impl AgentRuntime {
             context_window,
             active_zmode,
         );
+        let initial_local_entry = cfg
+            .provider
+            .find_local_runtime(&last_served_provider, &last_served_model)
+            .cloned();
+        let initial_provider_is_local = zenko_core::find_provider(&last_served_provider).is_local_free;
+        let effective_local_profile = crate::adaptive_loop::resolve_effective_local_tool_profile(
+            opts.local_profile_override,
+            initial_local_entry.as_ref(),
+            initial_provider_is_local,
+            context_window,
+            &booster_profile,
+            opts.output_schema.is_some(),
+        );
+        let is_local_compact_mode = matches!(
+            effective_local_profile,
+            zenko_core::LocalToolProfile::CompactNative
+                | zenko_core::LocalToolProfile::CompactTscgGbnf
+        );
+        let is_tscg_gbnf_mode =
+            effective_local_profile == zenko_core::LocalToolProfile::CompactTscgGbnf;
+        let mut local_frontier_promoted: BTreeSet<String> = BTreeSet::new();
         let unpruned_eager_specs = self.tools.specs_for_session_filtered(
             cfg.context.deferred_tool_loading,
             &BTreeSet::new(),
@@ -953,7 +974,72 @@ impl AgentRuntime {
         };
         let has_frozen_demotions =
             cfg.context.freeze_tool_schemas && self.frozen_tool_demotions_for(&session_id).is_some();
-        if cfg.context.deferred_tool_loading && !has_frozen_demotions && !fresh_chat_fast_path {
+
+        if is_local_compact_mode && !fresh_chat_fast_path {
+            // Proactive Pre-Turn Goldilocks Ready-Frontier (<1 ms): promotes top task-relevant
+            // tools (including deferred tools like `git_tool`, `zstudio`, `cron_tool`) directly
+            // into Turn 1 while keeping the Orthogonal Core lean for tight-window local SLMs.
+            let world_snapshot = self.snapshot_session_world_state(&session_id);
+            let frontier_report = self.tools.select_local_frontier_tools(
+                user_text,
+                zenko_core::LOCAL_COMPACT_FRONTIER_MAX_TOOLS,
+                zenko_core::LOCAL_COMPACT_FRONTIER_MIN_SCORE,
+                &session_scope.availability,
+                |spec| session_scope.permits_spec(spec),
+                &zenko_tools::HybridSearchOverrides::default(),
+                &world_snapshot,
+            );
+            let mut keep_names: BTreeSet<String> = zenko_core::LOCAL_COMPACT_CORE_TOOLS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect();
+            // Only promote genuinely DEFERRED, high-confidence, budget-bounded tools from the
+            // Ready Frontier so standard coding turns share a 100% byte-identical core tool prefix
+            // and mega-schema suites stay in the compact `<deferred_tools>` catalog on `CompactNative`.
+            for spec in &frontier_report.ready_tools {
+                if self.tools.is_deferred(&spec.name) {
+                    let compressed = zenko_providers::gbnf::compress_tool_spec_for_local(
+                        spec,
+                        zenko_core::LOCAL_COMPACT_MAX_DESC_CHARS,
+                        zenko_core::LOCAL_COMPACT_MAX_PROP_DESC_CHARS,
+                    );
+                    let est_toks = estimate_tool_specs_tokens(std::slice::from_ref(&compressed));
+                    if is_tscg_gbnf_mode
+                        || est_toks <= zenko_core::LOCAL_COMPACT_MAX_PROMOTED_TOOL_TOKENS
+                    {
+                        keep_names.insert(spec.name.clone());
+                        local_frontier_promoted.insert(spec.name.clone());
+                    }
+                }
+            }
+            for name in &persisted_deferred {
+                keep_names.insert(name.clone());
+                local_frontier_promoted.insert(name.clone());
+            }
+            let local_demotions: BTreeSet<String> = unpruned_eager_specs
+                .iter()
+                .filter(|s| !keep_names.contains(&s.name))
+                .map(|s| s.name.clone())
+                .collect();
+            effective_demoted_tools.extend(local_demotions);
+            if !local_frontier_promoted.is_empty() {
+                let promoted_vec: Vec<String> = local_frontier_promoted.iter().cloned().collect();
+                let _ = self.activate_deferred_tools(&session_id, &promoted_vec);
+            }
+            last_orch_stage = ORCH_STAGE_MODEL_BOOSTER.to_string();
+            self.emit(AgentEvent::OrchestratorUpdated {
+                session_id: session_id.clone(),
+                stage: ORCH_STAGE_MODEL_BOOSTER.into(),
+                tier: orch.triage.tier,
+                detail: format!(
+                    "Local Compact Profile `{}` active (core+frontier={} tools, promoted={} deferred)",
+                    effective_local_profile.as_str(),
+                    keep_names.len(),
+                    local_frontier_promoted.len()
+                ),
+                model: Some(model.clone()),
+            });
+        } else if cfg.context.deferred_tool_loading && !has_frozen_demotions && !fresh_chat_fast_path {
             let remaining_eager_specs: Vec<ToolSpec> = unpruned_eager_specs
                 .iter()
                 .filter(|s| !effective_demoted_tools.contains(&s.name))
@@ -1009,48 +1095,93 @@ impl AgentRuntime {
                 .collect(),
         };
 
+        let compact_deferred_names = is_local_compact_mode
+            || zenko_core::find_zmode(active_zmode).compact_deferred_catalog;
         let deferred_catalog = match cfg.context.deferred_tool_loading && !fresh_chat_fast_path {
             true => self.tools.deferred_catalog_text_with_options(
                 &effective_demoted_tools,
                 &session_scope.availability,
-                zenko_core::find_zmode(active_zmode).compact_deferred_catalog,
+                compact_deferred_names,
                 |spec| session_scope.permits_spec(spec),
             ),
             false => None,
         };
-        let mut effective_system_prompt = match fresh_chat_fast_path {
-            true => snapshot.compose_conversational_prompt(),
-            false => snapshot.compose_system_prompt(deferred_catalog.as_deref()),
+        // Pre-compile compact TSCG signatures & CRANE lazy GBNF grammar for `CompactTscgGbnf` mode.
+        let tscg_active_specs: Vec<ToolSpec> = match is_tscg_gbnf_mode && !fresh_chat_fast_path {
+            true => self.tools.specs_for_session_with_demotions(
+                cfg.context.deferred_tool_loading,
+                &local_frontier_promoted,
+                &effective_demoted_tools,
+                &session_scope.availability,
+                |spec| session_scope.permits_spec(spec),
+            ),
+            false => Vec::new(),
         };
-        if let Some(concise_block) = render_concise_prompt_block(
-            active_concise_mode,
-            cfg.context.auto_clarity,
-            session_scope.availability.read_only,
-            style_yield,
-        ) {
-            effective_system_prompt.push_str("\n\n");
-            effective_system_prompt.push_str(&concise_block);
-        }
-        if !fresh_chat_fast_path {
-            if let Some(econ_block) = render_economy_prompt_block(
-                cfg.economy.enabled,
-                self.can_scope_use_economy_tool(&session_scope),
+        let tscg_compiled_block: Option<String> = match tscg_active_specs.is_empty() {
+            true => None,
+            false => {
+                let mut lines: Vec<String> = Vec::with_capacity(tscg_active_specs.len());
+                for spec in &tscg_active_specs {
+                    let contract = self.tools.precondition_contract(&spec.name);
+                    let compiled = zenko_tools::tscg::compile_tool_tscg_for_query(
+                        spec,
+                        (!contract.is_empty()).then_some(&contract),
+                        Some(user_text),
+                    );
+                    lines.push(compiled.signature);
+                }
+                Some(lines.join("\n"))
+            }
+        };
+        let crane_lazy_gbnf: Option<zenko_providers::gbnf::CompiledGbnf> =
+            match is_tscg_gbnf_mode && !tscg_active_specs.is_empty() {
+                true => zenko_providers::gbnf::compile_tool_calls_gbnf(
+                    &tscg_active_specs,
+                    zenko_providers::gbnf::GbnfToolMode::LazyXmlToolCall,
+                ),
+                false => None,
+            };
+
+        let mut effective_system_prompt = match (fresh_chat_fast_path, is_local_compact_mode) {
+            (true, true) => snapshot.compose_local_compact_prompt(None, None),
+            (true, false) => snapshot.compose_conversational_prompt(),
+            (false, true) => snapshot.compose_local_compact_prompt(
+                deferred_catalog.as_deref(),
+                tscg_compiled_block.as_deref(),
+            ),
+            (false, false) => snapshot.compose_system_prompt(deferred_catalog.as_deref()),
+        };
+        if !is_local_compact_mode {
+            if let Some(concise_block) = render_concise_prompt_block(
+                active_concise_mode,
+                cfg.context.auto_clarity,
                 session_scope.availability.read_only,
+                style_yield,
             ) {
                 effective_system_prompt.push_str("\n\n");
-                effective_system_prompt.push_str(&econ_block);
+                effective_system_prompt.push_str(&concise_block);
             }
-            if let Some(min_block) = render_minimalism_prompt_block(
-                active_minimalism_mode,
-                self.can_scope_use_minimalism_tool(&session_scope),
-                session_scope.availability.read_only,
-            ) {
-                effective_system_prompt.push_str("\n\n");
-                effective_system_prompt.push_str(&min_block);
-            }
-            if let Some(ms_block) = render_repo_micro_skills_block(&active_micro_skills) {
-                effective_system_prompt.push_str("\n\n");
-                effective_system_prompt.push_str(&ms_block);
+            if !fresh_chat_fast_path {
+                if let Some(econ_block) = render_economy_prompt_block(
+                    cfg.economy.enabled,
+                    self.can_scope_use_economy_tool(&session_scope),
+                    session_scope.availability.read_only,
+                ) {
+                    effective_system_prompt.push_str("\n\n");
+                    effective_system_prompt.push_str(&econ_block);
+                }
+                if let Some(min_block) = render_minimalism_prompt_block(
+                    active_minimalism_mode,
+                    self.can_scope_use_minimalism_tool(&session_scope),
+                    session_scope.availability.read_only,
+                ) {
+                    effective_system_prompt.push_str("\n\n");
+                    effective_system_prompt.push_str(&min_block);
+                }
+                if let Some(ms_block) = render_repo_micro_skills_block(&active_micro_skills) {
+                    effective_system_prompt.push_str("\n\n");
+                    effective_system_prompt.push_str(&ms_block);
+                }
             }
         }
         // Shared Zone-0 KV Prefix Inheritance for Subagents (LMCache / LATTICE pattern):
@@ -1235,13 +1366,34 @@ impl AgentRuntime {
             }
 
             economy_trace.iters_executed = economy_trace.iters_executed.saturating_add(1);
-            let active_deferred = match cfg.context.freeze_tool_schemas {
+            let mut active_deferred = match cfg.context.freeze_tool_schemas {
                 true => BTreeSet::new(),
                 false => self.activated_deferred_for(&session_id),
             };
-            let active_tool_specs = match fresh_chat_fast_path {
-                true => Vec::new(),
-                false => self.tools.specs_for_session_with_demotions(
+            if is_local_compact_mode {
+                active_deferred.extend(local_frontier_promoted.iter().cloned());
+            }
+            let active_tool_specs = match (fresh_chat_fast_path, is_tscg_gbnf_mode, is_local_compact_mode) {
+                (true, _, _) | (_, true, _) => Vec::new(),
+                (false, false, true) => self
+                    .tools
+                    .specs_for_session_with_demotions(
+                        cfg.context.deferred_tool_loading,
+                        &active_deferred,
+                        &effective_demoted_tools,
+                        &session_scope.availability,
+                        |spec| session_scope.permits_spec(spec),
+                    )
+                    .into_iter()
+                    .map(|spec| {
+                        zenko_providers::gbnf::compress_tool_spec_for_local(
+                            &spec,
+                            zenko_core::LOCAL_COMPACT_MAX_DESC_CHARS,
+                            zenko_core::LOCAL_COMPACT_MAX_PROP_DESC_CHARS,
+                        )
+                    })
+                    .collect(),
+                (false, false, false) => self.tools.specs_for_session_with_demotions(
                     cfg.context.deferred_tool_loading,
                     &active_deferred,
                     &effective_demoted_tools,
@@ -1596,6 +1748,7 @@ impl AgentRuntime {
                     }
                 }
                 if !fresh_chat_fast_path
+                    && !is_local_compact_mode
                     && orch.triage.tier != zenko_core::ExecutionTier::Instant
                     && active_role.is_none()
                 {
@@ -2393,12 +2546,52 @@ impl AgentRuntime {
                         false => (None, None),
                     };
 
+                    let is_local_llama =
+                        resolved_primary_provider == zenko_core::PROVIDER_ID_LLAMA_CPP;
+                    let matched_local_cfg = match is_local_llama {
+                        true => cfg
+                            .provider
+                            .find_local_runtime(resolved_primary_provider, &resolved_primary_model),
+                        false => None,
+                    };
+                    let mut local_controls = zenko_core::LocalInferenceControls::default();
+                    if is_local_llama {
+                        local_controls.omit_temperature =
+                            matched_local_cfg.map_or(true, |e| e.use_server_sampling);
+                        local_controls.sampling =
+                            matched_local_cfg.and_then(|e| e.sampling.clone());
+                        if matched_local_cfg.is_some_and(|e| e.disable_thinking) {
+                            local_controls.chat_template_kwargs =
+                                Some(json!({ "enable_thinking": false }));
+                        }
+                        if is_local_compact_mode && !active_tool_specs.is_empty() {
+                            local_controls.parallel_tool_calls = Some(false);
+                        }
+                        if is_local_compact_mode && !matched_local_cfg.is_some_and(|e| e.disable_thinking) {
+                            local_controls.thinking_budget_tokens =
+                                Some(zenko_core::LOCAL_COMPACT_THINKING_BUDGET_TOKENS);
+                        }
+                        if is_tscg_gbnf_mode
+                            && active_tool_specs.is_empty()
+                            && let Some(ref gbnf) = crane_lazy_gbnf
+                        {
+                            local_controls.grammar = Some(gbnf.grammar.clone());
+                            local_controls.grammar_lazy = gbnf.lazy;
+                            local_controls.grammar_triggers = gbnf.triggers.clone();
+                        }
+                    }
+
+                    let wire_messages = match is_tscg_gbnf_mode && active_tool_specs.is_empty() {
+                        true => project_messages_for_tscg_wire(&messages),
+                        false => messages.clone(),
+                    };
+
                     let chat_req = ChatRequest {
                         session_id: session_id.clone(),
                         model: model.clone(),
                         fallbacks: cfg.provider.fallbacks.clone(),
                         system_prompt: effective_system_prompt.clone(),
-                        messages: messages.clone(),
+                        messages: wire_messages,
                         tools: active_tool_specs.clone(),
                         disable_tool_calls: false,
                         temperature: cfg.provider.temperature,
@@ -2417,6 +2610,7 @@ impl AgentRuntime {
                         prompt_cache_ttl: cfg.provider.prompt_cache_ttl.clone(),
                         llama_slot_id,
                         llama_n_keep,
+                        local_controls,
                     };
 
                     let wire_req_meta = match wire_debug_enabled() {
@@ -2838,11 +3032,24 @@ impl AgentRuntime {
 
             // Universal Polyglot Tool-Call Recovery: when SLMs or reasoning models emit structured
             // tool markup (`<tool_call>`, `<function=...>`, `<invoke name=...>`, `[TOOL_CALLS]`,
-            // `<|tool_call_start|>`) in text instead of native tool-call slots, recover executable
-            // calls for registered tools in-place instead of burning retry turns.
+            // `<|tool_call_start|>`, Gemma-4, Llama-3, or bare JSON/Pythonic calls for registered
+            // tools) in text instead of native tool-call slots, recover executable calls in-place.
             let mut recovered_polyglot_text: Option<String> = None;
-            if tool_calls.is_empty() && !active_tool_specs.is_empty() && !budget_exceeded {
-                let extracted = zenko_tools::polyglot::extract_polyglot_tool_calls(&text_buf);
+            let has_any_callable_tools =
+                !active_tool_specs.is_empty() || !tscg_active_specs.is_empty();
+            if tool_calls.is_empty() && has_any_callable_tools && !budget_exceeded {
+                let extracted =
+                    zenko_tools::polyglot::extract_polyglot_tool_calls_with_registry(
+                        &text_buf,
+                        |name| {
+                            let mut probe_args = json!({});
+                            let canon = zenko_core::resolve_tool_alias_and_shim(
+                                name,
+                                &mut probe_args,
+                            );
+                            self.tools.get(canon).is_some()
+                        },
+                    );
                 if !extracted.calls.is_empty() {
                     let valid_calls: Vec<ToolCall> = extracted
                         .calls
@@ -2854,19 +3061,33 @@ impl AgentRuntime {
                                 &mut probe_args,
                             );
                             self.tools.get(canon).is_some()
+                                || self
+                                    .tools
+                                    .resolve_unambiguous_permitted_tool(
+                                        &tc.name,
+                                        &session_scope.availability,
+                                        |spec| session_scope.permits_spec(spec),
+                                    )
+                                    .is_some()
                         })
                         .collect();
                     if !valid_calls.is_empty() {
                         let count = valid_calls.len();
                         tool_calls = valid_calls;
                         recovered_polyglot_text = Some(extracted.cleaned_text);
-                        turn_json_coercions = turn_json_coercions.saturating_add(count as u32);
+                        if !is_tscg_gbnf_mode {
+                            turn_json_coercions = turn_json_coercions.saturating_add(count as u32);
+                        }
                         self.emit(AgentEvent::OrchestratorUpdated {
                             session_id: session_id.clone(),
                             stage: ORCH_STAGE_MODEL_BOOSTER.into(),
                             tier: orch.triage.tier,
                             detail: format!(
-                                "Recovered {count} polyglot text-embedded tool call(s) deterministically"
+                                "Recovered {count} {} tool call(s) deterministically",
+                                match is_tscg_gbnf_mode {
+                                    true => "CRANE-GBNF",
+                                    false => "polyglot text-embedded",
+                                }
                             ),
                             model: None,
                         });
@@ -3064,6 +3285,7 @@ impl AgentRuntime {
                             orch.has_explicit_model_override,
                         );
                         if next_model != model {
+                            let _ = self.ensure_local_runtime_for_model(cfg, &next_model).await;
                             context_window = self.resolve_context_window(&next_model);
                         }
                         model = next_model;
@@ -3203,8 +3425,42 @@ impl AgentRuntime {
 
                 // Schema-guided argument coercion & `_raw` JSON repair runs BEFORE role/policy
                 // inspection and wave lock classification so every downstream check sees clean args.
-                let (coerced_args, was_coerced) =
+                let (mut coerced_args, mut was_coerced) =
                     self.coerce_tool_call_args_tracked(&tc.name, tc.arguments);
+                // 1-Shot GBNF Constrained Repair Micro-Retry on `llama_cpp` when broken `_raw`
+                // JSON survived deterministic repair — guarantees valid JSON before tool execution.
+                if served_provider == zenko_core::PROVIDER_ID_LLAMA_CPP
+                    && let Some(raw_str) = coerced_args
+                        .as_object()
+                        .filter(|m| m.len() == 1)
+                        .and_then(|m| m.get("_raw"))
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                    && let Some(repaired) = self
+                        .repair_raw_tool_args_with_gbnf(
+                            cfg,
+                            &session_id,
+                            &served_model,
+                            &tc.name,
+                            &raw_str,
+                            &cancel,
+                        )
+                        .await
+                {
+                    coerced_args = repaired;
+                    was_coerced = true;
+                    turn_json_coercions = turn_json_coercions.saturating_add(1);
+                    self.emit(AgentEvent::OrchestratorUpdated {
+                        session_id: session_id.clone(),
+                        stage: ORCH_STAGE_MODEL_BOOSTER.into(),
+                        tier: orch.triage.tier,
+                        detail: format!(
+                            "GBNF 1-shot constrained repair healed malformed JSON for `{}`",
+                            tc.name
+                        ),
+                        model: Some(served_model.clone()),
+                    });
+                }
                 tc.arguments = coerced_args;
                 if was_coerced {
                     pre_coerced_ids.insert(tc.id.clone());
@@ -3789,6 +4045,9 @@ impl AgentRuntime {
                                     );
                                     if next_model != model {
                                         let prev_model = model.clone();
+                                        let _ = self
+                                            .ensure_local_runtime_for_model(cfg, &next_model)
+                                            .await;
                                         model = next_model.clone();
                                         self.update_active_scope_model(&session_id, &model);
                                         context_window = self.resolve_context_window(&model);
@@ -4086,6 +4345,9 @@ impl AgentRuntime {
                             );
                             let switched_model = match next_model != model {
                                 true => {
+                                    let _ = self
+                                        .ensure_local_runtime_for_model(cfg, &next_model)
+                                        .await;
                                     context_window = self.resolve_context_window(&next_model);
                                     Some(next_model.clone())
                                 }
@@ -4603,14 +4865,35 @@ impl AgentRuntime {
                     ),
                     false => (None, None),
                 };
+                let is_synth_llama = cfg.provider.kind == zenko_core::PROVIDER_ID_LLAMA_CPP;
+                let (synth_tools, synth_disable_tools, synth_messages, synth_local_controls) =
+                    match is_synth_llama {
+                        true => (
+                            Vec::new(),
+                            false,
+                            project_messages_for_tscg_wire(&messages),
+                            zenko_core::LocalInferenceControls {
+                                omit_temperature: true,
+                                thinking_budget_tokens: Some(0),
+                                chat_template_kwargs: Some(json!({ "enable_thinking": false })),
+                                ..Default::default()
+                            },
+                        ),
+                        false => (
+                            last_active_tool_specs.clone(),
+                            true,
+                            messages.clone(),
+                            zenko_core::LocalInferenceControls::default(),
+                        ),
+                    };
                 let synth_req = ChatRequest {
                     session_id: session_id.clone(),
                     model: model.clone(),
                     fallbacks: cfg.provider.fallbacks.clone(),
                     system_prompt: effective_system_prompt.clone(),
-                    messages: messages.clone(),
-                    tools: last_active_tool_specs.clone(),
-                    disable_tool_calls: true,
+                    messages: synth_messages,
+                    tools: synth_tools,
+                    disable_tool_calls: synth_disable_tools,
                     temperature: cfg.provider.temperature,
                     max_tokens: active_max_tokens,
                     enable_streaming: cfg.provider.enable_streaming,
@@ -4627,6 +4910,7 @@ impl AgentRuntime {
                     prompt_cache_ttl: cfg.provider.prompt_cache_ttl.clone(),
                     llama_slot_id: synth_llama_slot,
                     llama_n_keep: synth_llama_keep,
+                    local_controls: synth_local_controls,
                 };
                 match self
                     .stream_chat_with_fallbacks_excluding(
@@ -5211,6 +5495,74 @@ impl AgentRuntime {
 /// Deterministic detector for raw unparsed XML/MiniMax tool-call markup leaked into prose.
 pub(crate) fn has_leaked_tool_markup(text: &str) -> bool {
     LEAKED_TOOL_MARKUP_MARKERS.iter().any(|marker| text.contains(marker))
+}
+
+/// Projects `messages` for `CompactTscgGbnf` mode where OpenAI `tools[]` is intentionally omitted
+/// on the wire (respecting `ik_llama.cpp`'s mutual-exclusion invariant between `tools[]` and
+/// custom `grammar`): encodes assistant `tool_calls` as `<tool_call>{...}</tool_call>` text and
+/// `EventRole::Tool` results as `<tool_response name="...">...</tool_response>` user messages so
+/// every Jinja chat template maintains valid role alternation and 100% KV-cache continuity.
+fn project_messages_for_tscg_wire(messages: &[ChatMessage]) -> Vec<ChatMessage> {
+    let mut out = Vec::with_capacity(messages.len());
+    for msg in messages {
+        match msg.role {
+            EventRole::Assistant if !msg.tool_calls.is_empty() => {
+                let mut body = msg.content.clone();
+                for tc in &msg.tool_calls {
+                    if !body.is_empty() && !body.ends_with('\n') {
+                        body.push('\n');
+                    }
+                    let call_json = json!({
+                        "name": tc.name,
+                        "arguments": tc.arguments,
+                    });
+                    body.push_str(&format!(
+                        "{}{call_json}{}",
+                        zenko_core::GBNF_TOOL_CALL_OPEN_TAG,
+                        zenko_core::GBNF_TOOL_CALL_CLOSE_TAG
+                    ));
+                }
+                out.push(ChatMessage {
+                    role: EventRole::Assistant,
+                    content: body,
+                    reasoning_content: msg.reasoning_content.clone(),
+                    reasoning_items: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                    name: None,
+                    images: Vec::new(),
+                });
+            }
+            EventRole::Tool => {
+                let tool_name = msg.name.as_deref().unwrap_or("tool");
+                let wrapped = format!(
+                    "<tool_response name=\"{tool_name}\">\n{}\n</tool_response>",
+                    msg.content
+                );
+                // Merge consecutive tool responses into a single User turn for strict alternation.
+                if let Some(prev) = out.last_mut()
+                    && prev.role == EventRole::User
+                    && prev.content.starts_with("<tool_response ")
+                {
+                    prev.content.push('\n');
+                    prev.content.push_str(&wrapped);
+                } else {
+                    out.push(ChatMessage {
+                        role: EventRole::User,
+                        content: wrapped,
+                        reasoning_content: None,
+                        reasoning_items: Vec::new(),
+                        tool_calls: Vec::new(),
+                        tool_call_id: None,
+                        name: None,
+                        images: Vec::new(),
+                    });
+                }
+            }
+            _ => out.push(msg.clone()),
+        }
+    }
+    out
 }
 
 /// Strips trailing leaked tool-call markup at the earliest marker boundary while preserving

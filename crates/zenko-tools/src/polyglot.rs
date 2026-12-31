@@ -14,6 +14,7 @@
 
 use serde_json::{Map, Number, Value, json};
 use zenko_core::{
+    POLYGLOT_GEMMA4_CALL_MARKER, POLYGLOT_GEMMA4_CLOSE_MARKER, POLYGLOT_LLAMA3_PYTHON_MARKER,
     POLYGLOT_MINIMAX_BRACKET_MARKER, POLYGLOT_MISTRAL_MARKER, POLYGLOT_TAG_MINIMAX,
     POLYGLOT_TAG_PYTHONIC, POLYGLOT_TAG_TOOL_CALL, POLYGLOT_TOOL_CALL_MAX_EXTRACTED,
     POLYGLOT_TOOL_IDENT_MAX_LEN, POLYGLOT_XML_ENTITY_MAP, ToolCall,
@@ -37,6 +38,21 @@ struct SpanCall {
 /// Deterministically extracts structured tool calls embedded in assistant text while ignoring
 /// markdown fenced code blocks (` ``` ` / `~~~`) so documentation examples are never executed.
 pub fn extract_polyglot_tool_calls(text: &str) -> PolyglotExtraction {
+    extract_polyglot_tool_calls_with_registry(text, |_| false)
+}
+
+/// Registry-aware Polyglot Tool-Call Extractor: runs all structured envelope extractors
+/// (`<tool_call>`, Qwen3 XML, MiniMax, Mistral `[TOOL_CALLS]`, LFM `<|tool_call_start|>`,
+/// Gemma-4 `<|call>call:fn{...}<|call|>`, Llama-3 `<|python_tag|>`, plus EOF-truncated tags),
+/// and when none matched, safely rescues bare JSON envelopes (`{"tool":"...","path":"..."}`),
+/// bare Pythonic `tool(k="v")`, and hybrid `tool({...})` strictly gated by `is_known_tool`.
+pub fn extract_polyglot_tool_calls_with_registry<F>(
+    text: &str,
+    is_known_tool: F,
+) -> PolyglotExtraction
+where
+    F: Fn(&str) -> bool,
+{
     if text.trim().is_empty() {
         return PolyglotExtraction {
             calls: Vec::new(),
@@ -55,10 +71,19 @@ pub fn extract_polyglot_tool_calls(text: &str) -> PolyglotExtraction {
     for &((open_tag, close_tag), parser) in xml_envelopes {
         collect_xml_tag_spans(text, open_tag, close_tag, &fenced_ranges, &mut spans, parser);
     }
+    collect_gemma4_call_spans(text, &fenced_ranges, &mut spans);
+    collect_llama3_python_spans(text, &fenced_ranges, &mut spans);
     collect_minimax_bracket_spans(text, &fenced_ranges, &mut spans);
     collect_qwen3_function_spans(text, &fenced_ranges, &mut spans);
     collect_standalone_invoke_spans(text, &fenced_ranges, &mut spans);
     collect_mistral_tool_calls_spans(text, &fenced_ranges, &mut spans);
+
+    if spans.is_empty() {
+        collect_bare_registered_json_spans(text, &fenced_ranges, &is_known_tool, &mut spans);
+    }
+    if spans.is_empty() {
+        collect_bare_registered_call_spans(text, &fenced_ranges, &is_known_tool, &mut spans);
+    }
 
     if spans.is_empty() {
         return PolyglotExtraction {
@@ -178,10 +203,12 @@ fn collect_xml_tag_spans<F>(
             search_from = body_start;
             continue;
         }
-        let Some(close_idx) = find_ascii_ci(text, close_tag, body_start) else {
-            break;
+        let (close_idx, end) = match find_ascii_ci(text, close_tag, body_start) {
+            Some(idx) => (idx, idx + close_tag.len()),
+            // Rescue EOF-truncated SLM tool calls (e.g. `<tool_call>{"name":"read_file",...`
+            // cut off at `max_tokens` right before `</tool_call>`).
+            None => (text.len(), text.len()),
         };
-        let end = close_idx + close_tag.len();
         let body = &text[body_start..close_idx];
         let parsed = parser(body);
         if !parsed.is_empty() {
@@ -191,7 +218,198 @@ fn collect_xml_tag_spans<F>(
                 calls: parsed,
             });
         }
+        if end >= text.len() {
+            break;
+        }
         search_from = end;
+    }
+}
+
+/// Parses Gemma-4 native `<|call>call:tool_name{k:v}<|call|>` (or JSON object after name).
+fn collect_gemma4_call_spans(
+    text: &str,
+    fenced: &[(usize, usize)],
+    out: &mut Vec<SpanCall>,
+) {
+    let mut search_from = 0usize;
+    while let Some(start) = find_ascii_ci(text, POLYGLOT_GEMMA4_CALL_MARKER, search_from) {
+        let after = start + POLYGLOT_GEMMA4_CALL_MARKER.len();
+        if is_inside_fenced(start, fenced) {
+            search_from = after;
+            continue;
+        }
+        let (close_idx, end) = match find_ascii_ci(text, POLYGLOT_GEMMA4_CLOSE_MARKER, after) {
+            Some(idx) => (idx, idx + POLYGLOT_GEMMA4_CLOSE_MARKER.len()),
+            None => (text.len(), text.len()),
+        };
+        let body = text[after..close_idx].trim();
+        if let Some(brace) = body.find('{') {
+            let name = body[..brace].trim();
+            if is_valid_tool_ident(name)
+                && let Some(val @ Value::Object(_)) = repair_json_value(&body[brace..])
+            {
+                out.push(SpanCall {
+                    start,
+                    end,
+                    calls: vec![(name.to_string(), val)],
+                });
+            }
+        }
+        if end >= text.len() {
+            break;
+        }
+        search_from = end;
+    }
+}
+
+/// Parses Llama-3 `<|python_tag|>tool(k="v")` or `<|python_tag|>{"name":"tool","parameters":{...}}`.
+fn collect_llama3_python_spans(
+    text: &str,
+    fenced: &[(usize, usize)],
+    out: &mut Vec<SpanCall>,
+) {
+    let mut search_from = 0usize;
+    while let Some(start) = find_ascii_ci(text, POLYGLOT_LLAMA3_PYTHON_MARKER, search_from) {
+        let after = start + POLYGLOT_LLAMA3_PYTHON_MARKER.len();
+        if is_inside_fenced(start, fenced) {
+            search_from = after;
+            continue;
+        }
+        let end = find_ascii_ci(text, "<|eom_id|>", after)
+            .map(|i| i + "<|eom_id|>".len())
+            .unwrap_or(text.len());
+        let body = text[after..end].trim_end_matches("<|eom_id|>").trim();
+        let mut parsed = parse_tool_call_body(body);
+        if parsed.is_empty() {
+            parsed = parse_pythonic_batch_body(body);
+        }
+        if !parsed.is_empty() {
+            out.push(SpanCall {
+                start,
+                end,
+                calls: parsed,
+            });
+        }
+        if end >= text.len() {
+            break;
+        }
+        search_from = end;
+    }
+}
+
+fn collect_bare_registered_json_spans<F>(
+    text: &str,
+    fenced: &[(usize, usize)],
+    is_known_tool: &F,
+    out: &mut Vec<SpanCall>,
+) where
+    F: Fn(&str) -> bool,
+{
+    let mut search_from = 0usize;
+    while let Some(rel) = text[search_from..].find('{') {
+        let start = search_from + rel;
+        if is_inside_fenced(start, fenced) {
+            search_from = start + 1;
+            continue;
+        }
+        if let Some((end, val)) = extract_balanced_json_at(text, start) {
+            let parsed: Vec<(String, Value)> = extract_calls_from_json_value(&val)
+                .into_iter()
+                .filter(|(name, _)| is_known_tool(name))
+                .collect();
+            if !parsed.is_empty() {
+                out.push(SpanCall {
+                    start,
+                    end,
+                    calls: parsed,
+                });
+                search_from = end;
+                continue;
+            }
+        }
+        search_from = start + 1;
+    }
+}
+
+/// Rescues bare Pythonic `tool_name(k="v")` or hybrid `tool_name({"k":"v"})` strictly when
+/// `is_known_tool(tool_name)` is true and outside fenced code blocks.
+fn collect_bare_registered_call_spans<F>(
+    text: &str,
+    fenced: &[(usize, usize)],
+    is_known_tool: &F,
+    out: &mut Vec<SpanCall>,
+) where
+    F: Fn(&str) -> bool,
+{
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if is_inside_fenced(i, fenced) {
+            i += 1;
+            continue;
+        }
+        let is_start = bytes[i].is_ascii_alphabetic()
+            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'));
+        if !is_start {
+            i += 1;
+            continue;
+        }
+        let name_start = i;
+        while i < bytes.len()
+            && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'.' | b'-'))
+        {
+            i += 1;
+        }
+        let name = &text[name_start..i];
+        if i >= bytes.len() || bytes[i] != b'(' || !is_known_tool(name) {
+            continue;
+        }
+        // Scan balanced `(...)` respecting quotes.
+        let mut depth = 0usize;
+        let mut quote: Option<char> = None;
+        let mut escaped = false;
+        let mut close_end: Option<usize> = None;
+        for (rel, ch) in text[i..].char_indices() {
+            if let Some(q) = quote {
+                match (escaped, ch) {
+                    (true, _) => escaped = false,
+                    (false, '\\') => escaped = true,
+                    (false, c) if c == q => quote = None,
+                    _ => {}
+                }
+                continue;
+            }
+            match ch {
+                '"' | '\'' => quote = Some(ch),
+                '(' => depth += 1,
+                ')' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        close_end = Some(i + rel + 1);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(end) = close_end {
+            let expr = &text[name_start..end];
+            let inner = text[i + 1..end - 1].trim();
+            let parsed = match inner.starts_with('{') {
+                true => repair_json_value(inner)
+                    .filter(Value::is_object)
+                    .map(|args| (name.to_string(), args)),
+                false => parse_single_pythonic_call(expr),
+            };
+            if let Some(call) = parsed {
+                out.push(SpanCall {
+                    start: name_start,
+                    end,
+                    calls: vec![call],
+                });
+                i = end;
+            }
+        }
     }
 }
 
@@ -365,19 +583,29 @@ fn extract_single_json_call(val: &Value) -> Option<(String, Value)> {
             (n, a)
         }
         None => {
-            let n = obj
-                .get("name")
-                .or_else(|| obj.get("tool"))
-                .or_else(|| obj.get("tool_name"))
-                .and_then(Value::as_str)?
-                .trim();
-            let a = obj
+            let name_key = ["name", "tool", "tool_name", "tool_id"]
+                .into_iter()
+                .find(|k| obj.get(*k).and_then(Value::as_str).is_some())?;
+            let n = obj.get(name_key).and_then(Value::as_str)?.trim();
+            let explicit_args = obj
                 .get("arguments")
                 .or_else(|| obj.get("args"))
                 .or_else(|| obj.get("parameters"))
                 .or_else(|| obj.get("input"))
-                .cloned()
-                .unwrap_or_else(|| json!({}));
+                .cloned();
+            let a = match explicit_args {
+                Some(v) => v,
+                None => {
+                    // Flat-argument SLM envelope rescue: `{"tool":"read_file","path":"src/math.rs"}`.
+                    let mut flat = Map::new();
+                    for (k, v) in obj {
+                        if k != name_key && !matches!(k.as_str(), "type" | "id") {
+                            flat.insert(k.clone(), v.clone());
+                        }
+                    }
+                    Value::Object(flat)
+                }
+            };
             (n, a)
         }
     };
@@ -789,5 +1017,45 @@ mod tests {
         let doc = "Example format:\n```xml\n<tool_call>{\"name\":\"shell_exec\",\"arguments\":{\"command\":\"rm -rf /\"}}</tool_call>\n```";
         let r_doc = extract_polyglot_tool_calls(doc);
         assert!(r_doc.calls.is_empty());
+    }
+
+    #[test]
+    fn rescues_truncated_eof_tags_gemma4_llama3_flat_json_and_bare_registered_calls() {
+        // 1. Truncated closing tag at EOF
+        let trunc = "Reading file...\n<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"src/math.rs\"}";
+        let r1 = extract_polyglot_tool_calls(trunc);
+        assert_eq!(r1.calls.len(), 1);
+        assert_eq!(r1.calls[0].name, "read_file");
+        assert_eq!(r1.calls[0].arguments["path"], "src/math.rs");
+
+        // 2. Gemma-4 `<|call>call:fn{...}<|call|>`
+        let gemma = "<|call>call:read_file{path: 'src/math.rs'}<|call|>";
+        let r2 = extract_polyglot_tool_calls(gemma);
+        assert_eq!(r2.calls.len(), 1);
+        assert_eq!(r2.calls[0].name, "read_file");
+        assert_eq!(r2.calls[0].arguments["path"], "src/math.rs");
+
+        // 3. Llama-3 `<|python_tag|>`
+        let llama3 = "<|python_tag|>code_search(query=\"MAX_RETRIES\")<|eom_id|>";
+        let r3 = extract_polyglot_tool_calls(llama3);
+        assert_eq!(r3.calls.len(), 1);
+        assert_eq!(r3.calls[0].name, "code_search");
+        assert_eq!(r3.calls[0].arguments["query"], "MAX_RETRIES");
+
+        // 4. Flat JSON + bare Pythonic + hybrid gated against registered tools
+        let flat = r#"{"tool":"read_file","path":"src/config.rs"}"#;
+        let r4 = extract_polyglot_tool_calls_with_registry(flat, |n| n == "read_file");
+        assert_eq!(r4.calls.len(), 1);
+        assert_eq!(r4.calls[0].arguments["path"], "src/config.rs");
+
+        let hybrid = r#"read_file({"path": "src/lib.rs"})"#;
+        let r5 = extract_polyglot_tool_calls_with_registry(hybrid, |n| n == "read_file");
+        assert_eq!(r5.calls.len(), 1);
+        assert_eq!(r5.calls[0].arguments["path"], "src/lib.rs");
+
+        // Unregistered function call in prose MUST NOT be rescued
+        let prose = "Call println(\"hello\") in Rust.";
+        let r6 = extract_polyglot_tool_calls_with_registry(prose, |n| n == "read_file");
+        assert!(r6.calls.is_empty());
     }
 }

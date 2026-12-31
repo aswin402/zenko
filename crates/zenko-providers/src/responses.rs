@@ -831,6 +831,7 @@ mod tests {
             prompt_cache_ttl: None,
             llama_slot_id: None,
             llama_n_keep: None,
+            local_controls: zenko_core::LocalInferenceControls::default(),
         };
 
         let body = build_responses_request_body(&req);
@@ -1123,6 +1124,7 @@ mod tests {
             prompt_cache_ttl: None,
             llama_slot_id: None,
             llama_n_keep: None,
+            local_controls: zenko_core::LocalInferenceControls::default(),
         };
         let body = build_responses_request_body(&req);
         let tools = body["tools"].as_array().expect("tools");

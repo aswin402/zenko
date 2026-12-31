@@ -740,6 +740,7 @@ impl SubagentSupervisor {
                     custom_tool_subset: custom_tool_subset.clone(),
                     resource_scope: resource_scope.clone(),
                     attachments: Vec::new(),
+                    local_profile_override: None,
                 },
             );
 

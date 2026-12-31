@@ -146,7 +146,13 @@ impl ToolRegistry {
             for (name, tool) in map.iter() {
                 let spec = tool.spec();
                 let ts = find_toolset_descriptor(tool.toolset());
-                let indexed = hybrid_search::build_indexed_tool_doc(spec, ts.slug, ts.label);
+                let contract = tool.precondition_contract();
+                let indexed = hybrid_search::build_indexed_tool_doc(
+                    spec,
+                    ts.slug,
+                    ts.label,
+                    (!contract.is_empty()).then_some(&contract),
+                );
                 for tok in &indexed.pos_tokens {
                     vocab.insert(tok.clone());
                 }
@@ -943,8 +949,20 @@ fn compact_deferred_brief(desc: &str, max_chars: usize) -> String {
     where
         F: Fn(&ToolSpec) -> bool,
     {
-        let names: Vec<String> = self
-            .tools
+        let names = self.collect_permitted_tool_names(avail, allow);
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        coerce::suggest_similar_tools(unknown_name, &refs, max_results)
+    }
+
+    fn collect_permitted_tool_names<F>(
+        &self,
+        avail: &ToolAvailabilityContext,
+        allow: F,
+    ) -> Vec<String>
+    where
+        F: Fn(&ToolSpec) -> bool,
+    {
+        self.tools
             .read()
             .map(|map| {
                 map.iter()
@@ -955,9 +973,144 @@ fn compact_deferred_brief(desc: &str, max_chars: usize) -> String {
                     })
                     .collect()
             })
+            .unwrap_or_default()
+    }
+
+    /// Zero-retry unambiguous tool-name resolver for SLMs (`tool-lattice` canonicalization):
+    /// 1. Case-insensitive exact match (`READ_FILE` -> `read_file`)
+    /// 2. Separator normalization (`fs.read_file`, `read-file`, `mcp.orders.refund` <-> `_` / `__`)
+    /// 3. Unique bare-suffix match (`refund_order` -> single `mcp__orders__refund_order`)
+    /// 4. Unique Damerau-Levenshtein distance-1 typo auto-resolve (`raed_file` -> `read_file`)
+    /// Returns `None` whenever a candidate is ambiguous (2+ matches) so safety is never compromised.
+    pub fn resolve_unambiguous_permitted_tool<F>(
+        &self,
+        raw_name: &str,
+        avail: &ToolAvailabilityContext,
+        allow: F,
+    ) -> Option<String>
+    where
+        F: Fn(&ToolSpec) -> bool,
+    {
+        let needle = raw_name.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        let permitted = self.collect_permitted_tool_names(avail, allow);
+        if permitted.is_empty() {
+            return None;
+        }
+        // 1. Exact case-insensitive
+        let ci_hits: Vec<&String> = permitted
+            .iter()
+            .filter(|n| n.eq_ignore_ascii_case(needle))
+            .collect();
+        if ci_hits.len() == 1 {
+            return Some(ci_hits[0].clone());
+        }
+
+        // 2. Separator-normalized match (`.` / `-` / `:` -> `_`)
+        let norm_sep = |s: &str| -> String {
+            s.chars()
+                .map(|c| match c {
+                    '.' | '-' | ':' => '_',
+                    other => other.to_ascii_lowercase(),
+                })
+                .collect()
+        };
+        let needle_norm = norm_sep(needle);
+        let sep_hits: Vec<&String> = permitted
+            .iter()
+            .filter(|n| norm_sep(n) == needle_norm)
+            .collect();
+        if sep_hits.len() == 1 {
+            return Some(sep_hits[0].clone());
+        }
+
+        // 3. Unique bare-suffix match (handles `fs.read_file` -> `read_file` AND `refund` -> `mcp__srv__refund`)
+        let bare = |s: &str| -> String {
+            s.rsplit("__")
+                .next()
+                .and_then(|p| p.rsplit('.').next())
+                .unwrap_or(s)
+                .to_ascii_lowercase()
+        };
+        let needle_bare = bare(needle);
+        if needle_bare.len() >= 3 {
+            let suffix_hits: Vec<&String> = permitted
+                .iter()
+                .filter(|n| bare(n) == needle_bare || n.eq_ignore_ascii_case(&needle_bare))
+                .collect();
+            if suffix_hits.len() == 1 {
+                return Some(suffix_hits[0].clone());
+            }
+        }
+
+        // 4. Unique Damerau-Levenshtein distance-1 typo auto-resolve (min len 4 to prevent short collisions)
+        if needle_norm.len() >= 4 {
+            let dist1_hits: Vec<&String> = permitted
+                .iter()
+                .filter(|n| damerau_levenshtein_is_one(&needle_norm, &n.to_ascii_lowercase()))
+                .collect();
+            if dist1_hits.len() == 1 {
+                return Some(dist1_hits[0].clone());
+            }
+        }
+        None
+    }
+
+    /// Proactive Pre-Turn Goldilocks Ready-Frontier selector over ALL permitted tools (both eager
+    /// and deferred): ranks the top `limit` high-confidence (`>= min_score`) task-relevant tools
+    /// for `user_query` in `<1 ms` so tight-window local SLMs receive the exact needed tools on
+    /// Turn 1 without fragile 2-hop `tool_search -> invoke_tool` loops or false-positive bloat.
+    #[allow(clippy::too_many_arguments)]
+    pub fn select_local_frontier_tools<F>(
+        &self,
+        user_query: &str,
+        limit: usize,
+        min_score: f64,
+        avail: &ToolAvailabilityContext,
+        allow: F,
+        overrides: &HybridSearchOverrides,
+        world: &zenko_core::WorldState,
+    ) -> zenko_core::ReadyFrontierReport
+    where
+        F: Fn(&ToolSpec) -> bool,
+    {
+        if limit == 0 || user_query.trim().is_empty() {
+            return zenko_core::ReadyFrontierReport::default();
+        }
+        let index = self.snapshot_search_index();
+        let eligible_names: Vec<String> = self
+            .tools
+            .read()
+            .map(|map| {
+                map.iter()
+                    .filter(|(_, t)| t.is_available(avail))
+                    .filter_map(|(name, _)| {
+                        index
+                            .docs
+                            .get(name)
+                            .filter(|doc| allow(&doc.spec))
+                            .map(|_| name.clone())
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
-        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-        coerce::suggest_similar_tools(unknown_name, &refs, max_results)
+        if eligible_names.is_empty() {
+            return zenko_core::ReadyFrontierReport::default();
+        }
+        let candidate_docs: Vec<&hybrid_search::IndexedToolDoc> = eligible_names
+            .iter()
+            .filter_map(|n| index.docs.get(n))
+            .collect();
+        let (ranked, _) =
+            hybrid_search::select_goldilocks_indexed_tools(user_query, &candidate_docs, limit, overrides);
+        let primary_specs: Vec<ToolSpec> = ranked
+            .into_iter()
+            .filter(|(score, _)| *score >= min_score)
+            .map(|(_, spec)| spec)
+            .collect();
+        self.project_frontier_from_primaries(primary_specs, avail, &allow, world)
     }
 
     /// Deterministic zero-regex BM25 + exact/prefix scorer ranking all deferred tools against `query`.
@@ -1391,6 +1544,19 @@ fn compact_deferred_brief(desc: &str, max_chars: usize) -> String {
             &allow,
             overrides,
         );
+        self.project_frontier_from_primaries(primary_specs, avail, &allow, world)
+    }
+
+    fn project_frontier_from_primaries<F>(
+        &self,
+        primary_specs: Vec<ToolSpec>,
+        avail: &ToolAvailabilityContext,
+        allow: &F,
+        world: &zenko_core::WorldState,
+    ) -> zenko_core::ReadyFrontierReport
+    where
+        F: Fn(&ToolSpec) -> bool,
+    {
         if primary_specs.is_empty() {
             return zenko_core::ReadyFrontierReport::default();
         }
@@ -1444,11 +1610,30 @@ fn compact_deferred_brief(desc: &str, max_chars: usize) -> String {
         let engine = LogicLatticeEngine::default();
         let eval = engine.evaluate_targets(&target_names, &all_contracts, &all_risks, world);
 
-        let mut combined_specs: Vec<ToolSpec> = Vec::with_capacity(primary_specs.len() + 4);
+        // Apply depth-decay ranking (`TOOL_LOGIC_DEPTH_DECAY^depth`) so immediately Ready tools
+        // and shallower prerequisite chains lead over deeper multi-hop chains cleanly.
+        let mut weighted_primaries: Vec<(f64, usize, ToolSpec)> = primary_specs
+            .into_iter()
+            .enumerate()
+            .filter_map(|(orig_idx, spec)| {
+                let feas = eval.get(&spec.name);
+                if matches!(feas, Some(ToolFeasibility::Blocked { .. })) {
+                    return None;
+                }
+                let depth = feas.map(ToolFeasibility::depth).unwrap_or(0);
+                let decay = zenko_core::TOOL_LOGIC_DEPTH_DECAY.powi(depth as i32);
+                Some((decay, orig_idx, spec))
+            })
+            .collect();
+        weighted_primaries.sort_by(|a, b| {
+            b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1))
+        });
+
+        let mut combined_specs: Vec<ToolSpec> = Vec::with_capacity(weighted_primaries.len() + 4);
         let mut seen: HashSet<String> = HashSet::new();
         let mut prereq_names: BTreeSet<String> = BTreeSet::new();
 
-        for spec in primary_specs {
+        for (_, _, spec) in weighted_primaries {
             match eval.get(&spec.name) {
                 Some(ToolFeasibility::Blocked { .. }) => continue,
                 Some(ToolFeasibility::Reachable {
@@ -1480,6 +1665,35 @@ fn compact_deferred_brief(desc: &str, max_chars: usize) -> String {
             &all_contracts,
             world,
         )
+    }
+}
+
+/// Fast O(n) exact test checking whether Damerau-Levenshtein edit distance between `a` and `b`
+/// equals 1 (single substitution, insertion, deletion, or adjacent transposition).
+fn damerau_levenshtein_is_one(a: &str, b: &str) -> bool {
+    let ab: Vec<char> = a.chars().collect();
+    let bb: Vec<char> = b.chars().collect();
+    let (la, lb) = (ab.len(), bb.len());
+    if la.abs_diff(lb) > 1 {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < la && i < lb && ab[i] == bb[i] {
+        i += 1;
+    }
+    if i == la && i == lb {
+        return false;
+    }
+    match la.cmp(&lb) {
+        std::cmp::Ordering::Equal => {
+            // Single substitution OR single adjacent transposition
+            if ab[i + 1..] == bb[i + 1..] {
+                return true;
+            }
+            i + 1 < la && ab[i] == bb[i + 1] && ab[i + 1] == bb[i] && ab[i + 2..] == bb[i + 2..]
+        }
+        std::cmp::Ordering::Greater => ab[i + 1..] == bb[i..],
+        std::cmp::Ordering::Less => ab[i..] == bb[i + 1..],
     }
 }
 
@@ -1979,6 +2193,48 @@ mod tests {
         assert!(
             multi_overflow.contains("across alpha(+") && multi_overflow.contains("beta(+"),
             "multi-server overflow must list per-server remainder counts:\n{multi_overflow}"
+        );
+    }
+
+    #[test]
+    fn resolve_unambiguous_permitted_tool_heals_ci_sep_suffix_and_typo_but_blocks_ambiguity() {
+        let reg = ToolRegistry::empty();
+        for name in [
+            "read_file",
+            "write_file",
+            "mcp__orders__refund_order",
+            "mcp__alpha__get_item",
+            "mcp__beta__get_item",
+        ] {
+            reg.register(Arc::new(DummyTool {
+                name,
+                desc: "dummy",
+                exp: ToolExposure::Deferred,
+                set: ToolSet::CoreFs,
+                requires_mcp: false,
+            }));
+        }
+        let avail = ToolAvailabilityContext::default();
+        assert_eq!(
+            reg.resolve_unambiguous_permitted_tool("READ_FILE", &avail, |_| true),
+            Some("read_file".to_string())
+        );
+        assert_eq!(
+            reg.resolve_unambiguous_permitted_tool("fs.read_file", &avail, |_| true),
+            Some("read_file".to_string())
+        );
+        assert_eq!(
+            reg.resolve_unambiguous_permitted_tool("refund_order", &avail, |_| true),
+            Some("mcp__orders__refund_order".to_string())
+        );
+        assert_eq!(
+            reg.resolve_unambiguous_permitted_tool("raed_file", &avail, |_| true),
+            Some("read_file".to_string())
+        );
+        // Ambiguous bare suffix across two servers MUST return None (never guess!)
+        assert_eq!(
+            reg.resolve_unambiguous_permitted_tool("get_item", &avail, |_| true),
+            None
         );
     }
 }

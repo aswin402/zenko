@@ -165,6 +165,44 @@ impl WorkspaceSnapshot {
         out.push_str(zenko_core::RICH_UI_FORMATTING_POLICY);
         out
     }
+
+    /// Composes an ultra-compact, KV-cache-invariant system prompt (~240–420 tokens) tailored for
+    /// tight-window (`<=32K`) or local GGUF / `llama.cpp` SLMs. Eliminates ~6,000+ tokens of
+    /// Tier-1/Tier-2 boilerplate while preserving strict accuracy, safety, and non-tool Q&A
+    /// abstention rules. When `tscg_tools_block` is provided (`CompactTscgGbnf` mode), embeds
+    /// compact 1-line TSCG tool signatures paired with `<tool_call>` CRANE lazy GBNF syntax.
+    pub fn compose_local_compact_prompt(
+        &self,
+        deferred_tools_catalog: Option<&str>,
+        tscg_tools_block: Option<&str>,
+    ) -> String {
+        let mut out = String::with_capacity(zenko_core::LOCAL_COMPACT_MAX_TIER1_SYSTEM_CHARS);
+        out.push_str(
+            "You are Zenko, an accurate local autonomous coding & tool-use assistant.\n\
+             Rules:\n\
+             - Use available tools to inspect files, search code, edit files, or query external state before answering.\n\
+             - Read files before editing; prefer `apply_patch(path, old_text, new_text)` for surgical edits or `write_file(path, content, overwrite: true)` when replacing a small file.\n\
+             - Never invent file contents, symbols, or command outputs; if `read_file` reports a file does not exist, do NOT retry reading it — immediately tell the user it was not found.\n\
+             - If the user asks a general knowledge question needing no workspace or tool action, answer directly without calling any tool.\n\
+             - Be concise and report exact verified values.",
+        );
+        if let Some(tscg) = tscg_tools_block.map(str::trim).filter(|s| !s.is_empty()) {
+            out.push_str(
+                "\n\nTo call a tool, output ONLY:\n<tool_call>{\"name\":\"<exact_tool>\",\"arguments\":{...}}</tool_call>\n\n<active_tools>\n",
+            );
+            out.push_str(tscg);
+            out.push_str("\n</active_tools>");
+        }
+        if let Some(catalog) = deferred_tools_catalog.map(str::trim).filter(|s| !s.is_empty()) {
+            out.push_str("\n\n");
+            let trimmed = zenko_core::compact_preview(
+                catalog,
+                zenko_core::LOCAL_COMPACT_DEFERRED_INDEX_MAX_CHARS,
+            );
+            out.push_str(&trimmed);
+        }
+        out
+    }
 }
 
 pub struct SnapshotManager {

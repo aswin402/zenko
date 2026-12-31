@@ -724,6 +724,7 @@ fn main() -> Result<()> {
                     DebugCmd::EvalTools {
                         model,
                         suite,
+                        profile,
                         max_cost,
                         dry_run,
                     } => {
@@ -731,6 +732,7 @@ fn main() -> Result<()> {
                             &config_path,
                             model,
                             &suite,
+                            profile.as_deref(),
                             max_cost,
                             dry_run,
                             json_out,

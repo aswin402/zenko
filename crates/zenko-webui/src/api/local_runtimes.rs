@@ -166,6 +166,10 @@ pub async fn api_upsert_local_runtime(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from),
+        tool_profile: zenko_core::LocalToolProfile::Auto,
+        use_server_sampling: true,
+        sampling: None,
+        disable_thinking: false,
         env,
     };
 

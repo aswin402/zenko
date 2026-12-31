@@ -308,7 +308,12 @@ fn build_request_body_with_caps(
 
     let temperature = match dialect {
         ProviderDialect::MiniMax => req.temperature.clamp(MINIMAX_TEMP_MIN, MINIMAX_TEMP_MAX),
-        _ => req.temperature,
+        _ => req
+            .local_controls
+            .sampling
+            .as_ref()
+            .and_then(|s| s.temperature)
+            .unwrap_or(req.temperature),
     };
 
     let mut body = json!({
@@ -317,7 +322,14 @@ fn build_request_body_with_caps(
         "stream": req.enable_streaming,
         "max_tokens": req.max_tokens,
     });
+    let explicit_sampling_temp = req
+        .local_controls
+        .sampling
+        .as_ref()
+        .and_then(|s| s.temperature)
+        .is_some();
     if !is_deepseek_thinking
+        && (!req.local_controls.omit_temperature || explicit_sampling_temp)
         && let Some(obj) = body.as_object_mut()
     {
         obj.insert("temperature".into(), Value::from(temperature));
@@ -380,12 +392,25 @@ fn build_request_body_with_caps(
             // the entire conversation KV cache after the system prompt (~94% cache miss on wrap-up
             // synthesis). Keep `"auto"` on MiniMax so the frozen tool prefix stays byte-identical
             // while synthesis prompt instructions + runtime stream consumer suppress tool execution.
-            let tool_choice = match (dialect, req.disable_tool_calls) {
-                (ProviderDialect::MiniMax, _) => "auto",
-                (_, true) => "none",
-                (_, false) => "auto",
+            let tool_choice = match (
+                dialect,
+                req.disable_tool_calls,
+                req.local_controls.tool_choice_override.as_deref(),
+            ) {
+                (ProviderDialect::MiniMax, _, _) => "auto",
+                (_, true, _) => "none",
+                (_, false, Some(override_choice)) if !override_choice.trim().is_empty() => {
+                    override_choice.trim()
+                }
+                (_, false, _) => "auto",
             };
             obj.insert("tool_choice".into(), Value::String(tool_choice.into()));
+            if let Some(parallel) = req.local_controls.parallel_tool_calls {
+                obj.insert(
+                    zenko_core::LLAMA_CPP_FIELD_PARALLEL_TOOL_CALLS.into(),
+                    Value::Bool(parallel),
+                );
+            }
         }
 
         // Native provider constrained decoding (`response_format: { type: "json_schema" }`)
@@ -596,6 +621,81 @@ fn build_request_body_with_caps(
                             );
                         }
                     }
+
+                    // Local sampling overrides (preserves model-specific CLI settings when unset).
+                    if let Some(ref samp) = req.local_controls.sampling {
+                        if let Some(top_p) = samp.top_p {
+                            obj.insert(zenko_core::LLAMA_CPP_FIELD_TOP_P.into(), Value::from(top_p));
+                        }
+                        if let Some(top_k) = samp.top_k {
+                            obj.insert(zenko_core::LLAMA_CPP_FIELD_TOP_K.into(), Value::from(top_k));
+                        }
+                        if let Some(min_p) = samp.min_p {
+                            obj.insert(zenko_core::LLAMA_CPP_FIELD_MIN_P.into(), Value::from(min_p));
+                        }
+                        if let Some(rp) = samp.repeat_penalty {
+                            obj.insert(
+                                zenko_core::LLAMA_CPP_FIELD_REPEAT_PENALTY.into(),
+                                Value::from(rp),
+                            );
+                        }
+                        if let Some(pp) = samp.presence_penalty {
+                            obj.insert(
+                                zenko_core::LLAMA_CPP_FIELD_PRESENCE_PENALTY.into(),
+                                Value::from(pp),
+                            );
+                        }
+                    }
+
+                    if let Some(ref kwargs) = req.local_controls.chat_template_kwargs {
+                        obj.insert(
+                            zenko_core::LLAMA_CPP_FIELD_CHAT_TEMPLATE_KWARGS.into(),
+                            kwargs.clone(),
+                        );
+                    }
+                    if let Some(tb) = req.local_controls.thinking_budget_tokens {
+                        obj.insert(
+                            zenko_core::LLAMA_CPP_FIELD_THINKING_BUDGET_TOKENS.into(),
+                            json!(tb),
+                        );
+                    }
+
+                    // CRITICAL ik_llama.cpp INVARIANT: NEVER emit custom `grammar` alongside
+                    // OpenAI `tools[]` (ik_llama.cpp rejects both with HTTP 400 "Cannot use
+                    // custom grammar constraints with tools."). Custom GBNF is attached strictly
+                    // when `req.tools.is_empty()`.
+                    if req.tools.is_empty()
+                        && let Some(ref grammar) = req.local_controls.grammar
+                        && !grammar.trim().is_empty()
+                    {
+                        obj.insert(
+                            zenko_core::LLAMA_CPP_FIELD_GRAMMAR.into(),
+                            Value::String(grammar.clone()),
+                        );
+                        if req.local_controls.grammar_lazy {
+                            obj.insert(
+                                zenko_core::LLAMA_CPP_FIELD_GRAMMAR_LAZY.into(),
+                                Value::Bool(true),
+                            );
+                            if !req.local_controls.grammar_triggers.is_empty() {
+                                let triggers: Vec<Value> = req
+                                    .local_controls
+                                    .grammar_triggers
+                                    .iter()
+                                    .map(|t| {
+                                        json!({
+                                            "type": zenko_core::LLAMA_CPP_GRAMMAR_TRIGGER_TYPE_WORD,
+                                            "value": t.word,
+                                        })
+                                    })
+                                    .collect();
+                                obj.insert(
+                                    zenko_core::LLAMA_CPP_FIELD_GRAMMAR_TRIGGERS.into(),
+                                    Value::Array(triggers),
+                                );
+                            }
+                        }
+                    }
                 }
                 if supports_reasoning_effort && let Some(effort) = req.reasoning_effort {
                     obj.insert(
@@ -722,6 +822,7 @@ mod tests {
             prompt_cache_ttl: None,
             llama_slot_id: None,
             llama_n_keep: None,
+            local_controls: zenko_core::LocalInferenceControls::default(),
         }
     }
 
@@ -1189,5 +1290,52 @@ mod tests {
         assert_eq!(tainted["cache_prompt"], Value::Bool(false));
         assert!(tainted.get("id_slot").is_none());
         assert!(tainted.get("n_keep").is_none());
+    }
+
+    #[test]
+    fn llama_cpp_dialect_enforces_grammar_tools_mutual_exclusion_and_server_sampling() {
+        let llama = find_provider(zenko_core::PROVIDER_ID_LLAMA_CPP);
+        let mut req = sample_request(0.1);
+        req.local_controls.omit_temperature = true;
+        req.local_controls.grammar = Some("root ::= \"ok\"".into());
+        req.local_controls.grammar_lazy = true;
+        req.local_controls.grammar_triggers = vec![zenko_core::GrammarTrigger {
+            word: "<tool_call>".into(),
+            at_start: false,
+        }];
+        req.local_controls.sampling = Some(zenko_core::LocalSamplingOverrides {
+            temperature: None,
+            top_p: Some(0.95),
+            top_k: Some(40),
+            min_p: Some(0.05),
+            repeat_penalty: Some(1.1),
+            presence_penalty: None,
+        });
+        req.local_controls.chat_template_kwargs = Some(json!({ "enable_thinking": false }));
+
+        // With `tools: []`, custom GBNF + CRANE lazy triggers emit cleanly and `temperature` is omitted.
+        let body = build_request_body_for_descriptor(llama.dialect, llama, &req);
+        assert!(body.get("temperature").is_none());
+        assert_eq!(body["grammar"], Value::String("root ::= \"ok\"".into()));
+        assert_eq!(body["grammar_lazy"], Value::Bool(true));
+        assert_eq!(body["grammar_triggers"][0]["type"], json!(1));
+        assert_eq!(body["grammar_triggers"][0]["value"], "<tool_call>");
+        assert_eq!(body["top_k"], json!(40));
+        assert_eq!(body["chat_template_kwargs"]["enable_thinking"], Value::Bool(false));
+
+        // With non-empty `tools[]`, `grammar` MUST be suppressed so ik_llama.cpp never throws HTTP 400.
+        req.tools.push(ToolSpec {
+            name: "read_file".into(),
+            description: "Read file".into(),
+            parameters: json!({ "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] }),
+            risk: zenko_core::RiskLevel::Safe,
+        });
+        req.local_controls.parallel_tool_calls = Some(false);
+        req.local_controls.tool_choice_override = Some("required".into());
+        let with_tools = build_request_body_for_descriptor(llama.dialect, llama, &req);
+        assert!(with_tools.get("grammar").is_none());
+        assert!(with_tools.get("grammar_lazy").is_none());
+        assert_eq!(with_tools["tool_choice"], Value::String("required".into()));
+        assert_eq!(with_tools["parallel_tool_calls"], Value::Bool(false));
     }
 }

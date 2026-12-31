@@ -143,46 +143,59 @@ pub(crate) fn classify_tool_call(
     }
 }
 
-/// Stage 1: Resolve tool by name with scoped Damerau-Levenshtein fuzzy suggestions and
-/// dynamic `Tool::is_available` environment gating.
+/// Stage 1: Zero-retry unambiguous tool-name resolution (exact -> alias -> case-insensitive ->
+/// `.` <-> `_` separator -> unique bare suffix -> unique edit-distance-1 typo) with scoped
+/// Damerau-Levenshtein fuzzy suggestions and dynamic `Tool::is_available` gating.
 fn resolve_tool_for_session(
     rt: &AgentRuntime,
     session_id: &str,
-    tc: &ToolCall,
-) -> std::result::Result<Arc<dyn Tool>, ToolOutput> {
+    tc: &mut ToolCall,
+) -> std::result::Result<(Arc<dyn Tool>, bool), ToolOutput> {
     let scope = rt.effective_session_scope(session_id);
-    let Some(tool) = rt.tools.get(&tc.name) else {
-        let suggestions = rt.tools.suggest_permitted_tools(
-            &tc.name,
-            TOOL_SEARCH_FUZZY_MAX_SUGGESTIONS,
-            &scope.availability,
-            |spec| scope.permits_spec(spec),
-        );
-        let hint = match suggestions.is_empty() {
-            true => format!(
-                "Unknown tool: `{}`. Use `{TOOL_TOOL_SEARCH}(action=\"list_toolsets\")` to inspect available tools.",
+    if let Some(tool) = rt.tools.get(&tc.name) {
+        if !tool.is_available(&scope.availability) {
+            return Err(ToolOutput::err(format!(
+                "Tool `{}` is not available in the current session environment or scope.",
                 tc.name
-            ),
-            false => format!(
-                "Unknown tool: `{}`. Closest available tools: {}.",
-                tc.name,
-                suggestions
-                    .iter()
-                    .map(|s| format!("`{s}`"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        };
-        return Err(ToolOutput::err(hint));
-    };
-
-    if !tool.is_available(&scope.availability) {
-        return Err(ToolOutput::err(format!(
-            "Tool `{}` is not available in the current session environment or scope.",
-            tc.name
-        )));
+            )));
+        }
+        return Ok((tool, false));
     }
-    Ok(tool)
+
+    // Zero-retry unambiguous canonicalization for SLM name drift (`fs.read_file`,
+    // `READ_FILE`, `refund_order` -> unique `mcp__orders__refund_order`, 1-char typo `raed_file`).
+    if let Some(resolved_name) = rt.tools.resolve_unambiguous_permitted_tool(
+        &tc.name,
+        &scope.availability,
+        |spec| scope.permits_spec(spec),
+    ) && let Some(tool) = rt.tools.get(&resolved_name)
+    {
+        tc.name = resolved_name;
+        return Ok((tool, true));
+    }
+
+    let suggestions = rt.tools.suggest_permitted_tools(
+        &tc.name,
+        TOOL_SEARCH_FUZZY_MAX_SUGGESTIONS,
+        &scope.availability,
+        |spec| scope.permits_spec(spec),
+    );
+    let hint = match suggestions.is_empty() {
+        true => format!(
+            "Unknown tool: `{}`. Use `{TOOL_TOOL_SEARCH}(action=\"list_toolsets\")` to inspect available tools.",
+            tc.name
+        ),
+        false => format!(
+            "Unknown tool: `{}`. Closest available tools: {}.",
+            tc.name,
+            suggestions
+                .iter()
+                .map(|s| format!("`{s}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    Err(ToolOutput::err(hint))
 }
 
 fn is_argument_validation_error(msg: &str) -> bool {
@@ -1722,9 +1735,9 @@ pub(crate) async fn dispatch_tool_call_with_options(
         }
     };
 
-    // Stage 1: Resolve tool & dynamic availability gate.
-    let tool = match resolve_tool_for_session(rt, session_id, &tc) {
-        Ok(t) => t,
+    // Stage 1: Resolve tool & dynamic availability gate (with zero-retry unambiguous SLM name heal).
+    let (tool, name_healed) = match resolve_tool_for_session(rt, session_id, &mut tc) {
+        Ok(pair) => pair,
         Err(output) => {
             return Ok(finalize_result(
                 tc.id,
@@ -1737,11 +1750,12 @@ pub(crate) async fn dispatch_tool_call_with_options(
             ));
         }
     };
+    was_coerced |= name_healed;
 
     // Stage 2: Schema-guided zero-regex argument coercion & priority-ordered preview.
     let spec = tool.spec();
     let is_read_only_tool = tool.concurrency() == ToolConcurrency::Shared;
-    if !opts.pre_coerced || via_invoke_proxy {
+    if !opts.pre_coerced || via_invoke_proxy || name_healed {
         let (coerced_args, inner_coerced) =
             zenko_tools::coerce::coerce_and_repair_args_for_tool(
                 tc.arguments,

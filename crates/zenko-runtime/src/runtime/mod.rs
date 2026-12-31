@@ -164,7 +164,6 @@ use zenko_memory::{
 use zenko_providers::{CompactModelRegistry, UnifiedLlmProvider};
 use zenko_tools::{
     ToolRegistry,
-    coerce::coerce_and_repair_args_tracked,
     lsp::LspPoolManager,
     mcp_client::McpClientManager,
     pty::PtySessionManager,
@@ -202,6 +201,9 @@ pub struct TurnOptions {
     pub resource_scope: zenko_core::ResourceScope,
     /// Optional user-attached images, documents, and workspace paths for this turn.
     pub attachments: Vec<zenko_core::UserAttachment>,
+    /// Optional explicit local tool-calling wire profile override (`auto`, `native`,
+    /// `compact_native`, `compact_tscg_gbnf`) used for settings or A/B eval benchmarking.
+    pub local_profile_override: Option<zenko_core::LocalToolProfile>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -5228,6 +5230,7 @@ impl AgentRuntime {
             prompt_cache_ttl: None,
             llama_slot_id: None,
             llama_n_keep: None,
+            local_controls: zenko_core::LocalInferenceControls::default(),
         };
 
         let out = tokio::time::timeout(Duration::from_secs(10), async {
@@ -5420,6 +5423,7 @@ impl AgentRuntime {
             prompt_cache_ttl: None,
             llama_slot_id: None,
             llama_n_keep: None,
+            local_controls: zenko_core::LocalInferenceControls::default(),
         };
 
         let cancel = CancellationToken::new();
@@ -5540,6 +5544,7 @@ impl AgentRuntime {
             prompt_cache_ttl: None,
             llama_slot_id: None,
             llama_n_keep: None,
+            local_controls: zenko_core::LocalInferenceControls::default(),
         };
 
         let llm_attempt = tokio::time::timeout(Duration::from_secs(45), async {
@@ -6744,7 +6749,14 @@ impl AgentRuntime {
         args: Value,
     ) -> (Value, bool) {
         let (mut coerced, mut was_coerced) = match self.tools.get(tool_name) {
-            Some(tool) => coerce_and_repair_args_tracked(args, &tool.spec().parameters),
+            Some(tool) => {
+                let is_ro = tool.concurrency() == zenko_core::ToolConcurrency::Shared;
+                zenko_tools::coerce::coerce_and_repair_args_for_tool(
+                    args,
+                    &tool.spec().parameters,
+                    is_ro,
+                )
+            }
             None => (args, false),
         };
         if tool_name == TOOL_INVOKE_TOOL
@@ -6752,6 +6764,7 @@ impl AgentRuntime {
             && let Some(inner_tool) = self.tools.get(inner_name)
         {
             let schema = inner_tool.spec().parameters;
+            let inner_is_ro = inner_tool.concurrency() == zenko_core::ToolConcurrency::Shared;
             let arg_key = match coerced.get("args").is_some() {
                 true => "args",
                 false => "arguments",
@@ -6759,7 +6772,12 @@ impl AgentRuntime {
             if let Some(obj) = coerced.as_object_mut()
                 && let Some(raw_inner) = obj.remove(arg_key)
             {
-                let (repaired, inner_changed) = coerce_and_repair_args_tracked(raw_inner, &schema);
+                let (repaired, inner_changed) =
+                    zenko_tools::coerce::coerce_and_repair_args_for_tool(
+                        raw_inner,
+                        &schema,
+                        inner_is_ro,
+                    );
                 was_coerced |= inner_changed;
                 obj.insert("args".into(), repaired);
             }
@@ -6789,8 +6807,14 @@ impl AgentRuntime {
                     if let Some(obj) = item.as_object_mut()
                         && let Some(raw_inner) = obj.remove(arg_key)
                     {
+                        let inner_is_ro =
+                            inner_tool.concurrency() == zenko_core::ToolConcurrency::Shared;
                         let (repaired, inner_changed) =
-                            coerce_and_repair_args_tracked(raw_inner, &schema);
+                            zenko_tools::coerce::coerce_and_repair_args_for_tool(
+                                raw_inner,
+                                &schema,
+                                inner_is_ro,
+                            );
                         was_coerced |= inner_changed;
                         obj.insert("args".to_string(), repaired);
                     }
@@ -6798,6 +6822,119 @@ impl AgentRuntime {
             }
         }
         (coerced, was_coerced)
+    }
+
+    /// Ensures the managed local server (`llama_cpp` / `ollama` / `custom`) is running and aligned
+    /// whenever a turn starts or escalates mid-turn to a different local GGUF model.
+    pub(crate) async fn ensure_local_runtime_for_model(
+        &self,
+        cfg: &ZenkoConfig,
+        model: &str,
+    ) -> Result<Option<String>> {
+        let (provider_desc, bare_model) = self.resolve_route_target(model, None);
+        let resolved = self
+            .local_runtimes
+            .ensure_for_provider_model(cfg, provider_desc.id, bare_model)
+            .await?;
+        if let Some(matched_entry) = cfg.provider.find_local_runtime(provider_desc.id, bare_model)
+            && !matched_entry.base_url.trim().is_empty()
+            && provider_desc.id.eq_ignore_ascii_case(&cfg.provider.kind)
+        {
+            self.provider.update_provider(
+                Some(provider_desc.id.to_string()),
+                Some(matched_entry.base_url.clone()),
+                None,
+            );
+        }
+        Ok(resolved)
+    }
+
+    /// 1-Shot GBNF Constrained Repair Micro-Retry (`llama_cpp` only):
+    /// When a local model emits unrecoverable `{"_raw": "..."}` JSON arguments that even our
+    /// zero-regex repair state machine could not parse, issues ONE fast constrained call with
+    /// `tools: []` and exact single-tool GBNF grammar to turn the broken text into valid JSON.
+    pub(crate) async fn repair_raw_tool_args_with_gbnf(
+        &self,
+        cfg: &ZenkoConfig,
+        session_id: &str,
+        model: &str,
+        tool_name: &str,
+        raw_payload: &str,
+        cancel: &CancellationToken,
+    ) -> Option<Value> {
+        let tool = self.tools.get(tool_name)?;
+        let spec = tool.spec();
+        let compiled = zenko_providers::gbnf::compile_single_tool_args_gbnf(&spec)?;
+        let is_ro = tool.concurrency() == zenko_core::ToolConcurrency::Shared;
+        let tscg = zenko_tools::tscg::compile_tool_tscg(&spec, None);
+        let req = ChatRequest {
+            session_id: format!("gbnf_repair_{session_id}"),
+            model: model.to_string(),
+            fallbacks: Vec::new(),
+            system_prompt: "Output ONLY a single valid JSON object matching the required tool arguments schema.".into(),
+            messages: vec![ChatMessage {
+                role: EventRole::User,
+                content: format!(
+                    "Tool signature: {}\nMalformed arguments:\n{}\nEmit ONLY the corrected JSON object.",
+                    tscg.signature,
+                    compact_preview(raw_payload, 1_200)
+                ),
+                reasoning_content: None,
+                reasoning_items: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                name: None,
+                images: Vec::new(),
+            }],
+            tools: Vec::new(),
+            disable_tool_calls: false,
+            temperature: 0.0,
+            max_tokens: zenko_core::LOCAL_GBNF_REPAIR_MAX_TOKENS,
+            enable_streaming: false,
+            enable_prompt_caching: false,
+            sticky_session_routing: false,
+            provider_sort: cfg.provider.provider_sort.clone(),
+            reasoning_effort: None,
+            prompt_cache_key: None,
+            output_schema: None,
+            disable_strict_schemas: false,
+            cache_salt: None,
+            skip_kv_cache_save: true,
+            prompt_cache_ttl: None,
+            llama_slot_id: None,
+            llama_n_keep: None,
+            local_controls: zenko_core::LocalInferenceControls {
+                grammar: Some(compiled.grammar),
+                grammar_lazy: false,
+                grammar_triggers: Vec::new(),
+                tool_choice_override: None,
+                omit_temperature: false,
+                sampling: Some(zenko_core::LocalSamplingOverrides {
+                    temperature: Some(0.0),
+                    ..Default::default()
+                }),
+                chat_template_kwargs: Some(serde_json::json!({ "enable_thinking": false })),
+                parallel_tool_calls: None,
+                thinking_budget_tokens: Some(0),
+            },
+        };
+        let repaired_text = tokio::time::timeout(Duration::from_secs(20), async {
+            let mut stream = self.provider.stream_chat(req, cancel.clone()).await.ok()?;
+            let mut text = String::new();
+            while let Some(item) = stream.next().await {
+                if let Ok(LlmDelta::Text(chunk)) = item {
+                    text.push_str(&chunk);
+                }
+            }
+            Some(text)
+        })
+        .await
+        .ok()??;
+        let parsed = zenko_tools::coerce::repair_json_value(&repaired_text)
+            .filter(Value::is_object)?;
+        let (coerced, _) =
+            zenko_tools::coerce::coerce_and_repair_args_for_tool(parsed, &spec.parameters, is_ro);
+        coerced.is_object().then_some(coerced)
     }
 
     pub fn list_model_reliability(&self, limit: usize) -> Result<Vec<ModelReliabilityRecord>> {

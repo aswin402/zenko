@@ -249,7 +249,7 @@ pub struct FavoriteModelEntry {
 
 /// Declarative user-configured local server launcher for `llama_cpp`, `ollama`, or `custom` providers.
 /// Human-only config (editable via Settings UI or `zenko.toml`; never exposed to AI agent tools).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LocalModelRuntimeConfig {
     pub id: String,
     pub provider: String,
@@ -288,6 +288,20 @@ pub struct LocalModelRuntimeConfig {
     /// Linux to protect host-offloaded KV memory bandwidth across NUMA / chiplet boundaries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_affinity: Option<String>,
+    /// Tool-calling wire profile (`auto`, `native`, `compact_native`, `compact_tscg_gbnf`).
+    #[serde(default)]
+    pub tool_profile: crate::types::LocalToolProfile,
+    /// Preserve the local `llama-server` launcher's CLI sampling defaults (omits Zenko's global
+    /// `temperature` override unless explicit `sampling` overrides are configured below).
+    #[serde(default = "default_true")]
+    pub use_server_sampling: bool,
+    /// Optional per-model sampling overrides (`temperature`, `top_p`, `top_k`, `min_p`, `repeat_penalty`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampling: Option<crate::types::LocalSamplingOverrides>,
+    /// When `true`, sends `chat_template_kwargs: {"enable_thinking": false}` for ultra-fast
+    /// non-thinking local tool dispatch when supported by the model's Jinja template.
+    #[serde(default)]
+    pub disable_thinking: bool,
 }
 
 impl LocalModelRuntimeConfig {

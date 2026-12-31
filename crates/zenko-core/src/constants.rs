@@ -207,6 +207,10 @@ pub const LEAKED_TOOL_MARKUP_MARKERS: &[&str] = &[
     "<minimax:tool_call>",
     "<tool_call>",
     "<invoke name=",
+    "<|tool_call_start|>",
+    "[TOOL_CALLS]",
+    "<function=",
+    "<|call>call:",
 ];
 pub const COMPACTION_MIN_EVENTS_BETWEEN_CHECKPOINTS: usize = 8;
 pub const COMPACTION_MAX_CHECKPOINT_TOKENS: u32 = 2_048;
@@ -1918,6 +1922,10 @@ pub const TOOL_PARAM_KEY_ALIASES: &[(&str, &str)] = &[
     ("file_path", "path"),
     ("filepath", "path"),
     ("file", "path"),
+    ("filename", "path"),
+    ("dir", "path"),
+    ("directory", "path"),
+    ("folder", "path"),
     ("cmd", "command"),
     ("old_string", "old_text"),
     ("new_string", "new_text"),
@@ -1925,6 +1933,19 @@ pub const TOOL_PARAM_KEY_ALIASES: &[(&str, &str)] = &[
     ("new_str", "new_text"),
     ("search_string", "old_text"),
     ("replace_string", "new_text"),
+    ("pattern", "query"),
+    ("q", "query"),
+    ("tool_name", "tool"),
+    ("name", "tool"),
+    ("arguments", "args"),
+    ("params", "args"),
+    ("text", "content"),
+    ("body", "content"),
+    ("new_content", "content"),
+    ("old", "old_text"),
+    ("new", "new_text"),
+    ("find", "old_text"),
+    ("replace", "new_text"),
     ("input", "patch"),
     ("task_id", "id"),
     ("plan", "steps"),
@@ -2366,6 +2387,25 @@ pub const GOLDILOCKS_UNCOVERED_CLAUSE_MIN_GAIN: f64 = 0.12;
 pub const GOLDILOCKS_PER_CLAUSE_FUNNEL_SEED: usize = 2;
 /// Bounded top-M candidate funnel evaluated by pairwise similarity & submodular greedy loop.
 pub const GOLDILOCKS_MAX_CANDIDATE_POOL: usize = 24;
+/// BM25+ lower-bound TF floor (`delta+ = 0.5`) ensuring long documents never drop single matches.
+pub const TOOL_BM25_PLUS_DELTA: f64 = 0.5;
+/// Blended Facility-Location weights (`0.78 Clause + 0.22 Word-Aspect`) from `tool-lattice` v0.0.8.
+pub const GOLDILOCKS_CLAUSE_BLEND_WEIGHT: f64 = 0.78;
+pub const GOLDILOCKS_ASPECT_BLEND_WEIGHT: f64 = 0.22;
+/// Normalized token-budget tax weight `-eta * Cost(S) / B_tok` inside Goldilocks objective.
+pub const GOLDILOCKS_ETA_TOKEN_TAX: f64 = 0.14;
+/// Discounted cognitive branching cost per automatically chained Horn-clause prerequisite tool.
+pub const GOLDILOCKS_LAMBDA_PREREQ: f64 = 0.05;
+/// Cross-namespace identical-verb sibling confusion amplification (`1.15x` from `tool-lattice`).
+pub const GOLDILOCKS_CROSS_NS_SAME_VERB_MULT: f64 = 1.15;
+/// Distinguishing-negation anti-pattern penalty weight (`tool-lattice` Round 5).
+pub const TOOL_HYBRID_ANTI_PATTERN_LAMBDA: f64 = 0.90;
+/// TDWA multi-field embedding weights (`name/desc/synthetic_queries`).
+pub const TOOL_HYBRID_TDWA_NAME_WEIGHT: f32 = 0.45;
+pub const TOOL_HYBRID_TDWA_DESC_WEIGHT: f32 = 0.30;
+pub const TOOL_HYBRID_TDWA_SYNTH_WEIGHT: f32 = 0.25;
+/// Cross-server MCP shadowing similarity threshold (Stage-2 semantic/name-collision check).
+pub const MCP_SHADOW_SIMILARITY_THRESHOLD: f64 = 0.86;
 
 /// Startup & diagnostic sibling-collision threshold (256-D hybrid cosine similarity).
 pub const TOOL_AUDIT_SIBLING_SIMILARITY_THRESHOLD: f64 = 0.84;
@@ -6909,3 +6949,67 @@ pub const ZENKO_BROWSER_MAX_LAUNCH_URL_LEN: usize = 8192;
 pub const ZENKO_BROWSER_FULLSCREEN_DEFAULT_WIDTH: u32 = 1600;
 pub const ZENKO_BROWSER_FULLSCREEN_DEFAULT_HEIGHT: u32 = 960;
 pub const ZENKO_BROWSER_SAFE_URL_SCHEMES: &[&str] = &["http://", "https://"];
+
+// -----------------------------------------------------------------------------
+// Wave 8: Local-Model Tool-Calling, GBNF / CRANE Lazy Grammars & Ultra-Compact Profiles
+// -----------------------------------------------------------------------------
+
+/// Native `llama-server` / `ik_llama.cpp` constrained-decoding & sampling wire fields.
+pub const LLAMA_CPP_FIELD_GRAMMAR: &str = "grammar";
+pub const LLAMA_CPP_FIELD_GRAMMAR_LAZY: &str = "grammar_lazy";
+pub const LLAMA_CPP_FIELD_GRAMMAR_TRIGGERS: &str = "grammar_triggers";
+pub const LLAMA_CPP_FIELD_TOP_P: &str = "top_p";
+pub const LLAMA_CPP_FIELD_TOP_K: &str = "top_k";
+pub const LLAMA_CPP_FIELD_MIN_P: &str = "min_p";
+pub const LLAMA_CPP_FIELD_REPEAT_PENALTY: &str = "repeat_penalty";
+pub const LLAMA_CPP_FIELD_PRESENCE_PENALTY: &str = "presence_penalty";
+pub const LLAMA_CPP_FIELD_CHAT_TEMPLATE_KWARGS: &str = "chat_template_kwargs";
+pub const LLAMA_CPP_FIELD_PARALLEL_TOOL_CALLS: &str = "parallel_tool_calls";
+pub const LLAMA_CPP_FIELD_THINKING_BUDGET_TOKENS: &str = "thinking_budget_tokens";
+/// `llama.cpp` / `ik_llama.cpp` `COMMON_GRAMMAR_TRIGGER_TYPE_WORD` enum integer (`1`).
+pub const LLAMA_CPP_GRAMMAR_TRIGGER_TYPE_WORD: u8 = 1;
+
+/// Deterministic GBNF compiler bounds (prevents grammar blowup on deep/huge schemas).
+pub const GBNF_MAX_DEPTH: usize = 4;
+pub const GBNF_MAX_RULES: usize = 256;
+pub const GBNF_MAX_BYTES: usize = 24_576;
+pub const GBNF_MAX_PROPS_PER_OBJECT: usize = 24;
+pub const GBNF_TOOL_CALL_OPEN_TAG: &str = "<tool_call>";
+pub const GBNF_TOOL_CALL_CLOSE_TAG: &str = "</tool_call>";
+
+/// Declarative case-insensitive error signatures indicating a local server rejected custom GBNF
+/// grammar fields (`grammar` / `grammar_lazy` / `grammar_triggers`) for 1-shot clean retry.
+pub const PROVIDER_GRAMMAR_REJECT_SIGNATURES: &[&str] = &[
+    "cannot use custom grammar",
+    "grammar_lazy",
+    "grammar_triggers",
+    "failed to parse grammar",
+    "invalid grammar",
+];
+
+/// Ultra-Compact Local SLM Profile thresholds & declarative Orthogonal Core tools.
+pub const LOCAL_COMPACT_CONTEXT_THRESHOLD: u64 = 32_768;
+pub const LOCAL_COMPACT_BUDGET_MIN_TOKENS: usize = 420;
+pub const LOCAL_COMPACT_BUDGET_MAX_TOKENS: usize = 1_600;
+pub const LOCAL_COMPACT_BUDGET_FRACTION: f64 = 0.08;
+pub const LOCAL_COMPACT_MAX_DESC_CHARS: usize = 140;
+pub const LOCAL_COMPACT_MAX_PROP_DESC_CHARS: usize = 52;
+pub const LOCAL_COMPACT_MAX_TIER1_SYSTEM_CHARS: usize = 1_400;
+pub const LOCAL_COMPACT_FRONTIER_MAX_TOOLS: usize = 2;
+pub const LOCAL_COMPACT_FRONTIER_MIN_SCORE: f64 = 0.50;
+pub const LOCAL_COMPACT_MAX_PROMOTED_TOOL_TOKENS: usize = 650;
+pub const LOCAL_COMPACT_THINKING_BUDGET_TOKENS: i32 = 192;
+pub const LOCAL_COMPACT_DEFERRED_INDEX_MAX_CHARS: usize = 850;
+pub const LOCAL_GBNF_REPAIR_MAX_TOKENS: u32 = 512;
+pub const LOCAL_COMPACT_CORE_TOOLS: &[&str] = &[
+    TOOL_READ_FILE,
+    TOOL_APPLY_PATCH,
+    TOOL_WRITE_FILE,
+    TOOL_CODE_SEARCH,
+    TOOL_TOOL_SEARCH,
+    TOOL_INVOKE_TOOL,
+];
+/// Additional polyglot envelope tag for Gemma-4 native tool calls (`<|call>call:fn{...}<|call|>`).
+pub const POLYGLOT_GEMMA4_CALL_MARKER: &str = "<|call>call:";
+pub const POLYGLOT_GEMMA4_CLOSE_MARKER: &str = "<|call|>";
+pub const POLYGLOT_LLAMA3_PYTHON_MARKER: &str = "<|python_tag|>";

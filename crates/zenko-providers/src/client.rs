@@ -445,11 +445,20 @@ impl UnifiedLlmProvider {
                 && zenko_core::PROVIDER_REASONING_REJECT_SIGNATURES
                     .iter()
                     .any(|sig| lower.contains(sig));
-            if schema_rejected || reasoning_rejected {
+            let grammar_rejected = req.local_controls.grammar.is_some()
+                && zenko_core::PROVIDER_GRAMMAR_REJECT_SIGNATURES
+                    .iter()
+                    .any(|sig| lower.contains(sig));
+            if schema_rejected || reasoning_rejected || grammar_rejected {
                 let mut relaxed_req = req.clone();
                 if schema_rejected {
                     relaxed_req.disable_strict_schemas = true;
                     relaxed_req.output_schema = None;
+                }
+                if grammar_rejected {
+                    relaxed_req.local_controls.grammar = None;
+                    relaxed_req.local_controls.grammar_lazy = false;
+                    relaxed_req.local_controls.grammar_triggers.clear();
                 }
                 let next_include_reasoning = !reasoning_rejected;
                 resp = tokio::select! {

@@ -63,8 +63,11 @@ fn recover_raw_json_object(val: Value) -> Value {
 
 /// Deterministic zero-regex JSON repair state machine:
 /// - Strips optional markdown code fences (` ```json ... ``` `)
+/// - Preserves SLM regex backslash escapes (`\s`, `\.`, `\w`, `\d`) by escaping them safely
+/// - Repairs single-quoted JSON keys/strings and unquoted ASCII identifier keys
 /// - Removes trailing commas immediately before `}` or `]` outside strings
 /// - Closes unclosed quotes and unclosed `{` / `[` delimiters in LIFO stack order
+/// - Recovers the first balanced JSON object when SLMs concatenate `{...}{...}`
 pub fn repair_json_value(raw: &str) -> Option<Value> {
     let trimmed = strip_markdown_fence(raw.trim());
     if trimmed.is_empty() || trimmed.len() > TOOL_COERCE_MAX_JSON_REPAIR_BYTES {
@@ -78,7 +81,51 @@ pub fn repair_json_value(raw: &str) -> Option<Value> {
     let candidate = &trimmed[start_idx..];
 
     let sanitized = balance_and_clean_json(candidate);
-    serde_json::from_str::<Value>(&sanitized).ok()
+    if let Ok(val) = serde_json::from_str::<Value>(&sanitized) {
+        return Some(val);
+    }
+    // Concatenated object/array recovery: e.g. `{"path":"a.rs"}{"path":"b.rs"}` or trailing prose.
+    if let Some(first_balanced) = extract_first_balanced_span(&sanitized)
+        && let Ok(val) = serde_json::from_str::<Value>(first_balanced)
+    {
+        return Some(val);
+    }
+    None
+}
+
+fn extract_first_balanced_span(input: &str) -> Option<&str> {
+    let first = input.chars().next()?;
+    let close_target = match first {
+        '{' => '}',
+        '[' => ']',
+        _ => return None,
+    };
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    for (idx, ch) in input.char_indices() {
+        if in_str {
+            match (escaped, ch) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, '"') => in_str = false,
+                _ => {}
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '{' | '[' => depth = depth.saturating_add(1),
+            '}' | ']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 && ch == close_target {
+                    return Some(&input[..idx + ch.len_utf8()]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn strip_markdown_fence(s: &str) -> &str {
@@ -96,53 +143,83 @@ fn strip_markdown_fence(s: &str) -> &str {
     without_tail.trim()
 }
 
+fn is_valid_json_escape_char(c: char) -> bool {
+    matches!(c, '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' | 'u')
+}
+
+fn has_valid_hex4(chars: &[char], start: usize) -> bool {
+    chars
+        .get(start..start + 4)
+        .is_some_and(|slice| slice.iter().all(|c| c.is_ascii_hexdigit()))
+}
+
 fn balance_and_clean_json(input: &str) -> String {
     let chars: Vec<char> = input.chars().collect();
     let len = chars.len();
-    let mut out = String::with_capacity(input.len() + 16);
+    let mut out = String::with_capacity(input.len() + 24);
     let mut stack: Vec<char> = Vec::with_capacity(16);
-    let mut in_string = false;
+    let mut in_string: Option<char> = None;
     let mut escaped = false;
     let mut i = 0usize;
 
     while i < len {
         let ch = chars[i];
         match (in_string, escaped, ch) {
-            (true, true, c) => {
+            (Some(q), true, c) => {
+                // Preserve valid RFC 8259 escapes; double-escape invalid SLM regex/path escapes
+                // like `\s`, `\.`, `\w`, `\d`, `\'` so `serde_json` accepts them cleanly.
+                let valid = match c {
+                    'u' => has_valid_hex4(&chars, i + 1),
+                    '\'' if q == '\'' => {
+                        // Inside single-quoted strings converted to JSON `"..."`, `\'` becomes plain `'`.
+                        out.pop();
+                        out.push('\'');
+                        escaped = false;
+                        i += 1;
+                        continue;
+                    }
+                    other => is_valid_json_escape_char(other),
+                };
+                if !valid {
+                    out.push('\\');
+                }
                 out.push(c);
                 escaped = false;
             }
-            (true, false, '\\') => {
+            (Some(_), false, '\\') => {
                 out.push('\\');
                 escaped = true;
             }
-            (true, false, '"') => {
+            (Some(q), false, c) if c == q => {
                 out.push('"');
-                in_string = false;
+                in_string = None;
             }
-            (true, false, '\n') => out.push_str("\\n"),
-            (true, false, '\r') => out.push_str("\\r"),
-            (true, false, '\t') => out.push_str("\\t"),
-            (true, false, c) => out.push(c),
-            (false, _, '"') => {
+            (Some('\''), false, '"') => {
+                out.push_str("\\\"");
+            }
+            (Some(_), false, '\n') => out.push_str("\\n"),
+            (Some(_), false, '\r') => out.push_str("\\r"),
+            (Some(_), false, '\t') => out.push_str("\\t"),
+            (Some(_), false, c) => out.push(c),
+            (None, _, '"' | '\'') => {
                 out.push('"');
-                in_string = true;
+                in_string = Some(ch);
             }
-            (false, _, '{') => {
+            (None, _, '{') => {
                 out.push('{');
                 stack.push('}');
             }
-            (false, _, '[') => {
+            (None, _, '[') => {
                 out.push('[');
                 stack.push(']');
             }
-            (false, _, '}' | ']') => {
+            (None, _, '}' | ']') => {
                 out.push(ch);
                 if stack.last().copied() == Some(ch) {
                     stack.pop();
                 }
             }
-            (false, _, ',') => {
+            (None, _, ',') => {
                 // Skip trailing commas right before a closing `}` or `]` or EOF.
                 let mut look = i + 1;
                 while look < len && chars[look].is_whitespace() {
@@ -153,41 +230,64 @@ fn balance_and_clean_json(input: &str) -> String {
                     out.push(',');
                 }
             }
-            (false, _, 'T' | 'F' | 'N') => {
-                // Deterministically repair Python boolean/null literals (`True`/`False`/`None`)
-                // when emitted outside strings at token boundaries (declarative table, zero ladder).
+            (None, _, c) if c.is_ascii_alphabetic() || c == '_' => {
+                // Read identifier token cleanly at boundary.
+                let prev_ident =
+                    i > 0 && (chars[i - 1].is_ascii_alphanumeric() || chars[i - 1] == '_');
+                if prev_ident {
+                    out.push(c);
+                    i += 1;
+                    continue;
+                }
+                let mut end = i + 1;
+                while end < len
+                    && (chars[end].is_ascii_alphanumeric() || matches!(chars[end], '_' | '-'))
+                {
+                    end += 1;
+                }
+                let mut look = end;
+                while look < len && chars[look].is_whitespace() {
+                    look += 1;
+                }
+                // Unquoted JSON object key: `{path: "src/main.rs"}` -> `{"path": "src/main.rs"}`.
+                let is_unquoted_key = stack.last().copied() == Some('}')
+                    && look < len
+                    && chars[look] == ':';
+                if is_unquoted_key {
+                    out.push('"');
+                    for &kc in &chars[i..end] {
+                        out.push(kc);
+                    }
+                    out.push('"');
+                    i = end;
+                    continue;
+                }
+                // Deterministically repair Python boolean/null literals (`True`/`False`/`None`).
                 const PYTHON_LITERAL_RULES: &[(&[char], &str)] = &[
                     (&['T', 'r', 'u', 'e'], "true"),
                     (&['F', 'a', 'l', 's', 'e'], "false"),
                     (&['N', 'o', 'n', 'e'], "null"),
                 ];
-                let prev_ident =
-                    i > 0 && (chars[i - 1].is_ascii_alphanumeric() || chars[i - 1] == '_');
-                let matched_py = match prev_ident {
-                    true => None,
-                    false => PYTHON_LITERAL_RULES.iter().find_map(|&(pat, repl)| {
-                        let end = i + pat.len();
-                        let next_ident = chars
-                            .get(end)
-                            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_');
-                        (chars.get(i..end) == Some(pat) && !next_ident).then_some((repl, pat.len()))
-                    }),
-                };
+                let matched_py = PYTHON_LITERAL_RULES
+                    .iter()
+                    .find_map(|&(pat, repl)| (chars.get(i..end) == Some(pat)).then_some(repl));
                 match matched_py {
-                    Some((replacement, advance)) => {
-                        out.push_str(replacement);
-                        i += advance;
-                        continue;
+                    Some(replacement) => out.push_str(replacement),
+                    None => {
+                        for &tc in &chars[i..end] {
+                            out.push(tc);
+                        }
                     }
-                    None => out.push(ch),
                 }
+                i = end;
+                continue;
             }
-            (false, _, c) => out.push(c),
+            (None, _, c) => out.push(c),
         }
         i += 1;
     }
 
-    if in_string {
+    if in_string.is_some() {
         if escaped {
             out.pop();
         }
@@ -1709,5 +1809,23 @@ mod tests {
         assert!(coerced.get("wait_ms").is_none());
         assert!(coerced.get("pty_action").is_none());
         assert!(validate_tool_arguments(&spec, &coerced).is_ok());
+    }
+
+    #[test]
+    fn repairs_slm_regex_escapes_single_quotes_unquoted_keys_and_concatenated_json() {
+        let regex_raw = r#"{"query": "SELECT\s+.*\.\w+\d+", "path": "src/db.rs",}"#;
+        let v1 = repair_json_value(regex_raw).expect("regex escapes must repair");
+        assert_eq!(v1["query"], json!(r"SELECT\s+.*\.\w+\d+"));
+        assert_eq!(v1["path"], json!("src/db.rs"));
+
+        let single_and_unquoted = "{path: 'src/math.rs', limit: 20, flag: True}";
+        let v2 = repair_json_value(single_and_unquoted).expect("single quotes + unquoted keys");
+        assert_eq!(v2["path"], json!("src/math.rs"));
+        assert_eq!(v2["limit"], json!(20));
+        assert_eq!(v2["flag"], json!(true));
+
+        let concat = r#"{"path":"src/a.rs"}{"path":"src/b.rs"}"#;
+        let v3 = repair_json_value(concat).expect("first object from concatenated json");
+        assert_eq!(v3["path"], json!("src/a.rs"));
     }
 }

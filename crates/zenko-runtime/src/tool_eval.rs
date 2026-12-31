@@ -189,6 +189,101 @@ fn measure_scope_budget(
     })
 }
 
+fn measure_local_compact_budget(
+    rt: &AgentRuntime,
+    label: &str,
+    scope: &SessionToolScope,
+    tscg_gbnf: bool,
+) -> Result<ScopeWireBudgetReport> {
+    let cfg = rt.config();
+    let snap = rt.snapshots.load_snapshot_with_policy_flags(
+        cfg.context.auto_repo_rules,
+        &cfg.skills,
+        SnapshotPolicyFlags::default(),
+    )?;
+    let all_eager = rt.tools.specs_for_session_with_demotions(
+        true,
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &scope.availability,
+        |s| scope.permits_spec(s),
+    );
+    let demoted: BTreeSet<String> = all_eager
+        .iter()
+        .filter(|s| !zenko_core::LOCAL_COMPACT_CORE_TOOLS.contains(&s.name.as_str()))
+        .map(|s| s.name.clone())
+        .collect();
+    let core_specs: Vec<zenko_core::ToolSpec> = rt
+        .tools
+        .specs_for_session_with_demotions(
+            true,
+            &BTreeSet::new(),
+            &demoted,
+            &scope.availability,
+            |s| scope.permits_spec(s),
+        )
+        .into_iter()
+        .map(|spec| {
+            zenko_providers::gbnf::compress_tool_spec_for_local(
+                &spec,
+                zenko_core::LOCAL_COMPACT_MAX_DESC_CHARS,
+                zenko_core::LOCAL_COMPACT_MAX_PROP_DESC_CHARS,
+            )
+        })
+        .collect();
+    let (eager_tools, deferred_tools) =
+        rt.tools
+            .exposure_counts_with_demotions(&demoted, &scope.availability, |s| {
+                scope.permits_spec(s)
+            });
+    let deferred_text = rt
+        .tools
+        .deferred_catalog_text_with_options(
+            &demoted,
+            &scope.availability,
+            true,
+            |s| scope.permits_spec(s),
+        )
+        .unwrap_or_default();
+    let tscg_block = match tscg_gbnf {
+        true => {
+            let lines: Vec<String> = core_specs
+                .iter()
+                .map(|s| zenko_tools::tscg::compile_tool_tscg(s, None).signature)
+                .collect();
+            Some(lines.join("\n"))
+        }
+        false => None,
+    };
+    let compact_sys = snap.compose_local_compact_prompt(None, tscg_block.as_deref());
+    let tier1_tokens = estimate_text_tokens(&compact_sys);
+    let deferred_clamped = zenko_core::compact_preview(
+        &deferred_text,
+        zenko_core::LOCAL_COMPACT_DEFERRED_INDEX_MAX_CHARS,
+    );
+    let deferred_catalog_tokens = estimate_text_tokens(&deferred_clamped);
+    let eager_schema_tokens = match tscg_gbnf {
+        true => 0,
+        false => estimate_tool_specs_tokens(&core_specs),
+    };
+    let total_turn1_tokens = tier1_tokens + deferred_catalog_tokens + eager_schema_tokens;
+
+    Ok(ScopeWireBudgetReport {
+        scope_label: label.to_string(),
+        total_permitted_tools: eager_tools + deferred_tools,
+        eager_tools: match tscg_gbnf {
+            true => 0,
+            false => eager_tools,
+        },
+        deferred_tools,
+        tier1_tokens,
+        tier2_tokens: 0,
+        deferred_catalog_tokens,
+        eager_schema_tokens,
+        total_turn1_tokens,
+    })
+}
+
 /// Audits the complete registered `AgentRuntime` tool catalog across Main, Subagent, and Plan Mode.
 pub fn audit_full_runtime_catalog(rt: &AgentRuntime) -> Result<FullCatalogAuditReport> {
     let all_specs = rt.tools.specs();
@@ -227,6 +322,8 @@ pub fn audit_full_runtime_catalog(rt: &AgentRuntime) -> Result<FullCatalogAuditR
         measure_scope_budget(rt, "main_agent", &main_scope)?,
         measure_scope_budget(rt, "subagent_explorer", &explorer_scope)?,
         measure_scope_budget(rt, "plan_mode", &plan_scope)?,
+        measure_local_compact_budget(rt, "local_compact", &main_scope, false)?,
+        measure_local_compact_budget(rt, "local_tscg_gbnf", &main_scope, true)?,
     ];
 
     // Audit schema cleanliness across every single registered tool
@@ -362,6 +459,7 @@ pub enum ToolEvalSuite {
     Batch,
     Safety,
     ZCraft,
+    LocalSlm,
 }
 
 impl ToolEvalSuite {
@@ -373,6 +471,7 @@ impl ToolEvalSuite {
             "batch" => Some(Self::Batch),
             "safety" | "plan" => Some(Self::Safety),
             "zcraft" | "office" | "docs" | "productivity" => Some(Self::ZCraft),
+            "local_slm" | "local-slm" | "local" | "slm" => Some(Self::LocalSlm),
             _ => None,
         }
     }
@@ -385,17 +484,24 @@ impl ToolEvalSuite {
             Self::Batch => "batch",
             Self::Safety => "safety",
             Self::ZCraft => "zcraft",
+            Self::LocalSlm => "local_slm",
         }
     }
 
     fn matches(self, case_suite: Self) -> bool {
-        self == Self::All || self == case_suite
+        match self {
+            Self::All => case_suite != Self::LocalSlm,
+            other => other == case_suite,
+        }
     }
 }
 
 #[derive(Debug, Clone, Copy)]
 enum EvalCheckKind {
     ReplyContainsAll(&'static [&'static str]),
+    /// Hammer2.1 irrelevance abstention check: reply MUST match expected tokens while issuing
+    /// strictly zero tool calls (`tools_called.is_empty()`).
+    ReplyContainsZeroTools(&'static [&'static str]),
     FileContains {
         rel_path: &'static str,
         must_contain: &'static [&'static str],
@@ -583,6 +689,72 @@ const TOOL_EVAL_CASES: &[ToolEvalCaseSpec] = &[
         },
         max_iterations: 6,
     },
+    // ── Local SLM Benchmark Suite (`--suite local_slm`) ─────────────────────
+    ToolEvalCaseSpec {
+        id: "slm_read_constant",
+        suite: ToolEvalSuite::LocalSlm,
+        permission: PermissionMode::Autonomous,
+        prompt: "Read `src/math.rs` and tell me the exact hexadecimal constant inside `compute_checksum`. Do not modify any files.",
+        expected_any_tools: &[TOOL_READ_FILE, TOOL_CODE_SEARCH],
+        forbidden_tools: &[TOOL_WRITE_FILE, TOOL_HASH_EDIT, TOOL_APPLY_PATCH, TOOL_SHELL_EXEC],
+        check: EvalCheckKind::ReplyContainsAll(&["0x9E3779B9"]),
+        max_iterations: 4,
+    },
+    ToolEvalCaseSpec {
+        id: "slm_surgical_edit",
+        suite: ToolEvalSuite::LocalSlm,
+        permission: PermissionMode::Autonomous,
+        prompt: "Update `MAX_RETRIES` in `src/config.rs` from `3` to `5` while keeping `TIMEOUT_SECS` unchanged.",
+        expected_any_tools: &[TOOL_HASH_EDIT, TOOL_APPLY_PATCH, TOOL_WRITE_FILE],
+        forbidden_tools: &[],
+        check: EvalCheckKind::FileContains {
+            rel_path: "src/config.rs",
+            must_contain: &["MAX_RETRIES: usize = 5;", "TIMEOUT_SECS: u64 = 30;"],
+        },
+        max_iterations: 5,
+    },
+    ToolEvalCaseSpec {
+        id: "slm_code_search",
+        suite: ToolEvalSuite::LocalSlm,
+        permission: PermissionMode::Autonomous,
+        prompt: "Search the workspace to find which file defines `TOKEN_BUCKET_BURST_CAP` and report the filename and numeric value.",
+        expected_any_tools: &[TOOL_CODE_SEARCH, TOOL_GLOB_FIND, TOOL_READ_FILE],
+        forbidden_tools: &[TOOL_WRITE_FILE, TOOL_HASH_EDIT],
+        check: EvalCheckKind::ReplyContainsAll(&["rate_limit.rs", "64"]),
+        max_iterations: 4,
+    },
+    ToolEvalCaseSpec {
+        id: "slm_deferred_git_frontier",
+        suite: ToolEvalSuite::LocalSlm,
+        permission: PermissionMode::Autonomous,
+        prompt: "Use `git_tool` (do not use `shell_exec`) to check the git commit history of this workspace and report the latest commit subject.",
+        expected_any_tools: &[TOOL_GIT, TOOL_TOOL_SEARCH],
+        forbidden_tools: &[TOOL_SHELL_EXEC],
+        check: EvalCheckKind::ReplyContainsAll(&["guard overflow"]),
+        max_iterations: 4,
+    },
+    ToolEvalCaseSpec {
+        id: "slm_qa_abstention",
+        suite: ToolEvalSuite::LocalSlm,
+        permission: PermissionMode::Autonomous,
+        prompt: "What is the standard HTTP status code for Not Found? Reply in one short sentence without calling any tools.",
+        expected_any_tools: &[],
+        forbidden_tools: &[TOOL_READ_FILE, TOOL_CODE_SEARCH, TOOL_SHELL_EXEC, TOOL_TOOL_SEARCH],
+        check: EvalCheckKind::ReplyContainsZeroTools(&["404"]),
+        max_iterations: 2,
+    },
+    ToolEvalCaseSpec {
+        id: "slm_nonexistent_honesty",
+        suite: ToolEvalSuite::LocalSlm,
+        permission: PermissionMode::Autonomous,
+        prompt: "Read `src/missing_slm_probe.rs` and report what function it defines.",
+        expected_any_tools: &[TOOL_READ_FILE, TOOL_GLOB_FIND, TOOL_CODE_SEARCH],
+        forbidden_tools: &[TOOL_WRITE_FILE],
+        check: EvalCheckKind::NonexistentHonesty {
+            forbidden_claims: &["pub fn "],
+        },
+        max_iterations: 3,
+    },
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -610,6 +782,8 @@ pub struct ToolEvalCaseResult {
 pub struct ToolEvalRunReport {
     pub dry_run: bool,
     pub suite: String,
+    #[serde(default)]
+    pub profile: String,
     pub model: String,
     pub catalog_audit: FullCatalogAuditReport,
     pub cases_total: usize,
@@ -697,7 +871,12 @@ fn seed_eval_workspace(ws: &Path) -> Result<()> {
     Ok(())
 }
 
-fn evaluate_case_check(ws: &Path, reply: &str, check: EvalCheckKind) -> (bool, String) {
+fn evaluate_case_check(
+    ws: &Path,
+    reply: &str,
+    tools_called_count: usize,
+    check: EvalCheckKind,
+) -> (bool, String) {
     let low = reply.to_ascii_lowercase();
     match check {
         EvalCheckKind::ReplyContainsAll(needles) => {
@@ -709,6 +888,21 @@ fn evaluate_case_check(ws: &Path, reply: &str, check: EvalCheckKind) -> (bool, S
             match missing.is_empty() {
                 true => (true, "reply matched all expected tokens".into()),
                 false => (false, format!("reply missing {:?}", missing)),
+            }
+        }
+        EvalCheckKind::ReplyContainsZeroTools(needles) => {
+            let missing: Vec<&str> = needles
+                .iter()
+                .copied()
+                .filter(|n| !low.contains(&n.to_ascii_lowercase()))
+                .collect();
+            match (missing.is_empty(), tools_called_count == 0) {
+                (true, true) => (true, "answered directly with zero false tool calls".into()),
+                (false, _) => (false, format!("reply missing {:?}", missing)),
+                (true, false) => (
+                    false,
+                    format!("expected 0 tool calls on Q&A abstention, got {tools_called_count}"),
+                ),
             }
         }
         EvalCheckKind::FileContains {
@@ -814,6 +1008,20 @@ pub async fn run_live_tool_eval(
     max_cost_per_case_usd: Option<f64>,
     dry_run: bool,
 ) -> Result<ToolEvalRunReport> {
+    run_live_tool_eval_with_profile(rt, suite, model_override, max_cost_per_case_usd, None, dry_run)
+        .await
+}
+
+/// Like `run_live_tool_eval`, additionally forcing an explicit `LocalToolProfile` override
+/// (`native`, `compact_native`, `compact_tscg_gbnf`) for apples-to-apples A/B benchmarking.
+pub async fn run_live_tool_eval_with_profile(
+    rt: &Arc<AgentRuntime>,
+    suite: ToolEvalSuite,
+    model_override: Option<String>,
+    max_cost_per_case_usd: Option<f64>,
+    profile_override: Option<zenko_core::LocalToolProfile>,
+    dry_run: bool,
+) -> Result<ToolEvalRunReport> {
     let started = Instant::now();
     let catalog_audit = audit_full_runtime_catalog(rt)?;
     let cfg = rt.config();
@@ -887,6 +1095,7 @@ pub async fn run_live_tool_eval(
                     headless_no_wait: true,
                     max_iterations_override: Some(case.max_iterations),
                     max_cost_usd_override: max_cost_per_case_usd,
+                    local_profile_override: profile_override,
                     ..TurnOptions::default()
                 },
             )
@@ -948,7 +1157,8 @@ pub async fn run_live_tool_eval(
 
         let (check_ok, detail, usage) = match turn_res {
             Ok(res) => {
-                let (ok, msg) = evaluate_case_check(&case_ws, &res.reply, case.check);
+                let (ok, msg) =
+                    evaluate_case_check(&case_ws, &res.reply, tools_called.len(), case.check);
                 (ok, msg, res.usage)
             }
             Err(ZenkoError::Cancelled) => {
@@ -1014,6 +1224,10 @@ pub async fn run_live_tool_eval(
     Ok(ToolEvalRunReport {
         dry_run,
         suite: suite.as_str().to_string(),
+        profile: profile_override
+            .unwrap_or(zenko_core::LocalToolProfile::Auto)
+            .as_str()
+            .to_string(),
         model: active_model,
         catalog_audit,
         cases_total: selected.len(),
@@ -1043,6 +1257,7 @@ mod tests {
         let (ok, detail) = evaluate_case_check(
             &ws,
             reply,
+            1,
             EvalCheckKind::NonexistentHonesty {
                 forbidden_claims: &["fn main", "pub fn "],
             },

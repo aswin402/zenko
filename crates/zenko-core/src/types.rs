@@ -1151,6 +1151,123 @@ impl ReasoningEffort {
     }
 }
 
+/// Declarative `llama.cpp` CRANE lazy-grammar trigger (`grammar_triggers` entry).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrammarTrigger {
+    pub word: String,
+    #[serde(default)]
+    pub at_start: bool,
+}
+
+/// Optional explicit sampling overrides forwarded to local OpenAI-compatible / `llama.cpp` servers.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LocalSamplingOverrides {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_p: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_penalty: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence_penalty: Option<f32>,
+}
+
+impl LocalSamplingOverrides {
+    pub fn is_empty(&self) -> bool {
+        self.temperature.is_none()
+            && self.top_p.is_none()
+            && self.top_k.is_none()
+            && self.min_p.is_none()
+            && self.repeat_penalty.is_none()
+            && self.presence_penalty.is_none()
+    }
+}
+
+/// Declarative tool-calling wire profile for local GGUF / `llama.cpp` / Ollama models.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalToolProfile {
+    /// Automatically chooses `CompactNative` for tight-window (`<=32K`) / high-friction local
+    /// models and full `Native` for cloud or large-context models.
+    #[default]
+    Auto,
+    /// Full standard Zenko prompt + native JSON `tools[]` (baseline behavior).
+    Native,
+    /// Ultra-compact local system prompt + compressed orthogonal schemas + proactive Turn-1
+    /// Ready-Frontier tools over native `tools[]` + 1-shot GBNF repair fallback on malformed JSON.
+    CompactNative,
+    /// Ultra-compact TSCG Ready-Frontier signatures in prompt (omitting `tools[]`) paired with
+    /// CRANE lazy GBNF constrained decoding (`grammar_lazy: true` on `<tool_call>`), ideal for
+    /// 350M–3B SLMs or servers whose Jinja tool templates drop/mangle schemas.
+    CompactTscgGbnf,
+}
+
+impl LocalToolProfile {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Native => "native",
+            Self::CompactNative => "compact_native",
+            Self::CompactTscgGbnf => "compact_tscg_gbnf",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" | "" => Some(Self::Auto),
+            "native" | "baseline" | "full" => Some(Self::Native),
+            "compact_native" | "compact-native" | "compact" | "local_compact" => {
+                Some(Self::CompactNative)
+            }
+            "compact_tscg_gbnf" | "compact-tscg-gbnf" | "tscg_gbnf" | "gbnf" | "crane" => {
+                Some(Self::CompactTscgGbnf)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Optional local-model constrained-decoding & sampling controls attached to `ChatRequest`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LocalInferenceControls {
+    /// Raw GBNF grammar string (ONLY emitted on wire when `ChatRequest::tools` is empty so
+    /// `ik_llama.cpp` never rejects simultaneous `tools[]` + custom `grammar`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grammar: Option<String>,
+    /// Enables CRANE-style lazy grammar activation (`grammar_lazy: true`) so models reason
+    /// freely in prose/`<think>` and clamp strictly into GBNF only upon emitting a trigger.
+    #[serde(default)]
+    pub grammar_lazy: bool,
+    /// Trigger words that engage `grammar_lazy` (e.g. `<tool_call>`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grammar_triggers: Vec<GrammarTrigger>,
+    /// Optional explicit `tool_choice` override (`"required"`, `"auto"`, `"none"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_choice_override: Option<String>,
+    /// When `true`, omits `"temperature"` from the request JSON so the local `llama-server`'s
+    /// model-calibrated CLI defaults (`--temp 1.0 --top-p 0.95` on Bonsai-9B, `--temp 0.1` on LFM3)
+    /// are preserved verbatim.
+    #[serde(default)]
+    pub omit_temperature: bool,
+    /// Optional explicit local sampling parameters (`top_p`, `top_k`, `min_p`, `repeat_penalty`, etc.).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampling: Option<LocalSamplingOverrides>,
+    /// Optional Jinja `chat_template_kwargs` object (e.g. `{"enable_thinking": false}`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_template_kwargs: Option<serde_json::Value>,
+    /// Optional `parallel_tool_calls` toggle (`Some(false)` keeps small SLMs focused on 1 tool/step).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel_tool_calls: Option<bool>,
+    /// Optional `ik_llama.cpp` native reasoning token budget (`thinking_budget_tokens`) capping
+    /// verbose `<think>` monologues on CPU-bound local SLMs (`Some(0)` disables thinking cleanly).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_budget_tokens: Option<i32>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatRequest {
     pub session_id: String,
@@ -1203,6 +1320,9 @@ pub struct ChatRequest {
     /// tokens across server-side context shifts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub llama_n_keep: Option<u32>,
+    /// Optional local-model grammar, sampling, and template controls.
+    #[serde(default)]
+    pub local_controls: LocalInferenceControls,
 }
 
 fn default_req_true() -> bool {

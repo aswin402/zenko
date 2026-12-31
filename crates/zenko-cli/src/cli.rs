@@ -1040,9 +1040,12 @@ pub(crate) enum DebugCmd {
         /// Optional model override (e.g. `openai_codex::gpt-5.4` or `groq::...`)
         #[arg(short, long)]
         model: Option<String>,
-        /// Eval suite slice: all | discovery | read_edit | batch | safety | zcraft
+        /// Eval suite slice: all | discovery | read_edit | batch | safety | zcraft | local_slm
         #[arg(short, long, default_value = "all")]
         suite: String,
+        /// Optional local tool profile override: auto | native | compact_native | compact_tscg_gbnf
+        #[arg(long)]
+        profile: Option<String>,
         /// Per-case USD spend ceiling (optional)
         #[arg(long)]
         max_cost: Option<f64>,

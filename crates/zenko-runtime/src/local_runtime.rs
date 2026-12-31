@@ -1017,6 +1017,10 @@ mod tests {
             kv_slot_count: None,
             min_available_ram_mib: None,
             cpu_affinity: None,
+            tool_profile: zenko_core::LocalToolProfile::Auto,
+            use_server_sampling: true,
+            sampling: None,
+            disable_thinking: false,
         }
     }
 
@@ -1040,6 +1044,10 @@ mod tests {
             kv_slot_count: None,
             min_available_ram_mib: None,
             cpu_affinity: None,
+            tool_profile: zenko_core::LocalToolProfile::Auto,
+            use_server_sampling: true,
+            sampling: None,
+            disable_thinking: false,
         };
         let err = sup.start_entry(&bad, &[bad.clone()]).await.expect_err("must reject remote");
         assert!(matches!(err, ZenkoError::PolicyDenied(_)));

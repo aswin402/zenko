@@ -87,6 +87,7 @@ pub use skill_lift::{
 pub use tool_eval::{
     CatalogDiscoveryAudit, FullCatalogAuditReport, ScopeWireBudgetReport, ToolEvalCaseResult,
     ToolEvalRunReport, ToolEvalSuite, audit_full_runtime_catalog, run_live_tool_eval,
+    run_live_tool_eval_with_profile,
 };
 pub use skill_opt::{
     assign_eval_split, audit_skill_freshness_and_drift, blend_eval_score,

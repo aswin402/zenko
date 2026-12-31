@@ -3,6 +3,7 @@ pub mod cli_voice;
 pub mod client;
 pub mod dialect;
 pub mod discovery;
+pub mod gbnf;
 pub mod live_stt;
 pub mod native_voice;
 pub mod nemo_tdt;
