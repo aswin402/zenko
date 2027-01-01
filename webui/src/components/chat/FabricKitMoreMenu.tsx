@@ -10,7 +10,6 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
-  Square,
   Zap,
   type LucideIcon,
 } from 'lucide-react'
@@ -168,8 +167,6 @@ export interface FabricKitMoreMenuProps {
   showZMode?: boolean
   streamingEnabled?: boolean
   onToggleStreaming?: () => void
-  isRunning?: boolean
-  onStop?: () => void
   triggerStyle?: FabricKitMoreTriggerStyle
   menuStyle?: FabricKitMoreMenuStyle
   triggerChrome?: string
@@ -191,8 +188,6 @@ export function FabricKitMoreMenu({
   showZMode = true,
   streamingEnabled = true,
   onToggleStreaming,
-  isRunning = false,
-  onStop,
   triggerStyle = 'corner_dots',
   menuStyle = 'clean_stack',
   triggerChrome,
@@ -345,20 +340,6 @@ export function FabricKitMoreMenu({
               </button>
             </div>
           ) : null}
-
-          {isRunning && onStop ? (
-            <button
-              type="button"
-              onClick={() => {
-                onStop()
-                if (!inlinePreview) onOpenChange(false)
-              }}
-              className="mt-0.5 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[var(--destructive)]/15 px-3 py-1.5 text-[12px] font-medium text-[var(--destructive)] transition-colors hover:bg-[var(--destructive)]/25"
-            >
-              <Square className="size-3 fill-current" />
-              <span>Stop Run</span>
-            </button>
-          ) : null}
         </div>
       ) : submenu === 'root' ? (
         <div
@@ -490,22 +471,6 @@ export function FabricKitMoreMenu({
                 </span>
               </span>
             </button>
-          ) : null}
-
-          {isRunning && onStop ? (
-            <div className="mt-1 border-t border-[var(--border)]/65 pt-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  onStop()
-                  if (!inlinePreview) onOpenChange(false)
-                }}
-                className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[var(--destructive)]/15 px-3 py-1.5 text-[12px] font-medium text-[var(--destructive)] transition-colors hover:bg-[var(--destructive)]/25"
-              >
-                <Square className="size-3 fill-current" />
-                <span>Stop Run</span>
-              </button>
-            </div>
           ) : null}
         </div>
       ) : submenu === 'permission' ? (

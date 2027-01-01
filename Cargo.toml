@@ -17,7 +17,7 @@ members = [
 default-members = ["crates/zenko-cli"]
 
 [workspace.package]
-version = "0.1.372"
+version = "0.1.373"
 edition = "2024"
 license = "MIT"
 authors = ["Aswin <aswin402>"]
@@ -101,6 +101,7 @@ omp-voice-kokoro = "0.1.0"
 misaki-rs = { version = "0.3.0", default-features = false }
 ort = { version = "2.0.0-rc.11", default-features = false, features = ["load-dynamic", "half"] }
 half = "2.6"
+tinyasr = { path = "vendor/tinyasr" }
 
 # Pure-Rust native document suite (Zenko ZCraft: PDF layout, structural ops, CPU rasterization, glyph metrics)
 krilla = { version = "0.8.2", default-features = false, features = ["raster-images", "simple-text"] }
@@ -153,6 +154,8 @@ opt-level = 3
 [profile.dev.package.omp-voice-kokoro]
 opt-level = 3
 [profile.dev.package.misaki-rs]
+opt-level = 3
+[profile.dev.package.tinyasr]
 opt-level = 3
 [profile.dev.package.zenko-providers]
 opt-level = 3

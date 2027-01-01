@@ -1,4 +1,5 @@
 pub mod anthropic;
+pub mod atd_nano;
 pub mod cli_voice;
 pub mod client;
 pub mod dialect;
@@ -13,7 +14,12 @@ pub mod onnx_voice;
 pub mod responses;
 pub mod schema;
 pub mod sse;
+pub mod tinyasr_voice;
 pub mod voice;
+
+pub use atd_nano::{
+    AtdNanoDecision, AtdNanoSession, is_atd_nano_installed, schedule_atd_idle_reap,
+};
 
 pub use client::UnifiedLlmProvider;
 pub use discovery::{CompactModelRegistry, ExternalModelMeta};
@@ -32,7 +38,8 @@ pub use native_voice::{
     NativeTtsStream, NativeVoiceStatus, encode_pcm16_mono_wav, encode_pcm_stream_frame,
     encode_pcm_stream_header, is_local_voice_model_installed, native_voice_status,
     synthesize_native_tts, synthesize_native_tts_stream, transcribe_native_pcm_16k,
-    transcribe_native_stt, unload_native_voice_models,
+    transcribe_native_pcm_16k_with_lang, transcribe_native_stt, transcribe_native_stt_with_lang,
+    unload_native_voice_models,
 };
 pub use voice::{
     SttRequest, SttResult, TtsAudio, TtsRequest, VoiceApiKeys, detect_tamil_script,

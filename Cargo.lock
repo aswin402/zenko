@@ -6779,6 +6779,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tinyasr"
+version = "0.1.0"
+
+[[package]]
 name = "tinystr"
 version = "0.8.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8327,7 +8331,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-cli"
-version = "0.1.372"
+version = "0.1.373"
 dependencies = [
  "anyhow",
  "chrono",
@@ -8355,7 +8359,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-core"
-version = "0.1.372"
+version = "0.1.373"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -8380,7 +8384,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-desktop"
-version = "0.1.372"
+version = "0.1.373"
 dependencies = [
  "anyhow",
  "clap",
@@ -8403,7 +8407,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-gateways"
-version = "0.1.372"
+version = "0.1.373"
 dependencies = [
  "chrono",
  "hex",
@@ -8423,7 +8427,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-memory"
-version = "0.1.372"
+version = "0.1.373"
 dependencies = [
  "chrono",
  "hex",
@@ -8438,7 +8442,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-providers"
-version = "0.1.372"
+version = "0.1.373"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -8458,6 +8462,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tinyasr",
  "tokenizers 0.22.2",
  "tokio",
  "tokio-stream",
@@ -8470,7 +8475,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-runtime"
-version = "0.1.372"
+version = "0.1.373"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -8500,7 +8505,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-tools"
-version = "0.1.372"
+version = "0.1.373"
 dependencies = [
  "async-trait",
  "chrono",
@@ -8532,7 +8537,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-webui"
-version = "0.1.372"
+version = "0.1.373"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -8561,7 +8566,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-zcraft"
-version = "0.1.372"
+version = "0.1.373"
 dependencies = [
  "flate2",
  "hayro",
@@ -8576,7 +8581,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-zdata"
-version = "0.1.372"
+version = "0.1.373"
 dependencies = [
  "chrono",
  "hex",
@@ -8591,7 +8596,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-zstudio"
-version = "0.1.372"
+version = "0.1.373"
 dependencies = [
  "flate2",
  "gif",

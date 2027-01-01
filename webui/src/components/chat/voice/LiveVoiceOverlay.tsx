@@ -130,8 +130,17 @@ export function LiveVoiceOverlay({
   const voiceFlow = useVoiceFlow({
     disabled: !open,
     onCommitDelta: handleCommitDelta,
+    onBargeIn: () => {
+      if (phaseRef.current === 'speaking') {
+        enterListening()
+      }
+    },
     onNotify,
   })
+
+  useEffect(() => {
+    voiceFlow.setAssistantPlaying(open && phase === 'speaking')
+  }, [open, phase, voiceFlow])
 
   const voiceFlowRef = useRef(voiceFlow)
   voiceFlowRef.current = voiceFlow

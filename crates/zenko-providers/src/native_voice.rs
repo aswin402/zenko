@@ -264,6 +264,7 @@ pub fn native_voice_status(
         .unwrap_or_default();
     let onnx_snap = crate::onnx_voice::onnx_runtime_snapshot();
     let nemo_stt_model = crate::nemo_tdt::nemo_stt_loaded_model();
+    let tinyasr_model = crate::tinyasr_voice::tinyasr_loaded_model();
     let tts_id = match active_tts_model.trim().is_empty() {
         true => VOICE_KOKORO_DEFAULT_MODEL_ID,
         false => active_tts_model.trim(),
@@ -274,9 +275,13 @@ pub fn native_voice_status(
     };
     NativeVoiceStatus {
         tts_loaded: candle_snap.tts_loaded || onnx_snap.tts_loaded,
-        stt_loaded: candle_snap.stt_loaded || onnx_snap.stt_loaded || nemo_stt_model.is_some(),
+        stt_loaded: candle_snap.stt_loaded
+            || onnx_snap.stt_loaded
+            || nemo_stt_model.is_some()
+            || tinyasr_model.is_some(),
         tts_model: onnx_snap.tts_model.or(candle_snap.tts_model),
-        stt_model: nemo_stt_model
+        stt_model: tinyasr_model
+            .or(nemo_stt_model)
             .or(onnx_snap.stt_model)
             .or(candle_snap.stt_model),
         tts_installed: is_local_voice_model_installed(models_root, tts_id),
@@ -303,6 +308,8 @@ pub fn unload_native_voice_models() -> Vec<String> {
     }
     unloaded.extend(crate::onnx_voice::unload_onnx_voice_models());
     unloaded.extend(crate::nemo_tdt::unload_nemo_stt_models());
+    unloaded.extend(crate::tinyasr_voice::unload_tinyasr_models());
+    unloaded.extend(crate::atd_nano::unload_atd_nano_model());
     unloaded
 }
 
@@ -1780,11 +1787,13 @@ fn transcribe_pcm_16k_blocking(
 }
 
 /// Transcribes pre-decoded 16 kHz mono `f32` PCM speech purely in-process via declarative
-/// `VoiceLocalEngine` dispatch (`Moonshine-Tiny Q4 ONNX` or `Candle Whisper GGUF/Safetensors`).
-pub async fn transcribe_native_pcm_16k(
+/// `VoiceLocalEngine` dispatch (`TinyASR`, `Moonshine Q4`, `Parakeet/Koyal TDT`, `Qwen3-ASR`,
+/// or `Candle Whisper GGUF/Safetensors`), honoring an optional language hint (`"auto"`, `"en"`, `"ta"`, ...).
+pub async fn transcribe_native_pcm_16k_with_lang(
     models_root: PathBuf,
     model_id: String,
     pcm_16k: Vec<f32>,
+    language_hint: String,
     idle_unload_secs: u64,
     streaming_tight_budget: bool,
 ) -> Result<SttResult> {
@@ -1796,6 +1805,17 @@ pub async fn transcribe_native_pcm_16k(
         .map(|d| d.engine)
         .unwrap_or(VoiceLocalEngine::CandleWhisper);
     match engine {
+        VoiceLocalEngine::TinyAsr => {
+            return crate::tinyasr_voice::transcribe_tinyasr_pcm_16k(
+                models_root,
+                model_id_clean,
+                pcm_16k,
+                language_hint,
+                idle_unload_secs,
+                streaming_tight_budget,
+            )
+            .await;
+        }
         VoiceLocalEngine::OnnxMoonshine => {
             return crate::onnx_voice::transcribe_moonshine_pcm_16k(
                 models_root,
@@ -1843,7 +1863,48 @@ pub async fn transcribe_native_pcm_16k(
     Ok(result)
 }
 
-/// Transcribes WAV speech purely locally (Moonshine Q4, Parakeet Tamil-Kili, Koyal Tamil,
+/// Backwards-compatible wrapper defaulting `language_hint` to `"auto"`.
+pub async fn transcribe_native_pcm_16k(
+    models_root: PathBuf,
+    model_id: String,
+    pcm_16k: Vec<f32>,
+    idle_unload_secs: u64,
+    streaming_tight_budget: bool,
+) -> Result<SttResult> {
+    transcribe_native_pcm_16k_with_lang(
+        models_root,
+        model_id,
+        pcm_16k,
+        "auto".to_string(),
+        idle_unload_secs,
+        streaming_tight_budget,
+    )
+    .await
+}
+
+/// Transcribes WAV speech purely locally with an explicit language hint.
+pub async fn transcribe_native_stt_with_lang(
+    models_root: PathBuf,
+    model_id: String,
+    audio_bytes: Vec<u8>,
+    language_hint: String,
+    idle_unload_secs: u64,
+) -> Result<SttResult> {
+    let pcm_16k = tokio::task::spawn_blocking(move || decode_wav_pcm_16k_mono(&audio_bytes))
+        .await
+        .map_err(|e| ZenkoError::Provider(format!("WAV decode worker panicked: {e}")))??;
+    transcribe_native_pcm_16k_with_lang(
+        models_root,
+        model_id,
+        pcm_16k,
+        language_hint,
+        idle_unload_secs,
+        false,
+    )
+    .await
+}
+
+/// Transcribes WAV speech purely locally (TinyASR, Moonshine Q4, Parakeet Tamil-Kili, Koyal Tamil,
 /// Qwen3-ASR GGUF, or Candle Whisper) by decoding to 16 kHz mono PCM and sharing the unified dispatcher.
 pub async fn transcribe_native_stt(
     models_root: PathBuf,
@@ -1851,10 +1912,14 @@ pub async fn transcribe_native_stt(
     audio_bytes: Vec<u8>,
     idle_unload_secs: u64,
 ) -> Result<SttResult> {
-    let pcm_16k = tokio::task::spawn_blocking(move || decode_wav_pcm_16k_mono(&audio_bytes))
-        .await
-        .map_err(|e| ZenkoError::Provider(format!("WAV decode worker panicked: {e}")))??;
-    transcribe_native_pcm_16k(models_root, model_id, pcm_16k, idle_unload_secs, false).await
+    transcribe_native_stt_with_lang(
+        models_root,
+        model_id,
+        audio_bytes,
+        "auto".to_string(),
+        idle_unload_secs,
+    )
+    .await
 }
 
 #[cfg(test)]

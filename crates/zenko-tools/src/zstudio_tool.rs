@@ -7709,9 +7709,25 @@ async fn handle_create_3d(
     }
 
     if spec.objects.is_empty() {
+        let passed_image_path = args
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some_and(|p| {
+                let lower = p.to_ascii_lowercase();
+                lower.ends_with(".png")
+                    || lower.ends_with(".jpg")
+                    || lower.ends_with(".jpeg")
+                    || lower.ends_with(".webp")
+            });
+        let hint = match passed_image_path {
+            true => "`create_3d` builds procedural/CAD/mesh scenes via `script` (ZStudio-Pipe DSL), `objects`, or `import_mesh_path` (not direct image-to-3D). Inspect 2D references with `action: \"analyze_reference\"` first, or use `heightfield` for relief maps.",
+            false => "Pass a compact `script` (ZStudio-Pipe DSL), `objects`, `scene_id`, or `import_mesh_path`.",
+        };
         return Err(ZStudioError::invalid_arg(
             "3D scene must contain at least one entry in `objects` or `script`",
-            "Pass a compact `script` (ZStudio-Pipe DSL), `objects`, `scene_id`, or `import_mesh_path`.",
+            hint,
         ));
     }
 

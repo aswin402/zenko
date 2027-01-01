@@ -28,8 +28,10 @@ export interface VoiceFlowController {
   utteranceEndCount: number
   latencyMs: number | null
   transport: string
+  turnDetector: string | null
   providerLabel: string
   voiceCfg: VoiceConfigState
+  setAssistantPlaying: (playing: boolean) => void
   start: () => Promise<void>
   stop: (discard?: boolean) => void
   toggle: () => void
@@ -134,6 +136,8 @@ export interface UseVoiceFlowOptions {
   onCommitDelta: (delta: string) => void
   /** Called when Voice Flow completes and `auto_send_after_dictation` is enabled with non-empty speech. */
   onAutoSend?: () => void
+  /** Called when ATD-Nano detects a real user barge-in interruption while the assistant is speaking. */
+  onBargeIn?: () => void
   onNotify?: (msg: string, tone?: 'info' | 'success' | 'error') => void
 }
 
@@ -148,6 +152,7 @@ export function useVoiceFlow({
   disabled = false,
   onCommitDelta,
   onAutoSend,
+  onBargeIn,
   onNotify,
 }: UseVoiceFlowOptions): VoiceFlowController {
   const [voiceCfg, setVoiceCfg] = useState<VoiceConfigState>(getCachedVoiceConfig)
@@ -161,6 +166,7 @@ export function useVoiceFlow({
   const [utteranceEndCount, setUtteranceEndCount] = useState(0)
   const [latencyMs, setLatencyMs] = useState<number | null>(null)
   const [transport, setTransport] = useState('')
+  const [turnDetector, setTurnDetector] = useState<string | null>(null)
 
   const wsRef = useRef<WebSocket | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
@@ -183,8 +189,21 @@ export function useVoiceFlow({
   onCommitDeltaRef.current = onCommitDelta
   const onAutoSendRef = useRef(onAutoSend)
   onAutoSendRef.current = onAutoSend
+  const onBargeInRef = useRef(onBargeIn)
+  onBargeInRef.current = onBargeIn
   const onNotifyRef = useRef(onNotify)
   onNotifyRef.current = onNotify
+
+  const setAssistantPlaying = useCallback((playing: boolean) => {
+    const ws = wsRef.current
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify({ type: 'assistant_state', playing }))
+      } catch {
+        // ignore
+      }
+    }
+  }, [])
 
   useEffect(() => {
     const unsub = subscribeVoiceConfig(setVoiceCfg)
@@ -580,6 +599,7 @@ export function useVoiceFlow({
         switch (msg.type) {
           case 'ready': {
             setTransport(String(msg.transport || 'native_rust_pcm'))
+            setTurnDetector(typeof msg.turn_detector === 'string' ? msg.turn_detector : null)
             setPhase('listening')
             void startAudioPipeline().catch((err: any) => {
               onNotifyRef.current?.(err?.message || 'Audio pipeline failed to start', 'error')
@@ -589,6 +609,13 @@ export function useVoiceFlow({
           }
           case 'vad': {
             setSpeaking(Boolean(msg.speaking))
+            break
+          }
+          case 'turn': {
+            if (msg.stop_playback === true) {
+              bargeInStopAll()
+              onBargeInRef.current?.()
+            }
             break
           }
           case 'delta': {
@@ -670,8 +697,10 @@ export function useVoiceFlow({
     utteranceEndCount,
     latencyMs,
     transport,
+    turnDetector,
     providerLabel,
     voiceCfg,
+    setAssistantPlaying,
     start,
     stop,
     toggle,

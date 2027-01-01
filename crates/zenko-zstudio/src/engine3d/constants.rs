@@ -304,7 +304,7 @@ pub const DEFAULT_IRIDESCENCE_THICKNESS_NM: f32 = 360.0;
 pub const MAX_DSL_SOURCE_BYTES: usize = 65_536;
 pub const MAX_DSL_TOKENS: usize = 16_384;
 pub const MAX_DSL_AST_DEPTH: usize = 48;
-pub const MAX_DSL_EVAL_STEPS: usize = 32_768;
+pub const MAX_DSL_EVAL_STEPS: usize = 262_144;
 pub const MAX_DSL_LOOP_ITEMS: usize = 256;
 pub const MAX_DSL_MACRO_DEPTH: usize = 16;
 

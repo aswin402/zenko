@@ -1301,6 +1301,10 @@ pub struct ChatRequest {
     /// or `response_format` with HTTP 400/422.
     #[serde(default)]
     pub disable_strict_schemas: bool,
+    /// When true, prevents the HTTP client from silently stripping multimodal image attachments on
+    /// HTTP 400/422 so failover routing prefers vision-capable fallback models before text-only ones.
+    #[serde(default)]
+    pub preserve_vision_payload: bool,
     /// RFC 2104 HMAC-SHA256 tenant/session KV-cache isolation salt (`cache_salt`, CVE-2025-46570)
     /// for vLLM / SGLang / LMCache backends.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -4065,6 +4065,8 @@ pub enum VoiceLocalEngine {
     OnnxMoonshine,
     OnnxParakeetTdt,
     OnnxNemoTdt,
+    TinyAsr,
+    OnnxAtdNano,
     CliQwen3Asr,
     OnnxChotu,
     OnnxKitten,
@@ -4806,6 +4808,43 @@ const TAMIL_ASR_QWEN3_Q4_FILES: &[VoiceLocalModelFile] = &[
     },
 ];
 
+const TINYASR_EN_INT4_FILES: &[VoiceLocalModelFile] = &[
+    VoiceLocalModelFile {
+        relative_path: "en-es-it-pt.tzf.gz",
+        url: "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/en-es-it-pt.tzf.gz",
+    },
+    VoiceLocalModelFile {
+        relative_path: "silero_vad.onnx.gz",
+        url: "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/silero_vad.onnx.gz",
+    },
+];
+
+const TINYASR_TAMIL_INT4_FILES: &[VoiceLocalModelFile] = &[
+    VoiceLocalModelFile {
+        relative_path: "ta-te-kn-ml.tzf.gz",
+        url: "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/ta-te-kn-ml.tzf.gz",
+    },
+    VoiceLocalModelFile {
+        relative_path: "silero_vad.onnx.gz",
+        url: "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/silero_vad.onnx.gz",
+    },
+];
+
+const ATD_NANO_FP32_FILES: &[VoiceLocalModelFile] = &[
+    VoiceLocalModelFile {
+        relative_path: "bundle_config.json",
+        url: "https://huggingface.co/anandh8x/ATD-Nano/resolve/main/bundle_config.json",
+    },
+    VoiceLocalModelFile {
+        relative_path: "models/model_config.json",
+        url: "https://huggingface.co/anandh8x/ATD-Nano/resolve/main/models/model_config.json",
+    },
+    VoiceLocalModelFile {
+        relative_path: "models/model_fp32.onnx",
+        url: "https://huggingface.co/anandh8x/ATD-Nano/resolve/main/models/model_fp32.onnx",
+    },
+];
+
 const WHISPER_TINY_EN_Q8_FILES: &[VoiceLocalModelFile] = &[
     VoiceLocalModelFile {
         relative_path: "config.json",
@@ -4977,6 +5016,60 @@ pub const VOICE_LOCAL_MODEL_CATALOG: &[VoiceLocalModelDescriptor] = &[
         supports_streaming: false,
         recommended_badge: "Q4_K_M · 43 Languages · 44.1 kHz",
         notes: "100M-active MoE TTS + 44.1 kHz ZAC codec running natively via `llama-tts` (GGML, zero Python).",
+    },
+    VoiceLocalModelDescriptor {
+        id: "tinyasr-en-int4",
+        kind: "stt",
+        engine: VoiceLocalEngine::TinyAsr,
+        quant: "INT4",
+        label: "TinyASR English / EU (INT4 Zipformer)",
+        repo_id: "TelegramMessenger/TinyASR",
+        hf_url: "https://huggingface.co/TelegramMessenger/TinyASR",
+        files: TINYASR_EN_INT4_FILES,
+        size_label: "~33 MB",
+        ram_label: "~120 MB RAM",
+        languages: "English · Spanish · Italian · Portuguese",
+        default_voice: "",
+        voices: &[],
+        supports_streaming: true,
+        recommended_badge: "33 MB · Punctuated · Ultra-Fast",
+        notes: "Telegram's zero-dependency pure-Rust SIMD INT4 Zipformer with Silero VAD, punctuation, capitalization, and ~50-150x realtime CPU speed.",
+    },
+    VoiceLocalModelDescriptor {
+        id: "tinyasr-tamil-int4",
+        kind: "stt",
+        engine: VoiceLocalEngine::TinyAsr,
+        quant: "INT4",
+        label: "TinyASR Tamil / Indic (INT4 Zipformer)",
+        repo_id: "TelegramMessenger/TinyASR",
+        hf_url: "https://huggingface.co/TelegramMessenger/TinyASR",
+        files: TINYASR_TAMIL_INT4_FILES,
+        size_label: "~39 MB",
+        ram_label: "~120 MB RAM",
+        languages: "Tamil · Telugu · Kannada · Malayalam",
+        default_voice: "",
+        voices: &[],
+        supports_streaming: true,
+        recommended_badge: "39 MB · Native Tamil · INT4",
+        notes: "Telegram's ultra-compact pure-Rust SIMD INT4 South-Indic Zipformer pack with built-in Silero VAD and punctuation.",
+    },
+    VoiceLocalModelDescriptor {
+        id: "atd-nano-fp32",
+        kind: "turn_detection",
+        engine: VoiceLocalEngine::OnnxAtdNano,
+        quant: "FP32",
+        label: "ATD-Nano (ONNX · Barge-In & Turn Detector)",
+        repo_id: "anandh8x/ATD-Nano",
+        hf_url: "https://huggingface.co/anandh8x/ATD-Nano",
+        files: ATD_NANO_FP32_FILES,
+        size_label: "~33 MB",
+        ram_label: "~90 MB RAM",
+        languages: "Active Turn-Taking · Barge-In · Live Voice",
+        default_voice: "",
+        voices: &[],
+        supports_streaming: true,
+        recommended_badge: "8.6M · 320ms Barge-In + EOT",
+        notes: "Streaming acoustic barge-in and end-of-turn detector (Whisper log-mel + 16 causal prosody features + GRU split decoder) for natural Live Voice & Voice Flow.",
     },
     VoiceLocalModelDescriptor {
         id: "parakeet-tamil-kili-int8",

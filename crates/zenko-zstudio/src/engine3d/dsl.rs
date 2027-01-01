@@ -743,10 +743,17 @@ enum DslVal {
     Bool(bool),
     List(Vec<DslVal>),
     Obj(Box<Object3D>),
+    Mat(Box<Material3D>),
     Unit,
 }
 
 impl DslVal {
+    fn as_mat(&self) -> Option<&Material3D> {
+        match self {
+            Self::Mat(m) => Some(m.as_ref()),
+            _ => None,
+        }
+    }
     fn as_f32(&self) -> Option<f32> {
         match self {
             Self::Num(n) => Some(*n as f32),
@@ -1169,6 +1176,14 @@ impl EvalCtx {
                         self.vars.remove(&pname);
                     }
                 }
+            }
+            // Ergonomic pipe support: if a zero-arg material macro (`def skin(): mat(...)`)
+            // is piped directly onto geometry (`head | skin()`), apply the returned material!
+            if let Ok(DslVal::Mat(ref mat_val)) = res
+                && mdef.params.is_empty()
+                && let Some(lhs) = all_pos.first().cloned()
+            {
+                return apply_material_value_to_dsl(lhs, mat_val.as_ref());
             }
             return res;
         }
@@ -1754,6 +1769,13 @@ impl EvalCtx {
         // Dispatch pipe modifiers (operate on `piped` Object3D or list of Object3Ds)
         if let Some(lhs) = piped {
             return eval_pipe_stage(name, lhs, pos, kw);
+        }
+
+        // First-class reusable PBR material value constructor (`skin = mat(color="#ba805f", rough=0.58)`)
+        if matches!(name, "mat" | "material") {
+            let mut m = Material3D::default();
+            apply_material_args(&mut m, pos, kw);
+            return Ok(DslVal::Mat(Box::new(m)));
         }
 
         // Dispatch geometry constructors
@@ -3203,11 +3225,52 @@ fn push_mesh_op(obj: &mut Object3D, op: MeshOp3D) {
     }
 }
 
+fn apply_material_value_to_dsl(lhs: DslVal, mat: &Material3D) -> ZStudioResult<DslVal> {
+    let mut obj = match lhs {
+        DslVal::Obj(o) => *o,
+        DslVal::List(items) => {
+            let mut children = Vec::new();
+            for item in items {
+                item.collect_objects(&mut children);
+            }
+            Object3D {
+                children,
+                ..Default::default()
+            }
+        }
+        other => {
+            return Err(ZStudioError::invalid_arg(
+                format!("cannot pipe non-geometry value {other:?} into material"),
+                "Pipe `|` material stages operate on 3D geometry objects or lists of objects.",
+            ));
+        }
+    };
+    obj.material = mat.clone();
+    if obj.geometry.is_none() && !obj.children.is_empty() {
+        for ch in &mut obj.children {
+            ch.material = mat.clone();
+        }
+    }
+    Ok(DslVal::Obj(Box::new(obj)))
+}
+
 fn apply_material_args(
     mat: &mut Material3D,
     pos: &[DslVal],
     kw: &BTreeMap<String, DslVal>,
 ) {
+    if let Some(base) = pos
+        .first()
+        .and_then(DslVal::as_mat)
+        .or_else(|| {
+            kw.get("base")
+                .or_else(|| kw.get("mat"))
+                .or_else(|| kw.get("material"))
+                .and_then(DslVal::as_mat)
+        })
+    {
+        *mat = base.clone();
+    }
     if let Some(c) = pos.first().and_then(DslVal::as_str)
         .or_else(|| kw.get("color").and_then(DslVal::as_str))
         .or_else(|| kw.get("albedo").and_then(DslVal::as_str))
@@ -3607,5 +3670,23 @@ block = blank | cut(bore) | bevel("csg_seam", 0.16) | mat(color="#a8adb4", metal
         let compiled_re = compile_zstudio_dsl(reassign, &BTreeMap::new()).expect("compile reassign");
         let re_keys: Vec<&String> = compiled_re.named_parts.keys().collect();
         assert_eq!(re_keys, vec!["a"]);
+    }
+
+    #[test]
+    fn first_class_material_constructor_and_macro_pipe_work() {
+        let script = r##"
+def skin(): mat(color="#ba805f", rough=0.58)
+cloth = mat(color="#efe9dc", rough=0.82)
+head = sphere(0.5) | skin()
+torso = box(1,1,0.5) | mat(cloth, rough=0.45)
+"##;
+        let compiled = compile_zstudio_dsl(script, &BTreeMap::new()).expect("compile mat dsl");
+        let head = compiled.named_parts.get("head").expect("head part");
+        assert_eq!(head.material.color, "#ba805f");
+        assert!((head.material.roughness - 0.58).abs() < 1e-4);
+
+        let torso = compiled.named_parts.get("torso").expect("torso part");
+        assert_eq!(torso.material.color, "#efe9dc");
+        assert!((torso.material.roughness - 0.45).abs() < 1e-4);
     }
 }

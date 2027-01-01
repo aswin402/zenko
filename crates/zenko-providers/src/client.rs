@@ -33,6 +33,7 @@ use zenko_core::{
     MODEL_CACHE_TTL_SECS, ModelInfo, PROVIDER_ID_OPENAI_CODEX,
     PROVIDER_LOCAL_STREAM_IDLE_TIMEOUT_SECS, PROVIDER_LOCAL_TTFB_TIMEOUT_SECS,
     PROVIDER_REASONING_STREAM_IDLE_TIMEOUT_SECS, PROVIDER_STREAM_IDLE_TIMEOUT_SECS,
+    PROVIDER_TRANSPORT_RETRY_BACKOFF_MS, PROVIDER_TRANSPORT_RETRY_MAX,
     PROVIDER_TTFB_TIMEOUT_SECS,
     ProviderDescriptor, ProviderDialect, Result, SecretVault, ZenkoError, find_provider,
 };
@@ -396,19 +397,44 @@ impl UnifiedLlmProvider {
         });
         let provider_label = desc.label;
 
-        let mut resp = tokio::select! {
-            _ = cancel.cancelled() => return Err(ZenkoError::Cancelled),
-            res = tokio::time::timeout(ttfb_timeout, send_once(&req, true)) => match res {
-                Ok(inner) => inner.map_err(|e| ZenkoError::Provider(format!("HTTP request failed: {e}")))?,
-                Err(_) => return Err(ZenkoError::Provider(format!(
-                    "HTTP request timed out waiting for {provider_label} response headers ({}s)",
-                    ttfb_timeout.as_secs()
-                ))),
-            },
+        let mut resp = {
+            let mut attempt = 0usize;
+            loop {
+                let req_started = Instant::now();
+                let send_res = tokio::select! {
+                    _ = cancel.cancelled() => return Err(ZenkoError::Cancelled),
+                    res = tokio::time::timeout(ttfb_timeout, send_once(&req, true)) => match res {
+                        Ok(inner) => inner,
+                        Err(_) => return Err(ZenkoError::Provider(format!(
+                            "HTTP request timed out waiting for {provider_label} response headers ({}s)",
+                            ttfb_timeout.as_secs()
+                        ))),
+                    },
+                };
+                match send_res {
+                    Ok(r) => break r,
+                    Err(e)
+                        if attempt < PROVIDER_TRANSPORT_RETRY_MAX
+                            && !e.is_timeout()
+                            && req_started.elapsed() < (ttfb_timeout / 2) =>
+                    {
+                        attempt += 1;
+                        tokio::select! {
+                            _ = cancel.cancelled() => return Err(ZenkoError::Cancelled),
+                            _ = tokio::time::sleep(Duration::from_millis(PROVIDER_TRANSPORT_RETRY_BACKOFF_MS)) => {}
+                        }
+                    }
+                    Err(e) => {
+                        return Err(ZenkoError::Provider(format!("HTTP request failed: {e}")));
+                    }
+                }
+            }
         };
 
-        // Graceful 1-shot fallback when a text-only upstream rejects multimodal `image_url` blocks.
+        // Graceful 1-shot fallback when a text-only upstream rejects multimodal `image_url` blocks
+        // (skipped when `preserve_vision_payload` is set during vision-preferring failover pass).
         if has_images
+            && !req.preserve_vision_payload
             && matches!(
                 resp.status(),
                 StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY

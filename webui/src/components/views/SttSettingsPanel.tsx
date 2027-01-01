@@ -113,6 +113,9 @@ export function SttSettingsPanel({
   const [models, setModels] = useState<VoiceLocalModelInfo[]>(() =>
     DEFAULT_LOCAL_VOICE_MODELS.filter((m) => m.kind === 'stt'),
   )
+  const [turnModels, setTurnModels] = useState<VoiceLocalModelInfo[]>(() =>
+    DEFAULT_LOCAL_VOICE_MODELS.filter((m) => m.kind === 'turn_detection'),
+  )
   const [nativeStatus, setNativeStatus] = useState<VoiceNativeStatus | null>(null)
   const [keys, setKeys] = useState<Record<VoiceKeySlot, boolean>>({
     groq: false,
@@ -151,6 +154,7 @@ export function SttSettingsPanel({
       }
       if (Array.isArray(res.local_models) && res.local_models.length > 0) {
         setModels(res.local_models.filter((m) => m.kind === 'stt'))
+        setTurnModels(res.local_models.filter((m) => m.kind === 'turn_detection'))
       }
       if (res.native_status) setNativeStatus(res.native_status)
       if (res.keys) setKeys(res.keys)
@@ -265,9 +269,13 @@ export function SttSettingsPanel({
       }>(`/api/voice/models/${encodeURIComponent(id)}/download`, { method: 'POST' })
       if (Array.isArray(res.local_models)) {
         setModels(res.local_models.filter((m) => m.kind === 'stt'))
+        setTurnModels(res.local_models.filter((m) => m.kind === 'turn_detection'))
       }
       if (res.native_status) setNativeStatus(res.native_status)
-      await patch({ stt_provider: 'native_rust', active_local_stt_model: id }, true)
+      const isTurnDetector = turnModels.some((m) => m.id === id)
+      if (!isTurnDetector) {
+        await patch({ stt_provider: 'native_rust', active_local_stt_model: id }, true)
+      }
       toast(
         `Downloaded ${id}${res.size_bytes ? ` (${formatVoiceBytes(res.size_bytes)})` : ''}`,
         'success',
@@ -288,6 +296,7 @@ export function SttSettingsPanel({
       }>(`/api/voice/models/${encodeURIComponent(id)}`, { method: 'DELETE' })
       if (Array.isArray(res.local_models)) {
         setModels(res.local_models.filter((m) => m.kind === 'stt'))
+        setTurnModels(res.local_models.filter((m) => m.kind === 'turn_detection'))
       }
       if (res.native_status) setNativeStatus(res.native_status)
       toast(`Removed ${id}`, 'info')
@@ -561,8 +570,7 @@ export function SttSettingsPanel({
                     <div className="flex shrink-0 items-center gap-1.5">
                       <a
                         href={m.hf_url}
-                        target="_blank"
-                        rel="noreferrer"
+                        target="_blank" rel="noopener noreferrer"
                         className="z-btn z-btn-ghost z-btn-icon h-7 w-7"
                         title="Hugging Face"
                       >
@@ -581,6 +589,74 @@ export function SttSettingsPanel({
                               Use
                             </button>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(m.id)}
+                            className="z-btn z-btn-ghost z-btn-icon h-7 w-7 text-[var(--muted)] hover:text-[var(--fg)]"
+                            title="Remove"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={downloadingId !== null}
+                          onClick={() => void handleDownload(m.id)}
+                          className="z-btn z-btn-primary z-btn-sm"
+                        >
+                          {busy ? <Loader2 size={11.5} className="animate-spin" /> : <Download size={11.5} />}
+                          <span>{busy ? 'Downloading…' : 'Download'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </SettingsPanel>
+        </SettingsGroup>
+      ) : null}
+
+      {isNative && turnModels.length > 0 ? (
+        <SettingsGroup title="Active Turn Detection & Barge-In (ATD-Nano)">
+          <SettingsPanel>
+            <div className="divide-y divide-[var(--border)]">
+              {turnModels.map((m) => {
+                const busy = downloadingId === m.id
+                return (
+                  <div
+                    key={m.id}
+                    className={cn(
+                      'flex flex-wrap items-center justify-between gap-3 px-4 py-3',
+                      m.installed && 'bg-[color-mix(in_srgb,var(--accent)_6%,var(--card))]',
+                    )}
+                  >
+                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[12.5px] font-medium text-[var(--fg)]">{m.label}</span>
+                        {m.quant ? <SettingsBadge label={m.quant} tone="neutral" /> : null}
+                        <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]">
+                          {m.size_label} · {m.ram_label}
+                        </span>
+                        {m.installed ? (
+                          <SettingsBadge label={formatVoiceBytes(m.size_on_disk_bytes)} tone="accent" />
+                        ) : null}
+                      </div>
+                      <span className="text-[11.5px] text-[var(--muted)]">{m.notes}</span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <a
+                        href={m.hf_url}
+                        target="_blank" rel="noopener noreferrer"
+                        className="z-btn z-btn-ghost z-btn-icon h-7 w-7"
+                        title="Hugging Face"
+                      >
+                        <ExternalLink size={12} />
+                      </a>
+                      {m.installed ? (
+                        <>
+                          <SettingsBadge label="Auto-Active" tone="accent" />
                           <button
                             type="button"
                             onClick={() => void handleDelete(m.id)}

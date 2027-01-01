@@ -148,98 +148,110 @@ impl AgentRuntime {
             return Err(primary_err);
         }
 
+        let req_has_images = req.messages.iter().any(|m| !m.images.is_empty());
+        // Pass 1 preserves multimodal image payloads so vision-capable fallbacks are always tried
+        // before falling back to a blind text-only route (Pass 2) when images are attached.
+        let vision_passes: &[bool] = match req_has_images {
+            true => &[true, false],
+            false => &[false],
+        };
         let mut tried = 0usize;
         let mut newly_timed_out: Vec<(String, String)> = Vec::new();
         if !primary_excluded && is_ttfb_timeout_error(&primary_err) {
             newly_timed_out.push((primary_provider_id.to_string(), primary_model.clone()));
         }
 
-        for raw_entry in &cfg.provider.fallbacks {
-            if cancel.is_cancelled() {
-                return Err(ZenkoError::Cancelled);
-            }
-            let Some((target_desc, target_model)) =
-                zenko_core::parse_fallback_route(raw_entry, active_provider_id)
-            else {
-                continue;
-            };
-            let same_provider = target_desc.id.eq_ignore_ascii_case(active_provider_id);
-            if (target_desc.id.eq_ignore_ascii_case(primary_provider_id)
-                && target_model.eq_ignore_ascii_case(&primary_model))
-                || is_route_excluded(excluded_routes, target_desc.id, target_model)
-            {
-                continue;
-            }
-
-            let target_key = match self.vault.get(target_desc.vault_secret_key) {
-                Ok(k) => k,
-                Err(_) => None,
-            };
-            let key_missing = target_key
-                .as_deref()
-                .map(|k| k.trim().is_empty())
-                .unwrap_or(true);
-            if target_desc.requires_api_key && key_missing {
-                continue;
-            }
-
-            let target_base = match same_provider && !cfg.provider.base_url.trim().is_empty() {
-                true => Some(cfg.provider.base_url.as_str()),
-                false => None,
-            };
-            let mut fb_req = req.clone();
-            fb_req.model = target_model.to_string();
-            fb_req.fallbacks.clear();
-            tried += 1;
-
-            match self
-                .provider
-                .stream_chat_for_provider(
-                    target_desc.id,
-                    target_base,
-                    target_key,
-                    fb_req,
-                    cancel.clone(),
-                )
-                .await
-            {
-                Ok(stream) => {
-                    for (p, m) in newly_timed_out {
-                        if !is_route_excluded(excluded_routes, &p, &m) {
-                            excluded_routes.push((p, m));
-                        }
-                    }
-                    self.emit(AgentEvent::OrchestratorUpdated {
-                        session_id: session_id.to_string(),
-                        stage: zenko_core::ORCH_STAGE_FALLBACK_ROUTED.into(),
-                        tier,
-                        detail: format!(
-                            "Failover routed to {} · {} after primary error ({})",
-                            target_desc.label,
-                            target_model,
-                            primary_err
-                                .to_string()
-                                .lines()
-                                .next()
-                                .unwrap_or("provider error")
-                                .chars()
-                                .take(120)
-                                .collect::<String>()
-                        ),
-                        model: Some(target_model.to_string()),
-                    });
-                    return Ok(RoutedChatStream {
-                        stream,
-                        provider_id: target_desc.id.to_string(),
-                        model_id: target_model.to_string(),
-                    });
+        for &preserve_vision in vision_passes {
+            for raw_entry in &cfg.provider.fallbacks {
+                if cancel.is_cancelled() {
+                    return Err(ZenkoError::Cancelled);
                 }
-                Err(ZenkoError::Cancelled) => return Err(ZenkoError::Cancelled),
-                Err(fb_err) => {
-                    if is_ttfb_timeout_error(&fb_err) {
-                        newly_timed_out.push((target_desc.id.to_string(), target_model.to_string()));
-                    }
+                let Some((target_desc, target_model)) =
+                    zenko_core::parse_fallback_route(raw_entry, active_provider_id)
+                else {
                     continue;
+                };
+                let same_provider = target_desc.id.eq_ignore_ascii_case(active_provider_id);
+                if (target_desc.id.eq_ignore_ascii_case(primary_provider_id)
+                    && target_model.eq_ignore_ascii_case(&primary_model))
+                    || is_route_excluded(excluded_routes, target_desc.id, target_model)
+                    || is_route_excluded(&newly_timed_out, target_desc.id, target_model)
+                {
+                    continue;
+                }
+
+                let target_key = match self.vault.get(target_desc.vault_secret_key) {
+                    Ok(k) => k,
+                    Err(_) => None,
+                };
+                let key_missing = target_key
+                    .as_deref()
+                    .map(|k| k.trim().is_empty())
+                    .unwrap_or(true);
+                if target_desc.requires_api_key && key_missing {
+                    continue;
+                }
+
+                let target_base = match same_provider && !cfg.provider.base_url.trim().is_empty() {
+                    true => Some(cfg.provider.base_url.as_str()),
+                    false => None,
+                };
+                let mut fb_req = req.clone();
+                fb_req.model = target_model.to_string();
+                fb_req.fallbacks.clear();
+                fb_req.preserve_vision_payload = preserve_vision;
+                tried += 1;
+
+                match self
+                    .provider
+                    .stream_chat_for_provider(
+                        target_desc.id,
+                        target_base,
+                        target_key,
+                        fb_req,
+                        cancel.clone(),
+                    )
+                    .await
+                {
+                    Ok(stream) => {
+                        for (p, m) in newly_timed_out {
+                            if !is_route_excluded(excluded_routes, &p, &m) {
+                                excluded_routes.push((p, m));
+                            }
+                        }
+                        self.emit(AgentEvent::OrchestratorUpdated {
+                            session_id: session_id.to_string(),
+                            stage: zenko_core::ORCH_STAGE_FALLBACK_ROUTED.into(),
+                            tier,
+                            detail: format!(
+                                "Failover routed to {} · {} after primary error ({})",
+                                target_desc.label,
+                                target_model,
+                                primary_err
+                                    .to_string()
+                                    .lines()
+                                    .next()
+                                    .unwrap_or("provider error")
+                                    .chars()
+                                    .take(120)
+                                    .collect::<String>()
+                            ),
+                            model: Some(target_model.to_string()),
+                        });
+                        return Ok(RoutedChatStream {
+                            stream,
+                            provider_id: target_desc.id.to_string(),
+                            model_id: target_model.to_string(),
+                        });
+                    }
+                    Err(ZenkoError::Cancelled) => return Err(ZenkoError::Cancelled),
+                    Err(fb_err) => {
+                        if is_ttfb_timeout_error(&fb_err) {
+                            newly_timed_out
+                                .push((target_desc.id.to_string(), target_model.to_string()));
+                        }
+                        continue;
+                    }
                 }
             }
         }
@@ -2609,6 +2621,7 @@ impl AgentRuntime {
                         prompt_cache_key: Some(prefix_eval.prompt_cache_key),
                         output_schema: opts.output_schema.clone(),
                         disable_strict_schemas: false,
+                        preserve_vision_payload: false,
                         cache_salt: Some(self.session_kv_cache_salt(&session_id, &model)),
                         skip_kv_cache_save: self.is_session_untrusted_tainted(&session_id)
                             || self.session_quarantined_count(&session_id) > 0,
@@ -4465,6 +4478,7 @@ impl AgentRuntime {
                         obj.insert("image_paths".into(), json!(paths));
                     } else if let Some(img_path) = meta
                         .get("preview_image_path")
+                        .or_else(|| meta.get("image_path"))
                         .or_else(|| meta.get("path"))
                         .and_then(Value::as_str)
                     {
@@ -4910,6 +4924,7 @@ impl AgentRuntime {
                     prompt_cache_key: last_prompt_cache_key.clone(),
                     output_schema: opts.output_schema.clone(),
                     disable_strict_schemas: false,
+                        preserve_vision_payload: false,
                     cache_salt: Some(self.session_kv_cache_salt(&session_id, &model)),
                     skip_kv_cache_save: self.is_session_untrusted_tainted(&session_id)
                         || self.session_quarantined_count(&session_id) > 0,

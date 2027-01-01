@@ -668,6 +668,7 @@ impl Tool for ReadFileTool {
                     None => String::new(),
                 };
                 if is_image {
+                    let abs_str = path.display().to_string();
                     let mut out = ToolOutput::ok(format!(
                         "Image file: {req_path} [{format_label}{dim_str}, {meta_len} bytes] — attached for visual inspection."
                     ));
@@ -675,7 +676,9 @@ impl Tool for ReadFileTool {
                         "mode": "image_attachment",
                         "format": format_label,
                         "bytes": meta_len,
-                        "image_path": path.display().to_string(),
+                        "vision_attached": true,
+                        "preview_image_path": abs_str,
+                        "image_path": abs_str,
                     }));
                     return Ok(out);
                 }

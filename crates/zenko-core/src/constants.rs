@@ -1183,6 +1183,14 @@ pub const COMPOSER_MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
 pub const COMPOSER_VISION_MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum user-attached vision images replayed into the active LLM context window.
 pub const COMPOSER_VISION_MAX_IMAGES_PER_TURN: usize = 4;
+/// Quantized epoch step for evicting older visual tool/user images from the live prompt window
+/// so consecutive visual iterations preserve a byte-identical KV prompt cache prefix instead of
+/// sliding 1-by-1 and busting KV cache on every render turn.
+pub const VISION_HISTORY_RETENTION_EPOCH_QUANTUM: usize = 4;
+/// Bounded fast retry count & backoff for transient pre-header HTTP transport drops (e.g. stale
+/// HTTP/2 keep-alive reset on multimodal payloads) before triggering model failover.
+pub const PROVIDER_TRANSPORT_RETRY_MAX: usize = 1;
+pub const PROVIDER_TRANSPORT_RETRY_BACKOFF_MS: u64 = 600;
 /// Maximum UTF-8 characters of a text/code attachment excerpt injected per attachment.
 pub const COMPOSER_MAX_INLINE_TEXT_CHARS: usize = 24_000;
 /// Workspace file/folder search bounds for the chat composer attachment picker.
@@ -1251,6 +1259,9 @@ pub const VOICE_MOONSHINE_BASE_MODEL_ID: &str = "moonshine-base-q4";
 pub const VOICE_PARAKEET_TAMIL_KILI_MODEL_ID: &str = "parakeet-tamil-kili-int8";
 pub const VOICE_TAMIL_QWEN3_MODEL_ID: &str = "tamil-asr-qwen3-q4";
 pub const VOICE_KOYAL_TAMIL_MODEL_ID: &str = "koyal-ta-120m-int8";
+pub const VOICE_TINYASR_EN_MODEL_ID: &str = "tinyasr-en-int4";
+pub const VOICE_TINYASR_TAMIL_MODEL_ID: &str = "tinyasr-tamil-int4";
+pub const VOICE_ATD_NANO_MODEL_ID: &str = "atd-nano-fp32";
 pub const VOICE_WHISPER_DEFAULT_MODEL_ID: &str = "whisper-tiny-en-q4";
 pub const VOICE_KOKORO_DEFAULT_VOICE: &str = "af_heart";
 pub const VOICE_CHOTU_DEFAULT_VOICE: &str = "af_heart";
@@ -1275,6 +1286,37 @@ pub const VOICE_NEMO_HOP_LENGTH: usize = 160;
 pub const VOICE_NEMO_PREEMPH: f32 = 0.97;
 pub const VOICE_NEMO_LOG_GUARD: f32 = 5.960_464_5e-8;
 pub const VOICE_NEMO_STD_EPS: f32 = 1e-5;
+/// TelegramMessenger/TinyASR INT4 Zipformer/Zapformer inference defaults.
+pub const VOICE_TINYASR_SAMPLE_RATE: usize = 16_000;
+pub const VOICE_TINYASR_FULL_BEAM: usize = 4;
+pub const VOICE_TINYASR_STREAM_BEAM: usize = 1;
+pub const VOICE_TINYASR_MAX_THREADS: usize = 4;
+/// anandh8x/ATD-Nano FP32 ONNX streaming active turn-detection & barge-in constants.
+pub const VOICE_ATD_NANO_SAMPLE_RATE: usize = 16_000;
+pub const VOICE_ATD_NANO_TICK_SAMPLES: usize = 5_120;
+pub const VOICE_ATD_NANO_MEL_WINDOW_SAMPLES: usize = 128_000;
+pub const VOICE_ATD_NANO_PROSODY_WINDOW_SAMPLES: usize = 32_000;
+pub const VOICE_ATD_NANO_N_FFT: usize = 400;
+pub const VOICE_ATD_NANO_HOP_SAMPLES: usize = 160;
+pub const VOICE_ATD_NANO_MEL_BINS: usize = 80;
+pub const VOICE_ATD_NANO_MEL_FRAMES: usize = 800;
+pub const VOICE_ATD_NANO_PROSODY_DIM: usize = 16;
+pub const VOICE_ATD_NANO_PROSODY_NFFT: usize = 1_024;
+pub const VOICE_ATD_NANO_BOT_FEAT_DIM: usize = 4;
+pub const VOICE_ATD_NANO_HIDDEN_DIM: usize = 256;
+pub const VOICE_ATD_NANO_MEM_DIM: usize = 64;
+pub const VOICE_ATD_NANO_NUM_CLASSES: usize = 8;
+pub const VOICE_ATD_NANO_PRIOR_RATIO: f32 = 0.606_530_66;
+pub const VOICE_ATD_NANO_EVENT_NAMES: [&str; VOICE_ATD_NANO_NUM_CLASSES] = [
+    "silent",
+    "speaking",
+    "third_party",
+    "taken",
+    "backchannel",
+    "eager_end",
+    "resumed",
+    "end",
+];
 pub const VOICE_CHOTU_VOICE_DIM: usize = 224;
 pub const VOICE_CHOTU_FIRST_CHUNK: usize = 2;
 pub const VOICE_CHOTU_LOOKAHEAD: usize = 2;

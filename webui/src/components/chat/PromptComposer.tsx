@@ -50,6 +50,7 @@ import {
   PromptInputToolbar,
   PromptInputTools,
   extractClipboardFileHints,
+  stripLeakedPastedAttachmentPaths,
   type PromptInputVariant,
 } from '@/components/ui/chatcn/prompt-input'
 import type { SendButtonIconKey } from '@/components/ui/chatcn/send-button'
@@ -448,13 +449,24 @@ export const PromptComposer = memo(function PromptComposer({
         stagedAttachments.length,
       )
       if (accepted.length > 0) {
-        setStagedAttachments([...stagedAttachments, ...accepted])
+        setStagedAttachments((prev) => {
+          const room = Math.max(0, COMPOSER_MAX_ATTACHMENTS - prev.length)
+          return room > 0 ? [...prev, ...accepted.slice(0, room)] : prev
+        })
+        if (source === 'paste' || source === 'drop') {
+          const names = accepted.map((a) => a.name)
+          const cleaned = stripLeakedPastedAttachmentPaths(latestValueRef.current, names)
+          if (cleaned !== latestValueRef.current) {
+            latestValueRef.current = cleaned
+            onChange(cleaned)
+          }
+        }
       }
       if (rejected.length > 0) {
         onNotify?.(rejected[0], 'error')
       }
     },
-    [onNotify, setStagedAttachments, stagedAttachments],
+    [onChange, onNotify, setStagedAttachments, stagedAttachments.length],
   )
 
   const handleClipboardFallback = useCallback(
@@ -511,6 +523,12 @@ export const PromptComposer = memo(function PromptComposer({
             const room = Math.max(0, COMPOSER_MAX_ATTACHMENTS - prev.length)
             return room > 0 ? [...prev, ...items.slice(0, room)] : prev
           })
+          const names = items.map((a) => a.name)
+          const cleaned = stripLeakedPastedAttachmentPaths(latestValueRef.current, names)
+          if (cleaned !== latestValueRef.current) {
+            latestValueRef.current = cleaned
+            onChange(cleaned)
+          }
           return
         }
         if (Array.isArray(res.rejected) && res.rejected.length > 0) {
@@ -562,6 +580,7 @@ export const PromptComposer = memo(function PromptComposer({
       }
       if (files.length > 0) {
         event.preventDefault()
+        event.stopPropagation()
         void handleIncomingFiles(files, 'paste')
         return
       }
@@ -571,6 +590,7 @@ export const PromptComposer = memo(function PromptComposer({
       const { uriHints, pathHints } = extractClipboardFileHints(uriRaw, plain)
       if (uriHints.length > 0 || pathHints.length > 0) {
         event.preventDefault()
+        event.stopPropagation()
         void handleClipboardFallback({
           uriList: uriHints,
           pathHints,
@@ -579,6 +599,7 @@ export const PromptComposer = memo(function PromptComposer({
         })
       } else if (plain.length === 0) {
         event.preventDefault()
+        event.stopPropagation()
         void handleClipboardFallback({
           uriList: [],
           pathHints: [],
@@ -1597,8 +1618,6 @@ export const PromptComposer = memo(function PromptComposer({
                   showZMode={showZMode}
                   streamingEnabled={streamingEnabled}
                   onToggleStreaming={onToggleStreaming}
-                  isRunning={isRunning}
-                  onStop={onStop}
                   triggerStyle={fabrickitMoreTriggerStyle}
                   menuStyle={fabrickitMoreMenuStyle}
                   triggerChrome={fabrickitMoreTriggerChrome}

@@ -11,7 +11,7 @@
 //!   `tokio-tungstenite` TLS WebSocket proxy for Deepgram Nova-3, and in-memory WAV windowing for
 //!   Groq, Sarvam, OpenAI, and Custom endpoints.
 
-use crate::native_voice::{encode_pcm16_mono_wav, transcribe_native_pcm_16k};
+use crate::native_voice::{encode_pcm16_mono_wav, transcribe_native_pcm_16k_with_lang};
 use crate::voice::{SttRequest, SttResult, VoiceApiKeys, transcribe_audio};
 use futures_util::{SinkExt as _, StreamExt as _};
 use serde::Serialize;
@@ -473,10 +473,11 @@ pub async fn transcribe_live_pcm_window(
 
     match profile.transport {
         VoiceSttLiveTransport::NativePcmWindow => {
-            transcribe_native_pcm_16k(
+            transcribe_native_pcm_16k_with_lang(
                 models_root,
                 cfg.active_local_stt_model.clone(),
                 pcm_16k,
+                language.to_string(),
                 cfg.stt_idle_unload_secs,
                 !is_final_pass,
             )

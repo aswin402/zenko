@@ -12,15 +12,17 @@ use super::*;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use futures_util::SinkExt as _;
 use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use zenko_core::{
-    VOICE_LIVE_MIN_SPEECH_SAMPLES, VOICE_LIVE_SAMPLE_RATE, VoiceSttLiveTransport,
-    find_voice_stt_live_profile,
+    VOICE_ATD_NANO_MODEL_ID, VOICE_LIVE_MIN_SPEECH_SAMPLES, VOICE_LIVE_SAMPLE_RATE,
+    VoiceSttLiveTransport, find_voice_stt_live_profile,
 };
 use zenko_providers::{
-    AdaptiveSpeechVad, CompletedUtterance, DeepgramBridgeCmd, DeepgramBridgeEvent,
-    LocalAgreementTracker, UtteranceBoundary, decode_pcm16_le_into, is_local_voice_model_installed,
-    spawn_deepgram_live_bridge, transcribe_live_pcm_window,
+    AdaptiveSpeechVad, AtdNanoSession, CompletedUtterance, DeepgramBridgeCmd, DeepgramBridgeEvent,
+    LocalAgreementTracker, UtteranceBoundary, decode_pcm16_le_into, is_atd_nano_installed,
+    is_local_voice_model_installed, schedule_atd_idle_reap, spawn_deepgram_live_bridge,
+    transcribe_live_pcm_window,
 };
 
 #[derive(Deserialize, Default)]
@@ -37,6 +39,8 @@ pub struct VoiceLiveQuery {
 struct LiveClientControl {
     #[serde(rename = "type")]
     kind: String,
+    #[serde(default)]
+    playing: Option<bool>,
 }
 
 async fn send_ws_json(socket: &mut WebSocket, payload: Value) -> bool {
@@ -302,6 +306,19 @@ async fn run_windowed_live_session(
         VoiceSttLiveTransport::CloudWavWindow => "cloud_wav_window",
         _ => "window",
     };
+    // Optional streaming ATD-Nano neural barge-in & end-of-turn detector (auto-active when installed).
+    let atd_session: Option<Arc<Mutex<AtdNanoSession>>> = if is_atd_nano_installed(&models_root) {
+        let root_clone = models_root.clone();
+        tokio::task::spawn_blocking(move || AtdNanoSession::open(&root_clone))
+            .await
+            .ok()
+            .and_then(|res| res.ok())
+            .map(|s| Arc::new(Mutex::new(s)))
+    } else {
+        None
+    };
+    let turn_detector_id: Option<&str> = atd_session.as_ref().map(|_| VOICE_ATD_NANO_MODEL_ID);
+
     if !send_ws_json(
         socket,
         json!({
@@ -309,6 +326,7 @@ async fn run_windowed_live_session(
             "provider": provider,
             "transport": transport_str,
             "sample_rate": VOICE_LIVE_SAMPLE_RATE,
+            "turn_detector": turn_detector_id,
         }),
     )
     .await
@@ -322,6 +340,7 @@ async fn run_windowed_live_session(
     let mut pending_final: VecDeque<CompletedUtterance> = VecDeque::with_capacity(4);
     let mut in_flight: Option<tokio::task::JoinHandle<PassOutput>> = None;
     let mut stop_requested = false;
+    let mut assistant_playing = false;
     let mut last_vad_speaking = false;
     let mut vad_frame_tick: u32 = 0;
 
@@ -433,10 +452,57 @@ async fn run_windowed_live_session(
                                 models_root.clone(),
                             ));
                         }
+
+                        // Advance ATD-Nano neural barge-in & semantic end-of-turn detector (320ms ticks).
+                        if let Some(ref atd_arc) = atd_session {
+                            let atd_ref = Arc::clone(atd_arc);
+                            let pcm_copy = decode_buf.clone();
+                            let playing_now = assistant_playing;
+                            if let Ok(Ok(decisions)) = tokio::task::spawn_blocking(move || {
+                                let mut guard = atd_ref.lock().map_err(|_| {
+                                    zenko_core::ZenkoError::Provider("ATD-Nano lock poisoned".into())
+                                })?;
+                                guard.push_pcm(&pcm_copy, playing_now)
+                            })
+                            .await
+                            {
+                                for dec in decisions {
+                                    if !send_ws_json(
+                                        socket,
+                                        json!({
+                                            "type": "turn",
+                                            "event": dec.event_name,
+                                            "raw_event": dec.raw_event_name,
+                                            "stop_playback": dec.stop_playback,
+                                            "commit_turn": dec.commit_turn,
+                                            "silence_timeout": dec.silence_timeout,
+                                            "step_ms": dec.step_ms,
+                                        }),
+                                    )
+                                    .await
+                                    {
+                                        break;
+                                    }
+                                    if dec.commit_turn
+                                        && pending_final.len() < 4
+                                        && vad.active_len() >= VOICE_LIVE_MIN_SPEECH_SAMPLES
+                                        && let Some(rem) = vad.drain_remaining()
+                                    {
+                                        pending_final.push_back(CompletedUtterance {
+                                            boundary: UtteranceBoundary::Endpoint,
+                                            samples: rem,
+                                        });
+                                    }
+                                }
+                            }
+                        }
                     }
                     Some(Ok(WsMessage::Text(txt))) => {
                         if let Ok(ctrl) = serde_json::from_str::<LiveClientControl>(txt.as_str()) {
                             match ctrl.kind.as_str() {
+                                "assistant_state" => {
+                                    assistant_playing = ctrl.playing.unwrap_or(false);
+                                }
                                 "flush" => {
                                     if let Some(rem) = vad.drain_remaining() {
                                         pending_final.push_back(CompletedUtterance {
@@ -538,6 +604,9 @@ async fn run_windowed_live_session(
 
     if let Some(handle) = in_flight.take() {
         handle.abort();
+    }
+    if atd_session.is_some() {
+        schedule_atd_idle_reap(voice_cfg.stt_idle_unload_secs);
     }
     let _ = socket.close().await;
 }

@@ -817,6 +817,7 @@ mod tests {
             prompt_cache_key: None,
             output_schema: None,
             disable_strict_schemas: false,
+            preserve_vision_payload: false,
             cache_salt: None,
             skip_kv_cache_save: false,
             prompt_cache_ttl: None,

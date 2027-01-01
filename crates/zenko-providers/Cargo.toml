@@ -29,5 +29,6 @@ omp-voice-kokoro.workspace = true
 misaki-rs.workspace = true
 ort.workspace = true
 half.workspace = true
+tinyasr.workspace = true
 zeroize.workspace = true
 zenko-core.workspace = true

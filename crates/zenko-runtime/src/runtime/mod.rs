@@ -5251,6 +5251,7 @@ impl AgentRuntime {
             prompt_cache_key: None,
             output_schema: None,
             disable_strict_schemas: false,
+            preserve_vision_payload: false,
             cache_salt: None,
             skip_kv_cache_save: false,
             prompt_cache_ttl: None,
@@ -5444,6 +5445,7 @@ impl AgentRuntime {
             prompt_cache_key: None,
             output_schema: None,
             disable_strict_schemas: false,
+            preserve_vision_payload: false,
             cache_salt: None,
             skip_kv_cache_save: false,
             prompt_cache_ttl: None,
@@ -5565,6 +5567,7 @@ impl AgentRuntime {
             prompt_cache_key: None,
             output_schema: None,
             disable_strict_schemas: false,
+            preserve_vision_payload: false,
             cache_salt: None,
             skip_kv_cache_save: false,
             prompt_cache_ttl: None,
@@ -6981,6 +6984,7 @@ impl AgentRuntime {
             prompt_cache_key: None,
             output_schema: None,
             disable_strict_schemas: false,
+            preserve_vision_payload: false,
             cache_salt: None,
             skip_kv_cache_save: true,
             prompt_cache_ttl: None,
@@ -7557,10 +7561,17 @@ fn events_to_chat_messages_with_reminders(
         })
         .map(|(idx, _)| idx)
         .collect();
+    // Epoch-quantized retention for visual tool screenshots: advance eviction only in multiples
+    // of `VISION_HISTORY_RETENTION_EPOCH_QUANTUM` so consecutive visual renders keep a
+    // byte-identical KV prompt cache prefix instead of sliding 1-by-1 and busting KV cache.
+    let tool_vision_quantum = zenko_core::VISION_HISTORY_RETENTION_EPOCH_QUANTUM.max(1);
     if vision_event_indices.len() > zenko_core::ZBROWSER_VISION_MAX_ATTACHMENTS_PER_TURN {
-        let keep_from =
+        let excess =
             vision_event_indices.len() - zenko_core::ZBROWSER_VISION_MAX_ATTACHMENTS_PER_TURN;
-        vision_event_indices = vision_event_indices.split_off(keep_from);
+        let keep_from = (excess / tool_vision_quantum) * tool_vision_quantum;
+        if keep_from > 0 {
+            vision_event_indices = vision_event_indices.split_off(keep_from);
+        }
     }
 
     // Bound user-attached vision images replayed into the active context window so older turns
@@ -7591,8 +7602,11 @@ fn events_to_chat_messages_with_reminders(
         }
     }
     if user_vision_refs.len() > zenko_core::COMPOSER_VISION_MAX_IMAGES_PER_TURN {
-        let keep_from = user_vision_refs.len() - zenko_core::COMPOSER_VISION_MAX_IMAGES_PER_TURN;
-        user_vision_refs = user_vision_refs.split_off(keep_from);
+        let excess = user_vision_refs.len() - zenko_core::COMPOSER_VISION_MAX_IMAGES_PER_TURN;
+        let keep_from = (excess / tool_vision_quantum) * tool_vision_quantum;
+        if keep_from > 0 {
+            user_vision_refs = user_vision_refs.split_off(keep_from);
+        }
     }
 
     let mut pending_images: Vec<zenko_core::ImageAttachment> = Vec::new();

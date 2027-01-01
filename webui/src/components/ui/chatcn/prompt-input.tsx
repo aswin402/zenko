@@ -44,6 +44,7 @@ interface PromptInputContextValue {
   acceptsFiles: boolean
   handlePaste: (event: React.ClipboardEvent<HTMLTextAreaElement>) => void
   shouldSuppressLeakedPasteChange: (nextValue: string) => boolean
+  isPasteLeakGuardActive: () => boolean
   clearPasteLeakGuard: () => void
 }
 
@@ -143,9 +144,18 @@ function stripSurroundingQuotes(raw: string): string {
 
 function splitNonEmptyLines(raw: string): string[] {
   return raw
-    .split(/\r?\n/)
+    .split("\r")
+    .join("")
+    .split("\n")
     .map((l) => l.trim())
     .filter((l) => l.length > 0 && !l.startsWith("#"))
+}
+
+function isWindowsDrivePath(line: string): boolean {
+  if (line.length < 4) return false
+  const c = line.charCodeAt(0)
+  const isLetter = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+  return isLetter && line[1] === ":" && (line[2] === "\\" || line[2] === "/")
 }
 
 function isLocalPathLine(raw: string): boolean {
@@ -153,12 +163,80 @@ function isLocalPathLine(raw: string): boolean {
   if (line.length < 2 || line.includes("\t")) return false
   if (line.startsWith("/") && !line.startsWith("//")) return true
   if (line.startsWith("~/") && line.length >= 3) return true
+  if (isWindowsDrivePath(line)) return true
   return false
 }
 
 function isFileUriLine(raw: string): boolean {
   const line = stripSurroundingQuotes(raw)
   return line.startsWith("file:///") || line.startsWith("file://localhost/")
+}
+
+function extractBasenameFromPathOrUri(raw: string): string {
+  const clean = stripSurroundingQuotes(raw)
+  let decoded = clean
+  if (isFileUriLine(clean)) {
+    try {
+      decoded = decodeURIComponent(clean)
+    } catch {
+      decoded = clean
+    }
+  }
+  const normalized = decoded.split("\\").join("/")
+  const trimmed = normalized.endsWith("/") ? normalized.slice(0, -1) : normalized
+  const slash = trimmed.lastIndexOf("/")
+  return slash >= 0 ? trimmed.slice(slash + 1) : trimmed
+}
+
+/**
+ * Removes leaked local file-path or `file://` URI lines from composer text when the exact same
+ * filename(s) were just attached via Ctrl+V paste (e.g. WebKitGTK / Linux file managers that emit
+ * both a file payload and a plain-text path). Preserves all user-authored prose untouched.
+ */
+export function stripLeakedPastedAttachmentPaths(
+  currentValue: string,
+  attachedNames: readonly string[],
+): string {
+  if (!currentValue || attachedNames.length === 0) return currentValue
+  const nameSet = new Set(
+    attachedNames
+      .map((n) => n.trim().toLowerCase())
+      .filter((n) => n.length > 0),
+  )
+  if (nameSet.size === 0) return currentValue
+
+  const matchesAttachedPath = (candidate: string): boolean => {
+    const t = candidate.trim()
+    if (!t) return false
+    if (!isLocalPathLine(t) && !isFileUriLine(t)) return false
+    const base = extractBasenameFromPathOrUri(t).toLowerCase()
+    return base.length > 0 && nameSet.has(base)
+  }
+
+  const rawLines = currentValue.split("\r").join("").split("\n")
+  let changed = false
+  const keptLines: string[] = []
+  for (const line of rawLines) {
+    if (matchesAttachedPath(line)) {
+      changed = true
+      continue
+    }
+    let updatedLine = line
+    for (const marker of ["file:///", "file://localhost/", "/home/", "/tmp/", "/Users/", "~/"]) {
+      const idx = updatedLine.lastIndexOf(marker)
+      if (idx > 0) {
+        const tail = updatedLine.slice(idx)
+        if (matchesAttachedPath(tail)) {
+          updatedLine = updatedLine.slice(0, idx).trimEnd()
+          changed = true
+          break
+        }
+      }
+    }
+    keptLines.push(updatedLine)
+  }
+  if (!changed) return currentValue
+  return keptLines.join("\n").trim()
 }
 
 /**
@@ -273,15 +351,70 @@ function PromptInput({
     expiresAt: number
   } | null>(null)
 
+  const PASTE_LEAK_GUARD_WINDOW_MS = 900
+
+  const isPasteLeakGuardActive = React.useCallback((): boolean => {
+    const guard = pasteLeakGuardRef.current
+    if (!guard) return false
+    if (performance.now() > guard.expiresAt) {
+      pasteLeakGuardRef.current = null
+      return false
+    }
+    return true
+  }, [])
+
+  const revertTextareaToGuard = React.useCallback(
+    (guard: { beforeValue: string; selStart: number; selEnd: number }) => {
+      const ta = textareaRef.current
+      if (ta && ta.value !== guard.beforeValue) {
+        ta.value = guard.beforeValue
+        requestAnimationFrame(() => {
+          try {
+            ta.setSelectionRange(guard.selStart, guard.selEnd)
+          } catch {
+            // ignore
+          }
+        })
+      }
+      if (value !== guard.beforeValue) {
+        if (!controlled) setValueState(guard.beforeValue)
+        onValueChange?.(guard.beforeValue)
+      }
+    },
+    [controlled, onValueChange, value],
+  )
+
   const armPasteLeakGuard = React.useCallback(() => {
     const ta = textareaRef.current
-    pasteLeakGuardRef.current = {
+    const snap = {
       beforeValue: ta ? ta.value : value,
       selStart: ta?.selectionStart ?? value.length,
       selEnd: ta?.selectionEnd ?? value.length,
-      expiresAt: performance.now() + 260,
+      expiresAt: performance.now() + PASTE_LEAK_GUARD_WINDOW_MS,
     }
-  }, [value])
+    pasteLeakGuardRef.current = snap
+    // Post-paste microtask + animation-frame reconciliation catches WebKitGTK native GTK3
+    // paste insertions that bypass `preventDefault()` on synthetic React events.
+    const reconcile = () => {
+      const active = pasteLeakGuardRef.current
+      if (!active || active !== snap) return
+      const el = textareaRef.current
+      if (!el || el.value === snap.beforeValue) return
+      const prefix = snap.beforeValue.slice(0, snap.selStart)
+      const suffix = snap.beforeValue.slice(snap.selEnd)
+      const inserted =
+        el.value.startsWith(prefix) && el.value.endsWith(suffix)
+          ? el.value.slice(prefix.length, el.value.length - suffix.length)
+          : el.value
+      const { uriHints, pathHints } = extractClipboardFileHints("", inserted)
+      if (uriHints.length > 0 || pathHints.length > 0) {
+        pasteLeakGuardRef.current = null
+        revertTextareaToGuard(snap)
+      }
+    }
+    queueMicrotask(reconcile)
+    requestAnimationFrame(reconcile)
+  }, [revertTextareaToGuard, value])
 
   const clearPasteLeakGuard = React.useCallback(() => {
     pasteLeakGuardRef.current = null
@@ -306,21 +439,11 @@ function PromptInput({
     const { uriHints, pathHints } = extractClipboardFileHints("", inserted)
     if (uriHints.length > 0 || pathHints.length > 0) {
       pasteLeakGuardRef.current = null
-      const ta = textareaRef.current
-      if (ta) {
-        ta.value = guard.beforeValue
-        requestAnimationFrame(() => {
-          try {
-            ta.setSelectionRange(guard.selStart, guard.selEnd)
-          } catch {
-            // ignore
-          }
-        })
-      }
+      revertTextareaToGuard(guard)
       return true
     }
     return false
-  }, [])
+  }, [revertTextareaToGuard])
 
   const setValue = React.useCallback(
     (next: string) => {
@@ -382,6 +505,7 @@ function PromptInput({
     if (collected.length > 0) {
       armPasteLeakGuard()
       event.preventDefault()
+      event.stopPropagation()
       deliver(collected, "paste")
       return
     }
@@ -390,6 +514,7 @@ function PromptInput({
     if ((uriHints.length > 0 || pathHints.length > 0) && onClipboardFallback) {
       armPasteLeakGuard()
       event.preventDefault()
+      event.stopPropagation()
       void onClipboardFallback({
         uriList: uriHints,
         pathHints,
@@ -405,6 +530,7 @@ function PromptInput({
       if (onClipboardFallback) {
         armPasteLeakGuard()
         event.preventDefault()
+        event.stopPropagation()
       }
       void (async () => {
         const asyncImages = await readAsyncClipboardImageFiles()
@@ -443,6 +569,7 @@ function PromptInput({
     acceptsFiles: Boolean(onFiles),
     handlePaste,
     shouldSuppressLeakedPasteChange,
+    isPasteLeakGuardActive,
     clearPasteLeakGuard,
   }
 
@@ -610,8 +737,35 @@ function PromptInputTextarea({
     textareaRef,
     handlePaste,
     shouldSuppressLeakedPasteChange,
+    isPasteLeakGuardActive,
     clearPasteLeakGuard,
   } = usePromptInput()
+
+  // Native capture-phase `beforeinput` interception blocks WebKitGTK / Chromium from inserting
+  // leaked local file paths or `file://` URIs into `<textarea>` during file/image Ctrl+V pastes.
+  React.useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    const onNativeBeforeInput = (event: InputEvent) => {
+      if (event.inputType !== "insertFromPaste" && event.inputType !== "insertFromDrop") {
+        return
+      }
+      const rawData =
+        typeof event.data === "string" && event.data.length > 0
+          ? event.data
+          : event.dataTransfer?.getData("text/plain") || ""
+      const uriRaw = event.dataTransfer?.getData("text/uri-list") || ""
+      const { uriHints, pathHints } = extractClipboardFileHints(uriRaw, rawData)
+      if (isPasteLeakGuardActive() || uriHints.length > 0 || pathHints.length > 0) {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+      }
+    }
+    el.addEventListener("beforeinput", onNativeBeforeInput, { capture: true })
+    return () => {
+      el.removeEventListener("beforeinput", onNativeBeforeInput, { capture: true })
+    }
+  }, [isPasteLeakGuardActive, textareaRef])
   useChatcnAutoResize(textareaRef, { value })
   const edges = useScrollEdges(textareaRef, value)
   const ime = useChatcnImeSubmit({

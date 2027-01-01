@@ -15,7 +15,7 @@
 //! - **`local_server` / `openai`**: OpenAI-compatible `/v1/audio/transcriptions`
 //!   (`whisper.cpp` server, `faster-whisper`, `ada-stt-tamil-74m`, `IndicConformer`, OpenAI).
 
-use crate::native_voice::{synthesize_native_tts, transcribe_native_stt};
+use crate::native_voice::{synthesize_native_tts, transcribe_native_stt_with_lang};
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -1161,10 +1161,11 @@ pub async fn transcribe_audio(
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&cfg.active_local_stt_model)
                 .to_string();
-            transcribe_native_stt(
+            transcribe_native_stt_with_lang(
                 models_root,
                 model_id,
                 req.audio_bytes.clone(),
+                lang.to_string(),
                 cfg.stt_idle_unload_secs,
             )
             .await
